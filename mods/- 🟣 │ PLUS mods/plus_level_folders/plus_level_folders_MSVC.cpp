@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01e
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01f
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -26,11 +26,11 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "HamsterballAPI.h"
 #include <windows.h>
-#include <tlhelp32.h>
+#include <intrin.h>
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01e"
+#define PLF_VERSION "v01f"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -41,7 +41,11 @@ static const unsigned char kExpBytes[5] = { 0x53, 0x55, 0x8B, 0xE9, 0x56 };
 // BASS function pointers (resolved from the loader's bass.dll at runtime)
 typedef DWORD (__stdcall *BASS_MusicLoad_t)(int, void*, DWORD, DWORD, DWORD, DWORD);
 typedef int (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, int, DWORD);
-typedef DWORD (__stdcall *BASS_StreamCreateFile_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
+// Streams come in two ABIs (EAT-verified): pre-2.3 5-param @20 with DWORD
+// offset/length, 2.3+ 7-param @28 with QWORD offset/length. Calling the
+// wrong one corrupts the stack, so detect via the decorated exports.
+typedef DWORD (__stdcall *BASS_StreamCreateFile20_t)(int, void*, DWORD, DWORD, DWORD);
+typedef DWORD (__stdcall *BASS_StreamCreateFile28_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
@@ -51,7 +55,8 @@ typedef int (__stdcall *BASS_ErrorGetCode_t)(void);
 
 static BASS_MusicLoad_t        pMusicLoad   = NULL;
 static BASS_MusicPlayEx_t      pMusicPlayEx = NULL;
-static BASS_StreamCreateFile_t pStreamCreate = NULL;
+static BASS_StreamCreateFile20_t pStreamCreate20 = NULL;
+static BASS_StreamCreateFile28_t pStreamCreate28 = NULL;
 static BASS_ChannelPlay_t      pChannelPlay = NULL;
 static BASS_ChannelStop_t      pChannelStop = NULL;
 static BASS_MusicFree_t        pMusicFree   = NULL;
@@ -225,7 +230,29 @@ public:
         if (!var && hReal) var = (decltype(var))GetProcAddress(hReal, name)
         RESOLVE(pMusicLoad, "BASS_MusicLoad");
         RESOLVE(pMusicPlayEx, "BASS_MusicPlayEx");
-        RESOLVE(pStreamCreate, "BASS_StreamCreateFile");
+        // Stream ABI: decorated exports disambiguate (@20 old, @28 new).
+        // Plain-name-only builds: old family if ChannelSetAttributes@16
+        // marker exists, else modern @28.
+        if (!pStreamCreate20 && !pStreamCreate28) {
+            if (hBass) pStreamCreate20 =
+                (BASS_StreamCreateFile20_t)GetProcAddress(hBass, "_BASS_StreamCreateFile@20");
+            if (hReal && !pStreamCreate20) pStreamCreate20 =
+                (BASS_StreamCreateFile20_t)GetProcAddress(hReal, "_BASS_StreamCreateFile@20");
+            if (hBass) pStreamCreate28 =
+                (BASS_StreamCreateFile28_t)GetProcAddress(hBass, "_BASS_StreamCreateFile@28");
+            if (hReal && !pStreamCreate28) pStreamCreate28 =
+                (BASS_StreamCreateFile28_t)GetProcAddress(hReal, "_BASS_StreamCreateFile@28");
+        }
+        if (!pStreamCreate20 && !pStreamCreate28) {
+            FARPROC plain = hBass ? GetProcAddress(hBass, "BASS_StreamCreateFile") : NULL;
+            if (!plain && hReal) plain = GetProcAddress(hReal, "BASS_StreamCreateFile");
+            if (plain) {
+                FARPROC marker = hBass ? GetProcAddress(hBass, "_BASS_ChannelSetAttributes@16") : NULL;
+                if (!marker && hReal) marker = GetProcAddress(hReal, "_BASS_ChannelSetAttributes@16");
+                if (marker) pStreamCreate20 = (BASS_StreamCreateFile20_t)plain;
+                else pStreamCreate28 = (BASS_StreamCreateFile28_t)plain;
+            }
+        }
         RESOLVE(pChannelPlay, "BASS_ChannelPlay");
         RESOLVE(pChannelStop, "BASS_ChannelStop");
         RESOLVE(pMusicFree, "BASS_MusicFree");
@@ -246,46 +273,79 @@ public:
     void install_hook();
     const char* current_board();
 
+    struct PLF_USTR { USHORT Length, MaximumLength; wchar_t* Buffer; };
+    struct PLF_LDR {
+        DWORD links[6];
+        void* DllBase; void* EntryPoint; DWORD SizeOfImage;
+        PLF_USTR FullName; PLF_USTR BaseName;
+    };
+    static void wstr_to_a(const wchar_t* w, int chars, char* out, int outsz) {
+        int k;
+        if (!w || chars <= 0 || outsz <= 1) { if (outsz > 0) out[0] = '\0'; return; }
+        if (chars > outsz - 1) chars = outsz - 1;
+        for (k = 0; k < chars; k++) {
+            wchar_t c = w[k];
+            out[k] = (c < 128) ? (char)c : '?';
+        }
+        out[k] = '\0';
+    }
+    static bool name_has_bass(const char* s) {
+        char w[4]; int n = 0;
+        while (*s) {
+            char c = *s;
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (n < 4) w[n++] = c;
+            else { w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = c; }
+            if (n == 4 && w[0] == 'b' && w[1] == 'a' && w[2] == 's' && w[3] == 's') return true;
+            s++;
+        }
+        return false;
+    }
     void log_bass_modules() {
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-        MODULEENTRY32 me;
-        char buf[512];
-        int shown = 0;
-        if (snap == INVALID_HANDLE_VALUE) { plf_log("MOD snapshot failed"); return; }
-        memset(&me, 0, sizeof(me));
-        me.dwSize = sizeof(me);
-        if (!Module32First(snap, &me)) { CloseHandle(snap); return; }
-        do {
-            // case-insensitive "bass" substring scan on the module name
-            const char* s = me.szModule;
-            char w[4]; int n = 0; bool hit = false;
-            while (*s) {
-                char c = *s;
-                if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-                if (n < 4) w[n++] = c;
-                else { w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = c; }
-                if (n == 4 && w[0] == 'b' && w[1] == 'a' && w[2] == 's' && w[3] == 's') { hit = true; break; }
-                s++;
-            }
-            if (hit) {
-                snprintf(buf, sizeof(buf), "MOD %s <= %s", me.szModule, me.szExePath);
+        DWORD peb = __readfsdword(0x30);
+        DWORD ldr, head, cur;
+        char buf[512], nameA[64], pathA[260];
+        int guard = 0, shown = 0;
+        if (!peb || IsBadReadPtr((void*)peb, 0x10)) { plf_log("MOD peb unreadable"); return; }
+        ldr = *(DWORD*)(peb + 0x0C);
+        if (!ldr || IsBadReadPtr((void*)ldr, 0x10)) { plf_log("MOD ldr unreadable"); return; }
+        head = ldr + 0x0C;
+        if (IsBadReadPtr((void*)head, 4)) { plf_log("MOD list unreadable"); return; }
+        cur = *(DWORD*)head;
+        while (cur && cur != head && guard++ < 512) {
+            DWORD entry = cur - 8;
+            PLF_LDR e;
+            if (IsBadReadPtr((void*)entry, sizeof(e))) break;
+            memcpy(&e, (void*)entry, sizeof(e));
+            if (!e.BaseName.Buffer || IsBadReadPtr(e.BaseName.Buffer, 2)) break;
+            wstr_to_a(e.BaseName.Buffer, e.BaseName.Length / 2, nameA, sizeof(nameA));
+            if (name_has_bass(nameA)) {
+                if (e.FullName.Buffer && !IsBadReadPtr(e.FullName.Buffer, 2))
+                    wstr_to_a(e.FullName.Buffer, e.FullName.Length / 2, pathA, sizeof(pathA));
+                else { pathA[0] = '?'; pathA[1] = '\0'; }
+                snprintf(buf, sizeof(buf), "MOD %s <= %s", nameA, pathA);
                 plf_log(buf);
                 if (++shown >= 8) break;
             }
-        } while (Module32Next(snap, &me));
+            if (IsBadReadPtr((void*)(entry + 8), 8)) break;
+            cur = *(DWORD*)(entry + 8);
+        }
         if (!shown) plf_log("MOD no bass-named module loaded");
-        CloseHandle(snap);
     }
 
+    bool streams_ready() {
+        return (pStreamCreate20 || pStreamCreate28) && pChannelPlay;
+    }
     void log_bass_state(const char* when) {
         char buf[160];
         HMODULE hB = GetModuleHandleA("bass.dll");
         HMODULE hR = GetModuleHandleA("bass_real.dll");
         snprintf(buf, sizeof(buf),
-            "BASS [%s] proxy=%d real=%d music=%d playex=%d stream=%d chplay=%d stop=%d",
+            "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d stop=%d",
             when, hB ? 1 : 0, hR ? 1 : 0,
             pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
-            pStreamCreate ? 1 : 0, pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
+            pStreamCreate20 ? 1 : 0, pStreamCreate28 ? 1 : 0,
+            pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
         plf_log(buf);
     }
 
@@ -308,9 +368,9 @@ public:
         log_bass_modules();
         log_bass_state("init");
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
-        if (!pStreamCreate || !pChannelPlay) plf_log("BASS stream fns missing, ogg/mp3 disabled");
+        if (!streams_ready()) plf_log("BASS stream fns missing, ogg/mp3 disabled");
         else plf_log("BASS streams ready (ogg/mp3 on)");
-        if ((!pMusicLoad || !pMusicPlayEx) && (!pStreamCreate || !pChannelPlay))
+        if ((!pMusicLoad || !pMusicPlayEx) && !streams_ready())
             plf_log("no BASS playback fns, mod inert");
         install_hook();
     }
@@ -322,9 +382,9 @@ public:
         char buf[256], path[MAX_PATH];
         int kind;
         { // bass_real may map after our Initialize — retry once per level.
-            bool had = pStreamCreate && pChannelPlay;
+            bool had = streams_ready();
             resolve_bass();
-            if (!had && pStreamCreate && pChannelPlay) log_bass_state("level");
+            if (!had && streams_ready()) log_bass_state("level");
         }
         if (!board) { plf_log("LEVEL start (no scene yet)"); return; }
         folder = board_to_folder(board);
@@ -446,19 +506,22 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         }
         g_customKind = 2;
     } else {
-        if (!pStreamCreate || !pChannelPlay) {
+        if (!pStreamCreate20 && !pStreamCreate28) {
             HMODULE hR = GetModuleHandleA("bass_real.dll"); // last chance
             if (!hR) hR = LoadLibraryA("bass_real.dll");
             if (hR) {
-                if (!pStreamCreate) pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hR, "BASS_StreamCreateFile");
+                if (!pStreamCreate20) pStreamCreate20 = (BASS_StreamCreateFile20_t)GetProcAddress(hR, "_BASS_StreamCreateFile@20");
+                if (!pStreamCreate28) pStreamCreate28 = (BASS_StreamCreateFile28_t)GetProcAddress(hR, "_BASS_StreamCreateFile@28");
                 if (!pChannelPlay) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hR, "BASS_ChannelPlay");
                 if (!pChannelStop) pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hR, "BASS_ChannelStop");
                 if (!pStreamFree) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hR, "BASS_StreamFree");
             }
             if (g_mod) g_mod->log_bass_state("play");
-            if (!pStreamCreate || !pChannelPlay) return 0;
+            if (!pStreamCreate20 && !pStreamCreate28) return 0;
         }
-        nh = pStreamCreate(0, g_armedPath, 0, 0, 0, 0, 0);
+        if (!pChannelPlay) return 0;
+        if (pStreamCreate20) nh = pStreamCreate20(0, g_armedPath, 0, 0, 0);
+        else nh = pStreamCreate28(0, g_armedPath, 0, 0, 0, 0, 0);
         if (!nh) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
             snprintf(buf, sizeof(buf), "FAIL stream err=%d (%s)", err, name);
