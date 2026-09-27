@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01c
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01d
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01c"
+#define PLF_VERSION "v01d"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -218,8 +218,9 @@ public:
         // in bass_real.dll only. Try the proxy first, then bass_real.
         hReal = GetModuleHandleA("bass_real.dll");
         if (!hReal) hReal = GetModuleHandleA("BASS_REAL.dll");
+        if (!hReal) hReal = LoadLibraryA("bass_real.dll");
 #define RESOLVE(var, name) \
-        var = (decltype(var))GetProcAddress(hBass ? hBass : NULL, name); \
+        if (!var) var = (decltype(var))GetProcAddress(hBass ? hBass : NULL, name); \
         if (!var && hReal) var = (decltype(var))GetProcAddress(hReal, name)
         RESOLVE(pMusicLoad, "BASS_MusicLoad");
         RESOLVE(pMusicPlayEx, "BASS_MusicPlayEx");
@@ -244,6 +245,18 @@ public:
     void install_hook();
     const char* current_board();
 
+    void log_bass_state(const char* when) {
+        char buf[160];
+        HMODULE hB = GetModuleHandleA("bass.dll");
+        HMODULE hR = GetModuleHandleA("bass_real.dll");
+        snprintf(buf, sizeof(buf),
+            "BASS [%s] proxy=%d real=%d music=%d playex=%d stream=%d chplay=%d stop=%d",
+            when, hB ? 1 : 0, hR ? 1 : 0,
+            pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
+            pStreamCreate ? 1 : 0, pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
+        plf_log(buf);
+    }
+
     void Initialize(IModAPI* modApi) override {
         char buf[256];
         api = modApi;
@@ -260,6 +273,7 @@ public:
         api->CreateToggleButton(btn, this);
 
         resolve_bass();
+        log_bass_state("init");
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
         if (!pStreamCreate || !pChannelPlay) plf_log("BASS stream fns missing, ogg/mp3 disabled");
         else plf_log("BASS streams ready (ogg/mp3 on)");
@@ -273,6 +287,11 @@ public:
         const char* folder;
         char buf[256], path[MAX_PATH];
         int kind;
+        { // bass_real may map after our Initialize — retry once per level.
+            bool had = pStreamCreate && pChannelPlay;
+            resolve_bass();
+            if (!had && pStreamCreate && pChannelPlay) log_bass_state("level");
+        }
         if (!board) { plf_log("LEVEL start (no scene yet)"); return; }
         folder = board_to_folder(board);
         if (!folder) {
@@ -393,7 +412,18 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         }
         g_customKind = 2;
     } else {
-        if (!pStreamCreate || !pChannelPlay) return 0;
+        if (!pStreamCreate || !pChannelPlay) {
+            HMODULE hR = GetModuleHandleA("bass_real.dll"); // last chance
+            if (!hR) hR = LoadLibraryA("bass_real.dll");
+            if (hR) {
+                if (!pStreamCreate) pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hR, "BASS_StreamCreateFile");
+                if (!pChannelPlay) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hR, "BASS_ChannelPlay");
+                if (!pChannelStop) pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hR, "BASS_ChannelStop");
+                if (!pStreamFree) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hR, "BASS_StreamFree");
+            }
+            if (g_mod) g_mod->log_bass_state("play");
+            if (!pStreamCreate || !pChannelPlay) return 0;
+        }
         nh = pStreamCreate(0, g_armedPath, 0, 0, 0, 0, 0);
         if (!nh) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;

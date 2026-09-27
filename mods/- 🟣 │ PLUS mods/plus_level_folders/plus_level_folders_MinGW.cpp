@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01c
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01d
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -13,7 +13,7 @@
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
 
-#define PLF_VERSION "v01c"
+#define PLF_VERSION "v01d"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -198,6 +198,9 @@ static int mod_enabled(void) {
     }
 }
 
+static void resolve_bass(void);
+static void log_bass_state(const char* when);
+
 /* Handler called from the cave as handler(channelObj, trackName).
  * Returns 1 if custom music started (skip original), 0 to run original. */
 static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
@@ -258,7 +261,11 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         }
         g_customKind = 2;
     } else {
-        if (!pStreamCreate || !pChannelPlay) return 0;
+        if (!pStreamCreate || !pChannelPlay) {
+            resolve_bass(); /* last chance: handles may exist now */
+            log_bass_state("play");
+            if (!pStreamCreate || !pChannelPlay) return 0;
+        }
         nh = pStreamCreate(0, g_armedPath, 0, 0, 0, 0, 0);
         if (!nh) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
@@ -347,16 +354,35 @@ static void install_hook(void) {
     mlog("hook installed at Audio_PlayMusic");
 }
 
+static int g_bassLogged = 0;
+
+static void log_bass_state(const char* when) {
+    HMODULE hB = GetModuleHandleA("bass.dll");
+    HMODULE hR = GetModuleHandleA("bass_real.dll");
+    nc_snprintf(g_logBuf, sizeof(g_logBuf),
+        "BASS [%s] proxy=%d real=%d music=%d playex=%d stream=%d chplay=%d stop=%d",
+        when, hB ? 1 : 0, hR ? 1 : 0,
+        pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
+        pStreamCreate ? 1 : 0, pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
+    mlog(g_logBuf);
+}
+
+/* Idempotent: only fills pointers that are still NULL, so it can be
+   re-run on level start (bass_real may map after our Initialize). */
 static void resolve_bass(void) {
     HMODULE hBass = GetModuleHandleA("bass.dll");
     HMODULE hReal = NULL;
     if (!hBass) hBass = GetModuleHandleA("BASS.dll");
-    /* The HB+ proxy only forwards a subset: stream fns often live
-       in bass_real.dll only. Try the proxy first, then bass_real. */
     hReal = GetModuleHandleA("bass_real.dll");
     if (!hReal) hReal = GetModuleHandleA("BASS_REAL.dll");
+    if (!hReal) {
+        /* Last resort: load it ourselves (same file the proxy uses;
+           returns the existing handle if already mapped). */
+        hReal = LoadLibraryA("bass_real.dll");
+        if (hReal && !g_bassLogged) { mlog("BASS loaded bass_real ourselves"); }
+    }
 #define PLF_RESOLVE(var, type, name) \
-    var = (type)GetProcAddress(hBass ? hBass : NULL, name); \
+    if (!var) var = (type)GetProcAddress(hBass ? hBass : NULL, name); \
     if (!var && hReal) var = (type)GetProcAddress(hReal, name)
     PLF_RESOLVE(pMusicLoad, BASS_MusicLoad_t, "BASS_MusicLoad");
     PLF_RESOLVE(pMusicPlayEx, BASS_MusicPlayEx_t, "BASS_MusicPlayEx");
@@ -384,6 +410,7 @@ static void resolve_bass(void) {
         pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hReal, "_BASS_ChannelStop@4");
     if (!pStreamFree && hReal)
         pStreamFree = (BASS_StreamFree_t)GetProcAddress(hReal, "_BASS_StreamFree@4");
+    if (!g_bassLogged) { g_bassLogged = 1; log_bass_state("init"); }
 }
 
 static const char* current_board(void) {
@@ -430,7 +457,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01c pid=";
+    const char* pre = "ATTACH v01d pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -487,7 +514,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01c (HB+) Started ===");
+    mlog("=== Level Folders v01d (HB+) Started ===");
     nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -514,6 +541,12 @@ static void __thiscall level_start_impl(void*) {
     const char* folder;
     char path[MAX_PATH];
     int kind;
+    /* bass_real may map after our Initialize — retry once per level. */
+    {
+        int had = (pStreamCreate && pChannelPlay) ? 1 : 0;
+        resolve_bass();
+        if (!had && pStreamCreate && pChannelPlay) log_bass_state("level");
+    }
     if (!board) { mlog("LEVEL start (no scene yet)"); return; }
     folder = board_to_folder(board);
     if (!folder) {
