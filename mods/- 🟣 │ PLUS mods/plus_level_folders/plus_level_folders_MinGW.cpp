@@ -1,0 +1,559 @@
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01a
+ *
+ * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
+ * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
+ * IModAPI reached via hbplus_api.h dispatch (indices: toggle=10,
+ * GetButtonState=29, GetScene=38).
+ *
+ * Build: bash build.sh  (i686-w64-mingw32-g++, -nostdlib, see build.sh)
+ * Output: plus_level_folders.dll -> copy into the game's Mods\ folder
+ * under its own name. NEVER rename it to bass.dll.
+ */
+#include "nocrt.h"
+#include "HamsterballAPI.h"
+#include "hbplus_api.h"
+
+#define PLF_VERSION "v01a"
+#define PLF_LOGNAME "plus_level_folders.log"
+#define PLF_TOGGLE_ID "PLF_ENABLED"
+
+#define PLAY_MUSIC_ADDR  0x46A310
+#define PLAY_MUSIC_CONT  0x46A315
+#define EXP_B0 0x53
+#define EXP_B1 0x55
+#define EXP_B2 0x8B
+#define EXP_B3 0xE9
+#define EXP_B4 0x56
+
+typedef DWORD (__stdcall *BASS_MusicLoad_t)(int, void*, DWORD, DWORD, DWORD, DWORD);
+typedef int (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, int, DWORD);
+typedef DWORD (__stdcall *BASS_StreamCreateFile_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
+typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
+typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
+typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
+typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
+typedef int (__stdcall *BASS_ChannelSetAttr_t)(DWORD, DWORD, int, int);
+typedef int (__stdcall *BASS_ErrorGetCode_t)(void);
+
+static BASS_MusicLoad_t        pMusicLoad    = NULL;
+static BASS_MusicPlayEx_t      pMusicPlayEx  = NULL;
+static BASS_StreamCreateFile_t pStreamCreate = NULL;
+static BASS_ChannelPlay_t      pChannelPlay  = NULL;
+static BASS_ChannelStop_t      pChannelStop  = NULL;
+static BASS_MusicFree_t        pMusicFree    = NULL;
+static BASS_StreamFree_t       pStreamFree   = NULL;
+static BASS_ChannelSetAttr_t   pChanAttr     = NULL;
+static BASS_ErrorGetCode_t     pErrorGetCode = NULL;
+
+typedef struct { const char* board; const char* folder; } board_map_t;
+static const board_map_t kBoards[] = {
+    {"Board (Warm-Up)",      "Level1"},
+    {"Board (Beginner)",     "LevelCascade"},
+    {"Board (Intermediate)", "Level2"},
+    {"Board (Dizzy)",        "Level3"},
+    {"Board (Tower)",        "Level4"},
+    {"Board (Up)",           "LevelUp"},
+    {"Board (Dark)",         "LevelDark"},
+    {"Board (Expert)",       "Level5"},
+    {"Board (Odd)",          "Level6"},
+    {"Board (Toob)",         "Level8"},
+    {"Board (Wobbly)",       "Level7"},
+    {"Board (Glass)",        "LevelGlass"},
+    {"Board (Sky)",          "Level9"},
+    {"Board (Master)",       "Level10"},
+    {"Board (Impossible)",   "LevelImpossible"},
+};
+#define NUM_BOARDS (sizeof(kBoards) / sizeof(kBoards[0]))
+
+static char  g_dllDir[MAX_PATH] = "";
+static char  g_exeDir[MAX_PATH] = "";
+static char  g_logPath[MAX_PATH] = "";
+static char  g_armedPath[MAX_PATH] = "";
+static char  g_armedFolder[64] = "";
+static int   g_armedKind = 0;      /* 0 none, 1 stream, 2 mo3 */
+static DWORD g_customMusic = 0;
+static int   g_customKind = 0;
+static void* g_storedApi = NULL;
+static bool  g_hookInstalled = false;
+static BYTE* g_cave = NULL;
+static char  g_logBuf[512];
+
+static void mlog(const char* msg) {
+    HANDLE h;
+    DWORD written = 0;
+    size_t n;
+    if (!g_logPath[0]) return;
+    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, NULL, FILE_END);
+    n = nc_strlen(msg);
+    WriteFile(h, msg, (DWORD)n, &written, NULL);
+    WriteFile(h, "\r\n", 2, &written, NULL);
+    CloseHandle(h);
+}
+
+static void split_dir(char* path) {
+    char* last = NULL;
+    char* p = path;
+    while (*p) {
+        if (*p == '\\' || *p == '/') last = p;
+        p++;
+    }
+    if (last) *(last + 1) = '\0';
+}
+
+static int file_exists(const char* path) {
+    DWORD a = GetFileAttributesA(path);
+    return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static int writable(const char* path) {
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+
+static void buildPaths(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    char dllPath[MAX_PATH];
+    char exePath[MAX_PATH];
+    char tmpDir[MAX_PATH];
+    if (VirtualQuery((void*)buildPaths, &mbi, sizeof(mbi)) > 0) {
+        HMODULE hMod = (HMODULE)mbi.AllocationBase;
+        if (hMod && GetModuleFileNameA(hMod, dllPath, MAX_PATH) > 0) {
+            nc_strncpy(g_dllDir, dllPath, MAX_PATH - 1);
+            split_dir(g_dllDir);
+        }
+    }
+    if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
+        nc_strncpy(g_exeDir, exePath, MAX_PATH - 1);
+        split_dir(g_exeDir);
+    }
+    nc_snprintf(g_logPath, MAX_PATH, "%s%s", g_dllDir, PLF_LOGNAME);
+    g_logPath[MAX_PATH - 1] = '\0';
+    if (!writable(g_logPath)) {
+        nc_snprintf(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
+        g_logPath[MAX_PATH - 1] = '\0';
+    }
+    if (!writable(g_logPath)) {
+        tmpDir[0] = '\0';
+        GetTempPathA(MAX_PATH, tmpDir);
+        nc_snprintf(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
+        g_logPath[MAX_PATH - 1] = '\0';
+    }
+}
+
+static const char* board_to_folder(const char* board) {
+    size_t i;
+    if (!board) return NULL;
+    for (i = 0; i < NUM_BOARDS; i++)
+        if (nc_strcmp(board, kBoards[i].board) == 0) return kBoards[i].folder;
+    return NULL;
+}
+
+static int probe_folder(const char* folder, char* outPath) {
+    static const char* files[] = {"music.ogg", "music.mp3", "music.mo3"};
+    static const int kinds[] = {1, 1, 2};
+    int i;
+    for (i = 0; i < 3; i++) {
+        nc_snprintf(outPath, MAX_PATH, "%sLevels\\%s\\%s", g_exeDir, folder, files[i]);
+        outPath[MAX_PATH - 1] = '\0';
+        if (file_exists(outPath)) return kinds[i];
+    }
+    return 0;
+}
+
+static void yield_custom(const char* why) {
+    if (!g_customMusic) return;
+    if (pChannelStop) pChannelStop(g_customMusic);
+    if (g_customKind == 2) { if (pMusicFree) pMusicFree(g_customMusic); }
+    else { if (pStreamFree) pStreamFree(g_customMusic); }
+    g_customMusic = 0;
+    g_customKind = 0;
+    nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD %s (custom stopped)", why);
+    mlog(g_logBuf);
+}
+
+static int mod_enabled(void) {
+    if (!g_storedApi) return 1;
+    {
+        HBPlusAPI hb;
+        hb.ptr = g_storedApi;
+        return hb.GetButtonState(PLF_TOGGLE_ID) ? 1 : 0;
+    }
+}
+
+/* Handler called from the cave as handler(channelObj, trackName).
+ * Returns 1 if custom music started (skip original), 0 to run original. */
+static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
+    static char name[64];
+    DWORD gameH = 0, nh = 0;
+    size_t n = 0;
+
+    if (!trackName || IsBadReadPtr((void*)trackName, 8)) return 0;
+    if (channelObj < 0x10000 || IsBadReadPtr((void*)(channelObj + 8), 4)) return 0;
+    for (; n < sizeof(name) - 1; n++) {
+        char c;
+        if (IsBadReadPtr((void*)(trackName + n), 1)) break;
+        c = trackName[n];
+        name[n] = c;
+        if (!c) break;
+    }
+    name[n] = '\0';
+    if (!name[0]) return 0;
+
+    if (!mod_enabled()) {
+        yield_custom(name);
+        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) disabled -> original", name);
+        mlog(g_logBuf);
+        return 0;
+    }
+
+    if (g_customMusic) yield_custom(name);
+
+    if (g_armedKind == 0 || !g_armedPath[0]) {
+        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) no file -> original", name);
+        mlog(g_logBuf);
+        return 0;
+    }
+    if (!file_exists(g_armedPath)) {
+        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) file gone -> original", name);
+        mlog(g_logBuf);
+        return 0;
+    }
+
+    gameH = *(DWORD*)(channelObj + 8);
+    if (pChannelStop && gameH) pChannelStop(gameH);
+
+    if (g_armedKind == 2) {
+        if (!pMusicLoad || !pMusicPlayEx) return 0;
+        nh = pMusicLoad(0, g_armedPath, 0, 0, 4, 0);
+        if (!nh) {
+            nc_snprintf(g_logBuf, sizeof(g_logBuf), "FAIL load (%s) mo3", name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        if (pChanAttr) pChanAttr(nh, (DWORD)-1, 100, -101);
+        if (!pMusicPlayEx(nh, 0, 1, 1)) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            if (pMusicFree) pMusicFree(nh);
+            nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY FAIL rc=0 err=%d (%s)", err, name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        g_customKind = 2;
+    } else {
+        if (!pStreamCreate || !pChannelPlay) return 0;
+        nh = pStreamCreate(0, g_armedPath, 0, 0, 0, 0, 0);
+        if (!nh) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            nc_snprintf(g_logBuf, sizeof(g_logBuf), "FAIL stream err=%d (%s)", err, name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        if (!pChannelPlay(nh, 0)) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            if (pStreamFree) pStreamFree(nh);
+            nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY FAIL stream err=%d (%s)", err, name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        g_customKind = 1;
+    }
+    g_customMusic = nh;
+    nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s", name,
+                g_armedFolder[0] ? g_armedFolder : "?");
+    mlog(g_logBuf);
+    return 1;
+}
+
+static void install_hook(void) {
+    DWORD target = PLAY_MUSIC_ADDR;
+    DWORD old_prot;
+    int pos = 0;
+    BYTE* c;
+
+    if (g_hookInstalled && g_cave) {
+        if (*(BYTE*)target == 0xE9 &&
+            *(DWORD*)(target + 1) == (DWORD)g_cave - (target + 5))
+            return;
+    }
+    if (IsBadReadPtr((void*)target, 5)) {
+        mlog("hook: exe not mapped, skip");
+        return;
+    }
+    if (*(BYTE*)(target) != EXP_B0 || *(BYTE*)(target + 1) != EXP_B1 ||
+        *(BYTE*)(target + 2) != EXP_B2 || *(BYTE*)(target + 3) != EXP_B3 ||
+        *(BYTE*)(target + 4) != EXP_B4) {
+        mlog("hook: entry bytes mismatch, NOT patching");
+        return;
+    }
+
+    c = (BYTE*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE,
+                            PAGE_EXECUTE_READWRITE);
+    if (!c) { mlog("hook: VirtualAlloc failed"); return; }
+    g_cave = c;
+
+    c[pos++] = 0x60;
+    c[pos++] = 0x8B; c[pos++] = 0x44; c[pos++] = 0x24; c[pos++] = 0x24;
+    c[pos++] = 0x50;
+    c[pos++] = 0x8B; c[pos++] = 0x44; c[pos++] = 0x24; c[pos++] = 0x1C;
+    c[pos++] = 0x50;
+    c[pos++] = 0xE8;
+    {
+        DWORD rel = (DWORD)&music_play_handler - (DWORD)(c + pos + 4);
+        *(DWORD*)(c + pos) = rel;
+        pos += 4;
+    }
+    c[pos++] = 0x83; c[pos++] = 0xC4; c[pos++] = 0x08;
+    c[pos++] = 0x85; c[pos++] = 0xC0;
+    c[pos++] = 0x74; c[pos++] = 0x04;
+    c[pos++] = 0x61;
+    c[pos++] = 0xC2; c[pos++] = 0x08; c[pos++] = 0x00;
+    c[pos++] = 0x61;
+    c[pos++] = 0x53;
+    c[pos++] = 0x55;
+    c[pos++] = 0x8B; c[pos++] = 0xE9;
+    c[pos++] = 0x56;
+    c[pos++] = 0xE9;
+    {
+        DWORD rel = (DWORD)PLAY_MUSIC_CONT - (DWORD)(c + pos + 4);
+        *(DWORD*)(c + pos) = rel;
+        pos += 4;
+    }
+
+    VirtualProtect((void*)target, 5, PAGE_EXECUTE_READWRITE, &old_prot);
+    *(BYTE*)(target) = 0xE9;
+    *(DWORD*)(target + 1) = (DWORD)c - (target + 5);
+    VirtualProtect((void*)target, 5, old_prot, &old_prot);
+    FlushInstructionCache(GetCurrentProcess(), (void*)target, 5);
+
+    g_hookInstalled = true;
+    mlog("hook installed at Audio_PlayMusic");
+}
+
+static void resolve_bass(void) {
+    HMODULE hBass = GetModuleHandleA("bass.dll");
+    if (!hBass) hBass = GetModuleHandleA("BASS.dll");
+    if (!hBass) return;
+    pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "BASS_MusicLoad");
+    pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "BASS_MusicPlayEx");
+    pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hBass, "BASS_StreamCreateFile");
+    pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "BASS_ChannelPlay");
+    pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "BASS_ChannelStop");
+    pMusicFree = (BASS_MusicFree_t)GetProcAddress(hBass, "BASS_MusicFree");
+    pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "BASS_StreamFree");
+    pChanAttr = (BASS_ChannelSetAttr_t)GetProcAddress(hBass, "BASS_ChannelSetAttributes");
+    pErrorGetCode = (BASS_ErrorGetCode_t)GetProcAddress(hBass, "BASS_ErrorGetCode");
+    if (!pMusicLoad)
+        pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
+    if (!pMusicPlayEx)
+        pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "_BASS_MusicPlayEx@16");
+    if (!pChannelPlay)
+        pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "_BASS_ChannelPlay@8");
+    if (!pChannelStop)
+        pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "_BASS_ChannelStop@4");
+    if (!pStreamFree)
+        pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "_BASS_StreamFree@4");
+}
+
+static const char* current_board(void) {
+    HBPlusAPI hb;
+    Scene* sc;
+    const char* name;
+    if (!g_storedApi) return NULL;
+    hb.ptr = g_storedApi;
+    sc = hb.GetScene();
+    if (!sc) return NULL;
+    if (IsBadReadPtr(sc, 4)) return NULL;
+    name = *(const char**)((const char*)sc + 0x868);
+    if (!name || IsBadReadPtr((void*)name, 8)) return NULL;
+    return name;
+}
+
+/* Attach probe — stack-only, kernel32-only. Proves the loader mapped this
+ * DLL even if Initialize never runs. Called from DllMain (nocrt.cpp). */
+static void split_dir_local(char* path) {
+    char* last = NULL;
+    char* p = path;
+    while (*p) {
+        if (*p == '\\' || *p == '/') last = p;
+        p++;
+    }
+    if (last) *(last + 1) = '\0';
+}
+
+static void probe_write(const char* path, const char* line, DWORD len) {
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD written = 0;
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, NULL, FILE_END);
+    WriteFile(h, line, len, &written, NULL);
+    CloseHandle(h);
+}
+
+extern "C" void mod_attach_probe(void) {
+    HMODULE hMod = NULL;
+    char dir[MAX_PATH];
+    char path[MAX_PATH];
+    char line[64];
+    DWORD pid = GetCurrentProcessId();
+    char digits[12];
+    int nd = 0, i, n = 0;
+    const char* pre = "ATTACH v01a pid=";
+
+    while (pre[n]) { line[n] = pre[n]; n++; }
+    if (pid == 0) { line[n++] = '0'; }
+    else {
+        DWORD v = pid;
+        while (v > 0 && nd < 11) { digits[nd++] = (char)('0' + v % 10); v /= 10; }
+        for (i = nd - 1; i >= 0; i--) line[n++] = digits[i];
+    }
+    line[n++] = '\r'; line[n++] = '\n';
+
+    if (GetModuleHandleExA(0x00000006, (LPCSTR)mod_attach_probe, &hMod)) {
+        if (GetModuleFileNameA(hMod, dir, MAX_PATH) > 0) {
+            DWORD k = 0;
+            split_dir_local(dir);
+            while (dir[k] && k < MAX_PATH - 24) { path[k] = dir[k]; k++; }
+            path[k] = '\0';
+            {
+                const char* fn = PLF_LOGNAME;
+                while (*fn && k < MAX_PATH - 1) path[k++] = *fn++;
+                path[k] = '\0';
+                probe_write(path, line, n);
+                return;
+            }
+        }
+    }
+}
+
+/* HB+ vtable implementation (17 entries, v2.1) */
+
+static void* __thiscall sc_dtor(void* thisptr, int flags) {
+    if (flags & 1) nc_free(thisptr);
+    return thisptr;
+}
+
+static const char* __thiscall get_mod_name(void*) { return "Level Folders"; }
+static const char* __thiscall get_author(void*) { return "BookwormKevin"; }
+static int __thiscall get_version(void*) { return HAMSTERBALL_API_VERSION; }
+static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
+
+static void __thiscall init_impl(void* thisptr, void* modApi) {
+    HBPlusAPI hb;
+    CustomButton btn;
+    *(void**)((char*)thisptr + 4) = modApi;
+    g_storedApi = modApi;
+    hb.ptr = modApi;
+
+    buildPaths();
+    mlog("=== Level Folders v01a (HB+) Started ===");
+    nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
+    mlog(g_logBuf);
+
+    btn.id = PLF_TOGGLE_ID;
+    btn.displayText = "Level Folders Music";
+    btn.defaultState = true;
+    btn.trueText = "ON";
+    btn.falseText = "OFF";
+    btn.color = Color();
+    btn.submenuID = "MAIN";
+    hb.CreateToggleButton(btn, thisptr);
+
+    resolve_bass();
+    if (!pMusicLoad || !pMusicPlayEx) mlog("BASS music fns missing, mo3 disabled");
+    if (!pStreamCreate || !pChannelPlay) mlog("BASS stream fns missing, ogg/mp3 disabled");
+    if ((!pMusicLoad || !pMusicPlayEx) && (!pStreamCreate || !pChannelPlay))
+        mlog("no BASS playback fns, mod inert");
+    install_hook();
+}
+
+static void __thiscall level_start_impl(void*) {
+    const char* board = current_board();
+    const char* folder;
+    char path[MAX_PATH];
+    int kind;
+    if (!board) { mlog("LEVEL start (no scene yet)"); return; }
+    folder = board_to_folder(board);
+    if (!folder) {
+        nc_snprintf(g_logBuf, sizeof(g_logBuf),
+                    "LEVEL [%s] unmapped (custom level?), vanilla music", board);
+        mlog(g_logBuf);
+        g_armedKind = 0;
+        g_armedPath[0] = '\0';
+        g_armedFolder[0] = '\0';
+        return;
+    }
+    kind = probe_folder(folder, path);
+    if (kind == 0) {
+        nc_snprintf(g_logBuf, sizeof(g_logBuf),
+                    "LEVEL [%s] folder Levels\\%s\\, no music file, vanilla", board, folder);
+        mlog(g_logBuf);
+        g_armedKind = 0;
+        g_armedPath[0] = '\0';
+        g_armedFolder[0] = '\0';
+    } else {
+        nc_strncpy(g_armedPath, path, MAX_PATH - 1);
+        nc_strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
+        g_armedKind = kind;
+        nc_snprintf(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
+                    board, folder, kind == 2 ? "mo3" : "stream");
+        mlog(g_logBuf);
+    }
+}
+
+static void __thiscall scene_end_impl(void*) {
+    g_armedKind = 0;
+    g_armedPath[0] = '\0';
+    g_armedFolder[0] = '\0';
+    mlog("SCENE end (arming cleared, custom keeps playing)");
+}
+
+static void __thiscall button_toggle_impl(void*, const char* buttonId, bool newState) {
+    if (!buttonId) return;
+    if (nc_strcmp(buttonId, PLF_TOGGLE_ID) != 0) return;
+    mlog(newState ? "TOGGLE ON" : "TOGGLE OFF");
+    if (!newState) yield_custom("toggle-off");
+}
+
+static void __thiscall game_update_impl(void*) {}
+static void __thiscall ball_update_impl(void*, void*) {}
+static void __thiscall render_apply_impl(void*, void*, float*) {}
+static void __thiscall slider_change_impl(void*, const char*, float) {}
+static void __thiscall cycle_change_impl(void*, const char*, const char*) {}
+static void __thiscall event_collide_impl(void*, void*, char*) {}
+static void __thiscall text_render_impl(void*) {}
+static void __thiscall ball_bump_impl(void*, void*, void*) {}
+
+static void* g_vtable[17] = {
+    (void*)sc_dtor,            // [0]
+    (void*)get_mod_name,       // [1]
+    (void*)get_author,         // [2]
+    (void*)get_version,        // [3]
+    (void*)get_contributors,   // [4]
+    (void*)init_impl,          // [5]
+    (void*)ball_update_impl,   // [6]
+    (void*)render_apply_impl,  // [7]
+    (void*)button_toggle_impl, // [8]
+    (void*)slider_change_impl, // [9]
+    (void*)cycle_change_impl,  // [10]
+    (void*)game_update_impl,   // [11]
+    (void*)event_collide_impl, // [12]
+    (void*)text_render_impl,   // [13]
+    (void*)ball_bump_impl,     // [14]
+    (void*)scene_end_impl,     // [15]
+    (void*)level_start_impl,   // [16]
+};
+
+extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
+    void* obj = nc_malloc(8);
+    if (!obj) return NULL;
+    *(void**)obj = g_vtable;
+    *(void**)((char*)obj + 4) = NULL;
+    return (HamsterballAPI*)obj;
+}

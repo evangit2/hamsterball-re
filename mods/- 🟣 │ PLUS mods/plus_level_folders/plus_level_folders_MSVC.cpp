@@ -1,0 +1,454 @@
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01a
+//
+// Per-level music folders named like the base MESHWORLD file:
+//   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
+// File priority inside a folder: music.ogg > music.mp3 > music.mo3.
+// Missing folder/file = vanilla Music.mo3 plays untouched.
+//
+// How it works:
+//   Audio_PlayMusic (0x46A310) looks up the track NAME and plays its order
+//   via BASS_MusicPlayEx. Audio_PlayMusicAtSpeed (0x46A440) calls it
+//   internally, so one hook covers normal + speed variants + retries.
+//   Entry bytes at 0x46A310: 53 55 8B E9 56 (5 bytes) -> JMP cave.
+//   The cave calls music_play_handler(channelObj, trackName):
+//     armed level file exists -> stop game handle, load + play it,
+//     skip original (RET 8). Else run original.
+//   .mo3 goes through BASS_MusicLoad/PlayEx (tracker path, order 0).
+//   .ogg/.mp3 goes through BASS_StreamCreateFile/ChannelPlay (stream path).
+//   BASS is reached via the loader's own exports (GetModuleHandleA("bass.dll")).
+//
+// Build (Visual Studio, 32-bit — the game is x86):
+//   New Project -> Dynamic-Link Library (DLL), add this file + HamsterballAPI.h,
+//   platform Win32/x86, Release. Copy the built DLL into the game's Mods\
+//   folder under its own name (e.g. plus_level_folders.dll). NEVER rename it
+//   to bass.dll — the game root bass.dll must stay the HB+ proxy.
+
+#define _CRT_SECURE_NO_WARNINGS
+#include "HamsterballAPI.h"
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+#define PLF_VERSION "v01a"
+#define PLF_LOGNAME "plus_level_folders.log"
+#define PLF_TOGGLE_ID "PLF_ENABLED"
+
+#define PLAY_MUSIC_ADDR 0x46A310
+#define PLAY_MUSIC_CONT 0x46A315
+static const unsigned char kExpBytes[5] = { 0x53, 0x55, 0x8B, 0xE9, 0x56 };
+
+// BASS function pointers (resolved from the loader's bass.dll at runtime)
+typedef DWORD (__stdcall *BASS_MusicLoad_t)(int, void*, DWORD, DWORD, DWORD, DWORD);
+typedef int (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, int, DWORD);
+typedef DWORD (__stdcall *BASS_StreamCreateFile_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
+typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
+typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
+typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
+typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
+typedef int (__stdcall *BASS_ChannelSetAttr_t)(DWORD, DWORD, int, int);
+typedef int (__stdcall *BASS_ErrorGetCode_t)(void);
+
+static BASS_MusicLoad_t        pMusicLoad   = NULL;
+static BASS_MusicPlayEx_t      pMusicPlayEx = NULL;
+static BASS_StreamCreateFile_t pStreamCreate = NULL;
+static BASS_ChannelPlay_t      pChannelPlay = NULL;
+static BASS_ChannelStop_t      pChannelStop = NULL;
+static BASS_MusicFree_t        pMusicFree   = NULL;
+static BASS_StreamFree_t       pStreamFree  = NULL;
+static BASS_ChannelSetAttr_t   pChanAttr    = NULL;
+static BASS_ErrorGetCode_t     pErrorGetCode = NULL;
+
+// Board (Scene) name -> Levels/<Base> folder. Bases match RaceFiles.txt
+// (Race 1=level1 ... 15=levelimpossible) and LevelData.txt MeshPath.
+struct BoardMap { const char* board; const char* folder; };
+static const BoardMap kBoards[] = {
+    { "Board (Warm-Up)",     "Level1" },
+    { "Board (Beginner)",    "LevelCascade" },
+    { "Board (Intermediate)","Level2" },
+    { "Board (Dizzy)",       "Level3" },
+    { "Board (Tower)",       "Level4" },
+    { "Board (Up)",          "LevelUp" },
+    { "Board (Dark)",        "LevelDark" },
+    { "Board (Expert)",      "Level5" },
+    { "Board (Odd)",         "Level6" },
+    { "Board (Toob)",        "Level8" },
+    { "Board (Wobbly)",      "Level7" },
+    { "Board (Glass)",       "LevelGlass" },
+    { "Board (Sky)",         "Level9" },
+    { "Board (Master)",      "Level10" },
+    { "Board (Impossible)",  "LevelImpossible" },
+};
+
+// Armed state for the current level. kind: 0 = none, 1 = stream, 2 = mo3.
+static char  g_exeDir[MAX_PATH] = "";
+static char  g_logPath[MAX_PATH] = "";
+static char  g_armedPath[MAX_PATH] = "";
+static char  g_armedFolder[64] = "";
+static int   g_armedKind = 0;
+static DWORD g_customMusic = 0;   // active custom handle, 0 = none
+static int   g_customKind = 0;    // kind of g_customMusic (1/2)
+static bool  g_hookInstalled = false;
+static BYTE* g_cave = NULL;
+
+static void plf_log(const char* msg) {
+    HANDLE h;
+    DWORD written = 0;
+    if (!g_logPath[0]) return;
+    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, NULL, FILE_END);
+    WriteFile(h, msg, (DWORD)strlen(msg), &written, NULL);
+    WriteFile(h, "\r\n", 2, &written, NULL);
+    CloseHandle(h);
+}
+
+static void split_dir(char* path) {
+    char* last = NULL, *p = path;
+    while (*p) { if (*p == '\\' || *p == '/') last = p; p++; }
+    if (last) *(last + 1) = '\0';
+}
+
+static int file_exists(const char* path) {
+    DWORD a = GetFileAttributesA(path);
+    return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static int writable(const char* path) {
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+
+static void build_log_path(void) {
+    char dllPath[MAX_PATH], exePath[MAX_PATH], tmpDir[MAX_PATH];
+    char dllDir[MAX_PATH] = "";
+    if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
+        strncpy(g_exeDir, exePath, MAX_PATH - 1);
+        split_dir(g_exeDir);
+    }
+    // Log next to this DLL when writable, else exe dir, else %TEMP%.
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((void*)build_log_path, &mbi, sizeof(mbi)) > 0) {
+            HMODULE hMod = (HMODULE)mbi.AllocationBase;
+            if (hMod && GetModuleFileNameA(hMod, dllPath, MAX_PATH) > 0) {
+                strncpy(dllDir, dllPath, MAX_PATH - 1);
+                split_dir(dllDir);
+            }
+        }
+    }
+    snprintf(g_logPath, MAX_PATH, "%s%s", dllDir, PLF_LOGNAME);
+    if (!writable(g_logPath)) snprintf(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
+    if (!writable(g_logPath)) {
+        tmpDir[0] = '\0';
+        GetTempPathA(MAX_PATH, tmpDir);
+        snprintf(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
+    }
+}
+
+static const char* board_to_folder(const char* board) {
+    size_t i;
+    if (!board) return NULL;
+    for (i = 0; i < sizeof(kBoards) / sizeof(kBoards[0]); i++)
+        if (strcmp(board, kBoards[i].board) == 0) return kBoards[i].folder;
+    return NULL;
+}
+
+// Probe Levels/<folder>/ for music.ogg/mp3/mo3. Returns kind 0/1/2.
+static int probe_folder(const char* folder, char* outPath) {
+    static const char* files[] = { "music.ogg", "music.mp3", "music.mo3" };
+    static const int kinds[] = { 1, 1, 2 };
+    int i;
+    for (i = 0; i < 3; i++) {
+        snprintf(outPath, MAX_PATH, "%sLevels\\%s\\%s", g_exeDir, folder, files[i]);
+        if (file_exists(outPath)) return kinds[i];
+    }
+    return 0;
+}
+
+static void yield_custom(const char* why) {
+    char buf[256];
+    if (!g_customMusic) return;
+    if (pChannelStop) pChannelStop(g_customMusic);
+    if (g_customKind == 2) { if (pMusicFree) pMusicFree(g_customMusic); }
+    else { if (pStreamFree) pStreamFree(g_customMusic); }
+    g_customMusic = 0;
+    g_customKind = 0;
+    snprintf(buf, sizeof(buf), "YIELD %s (custom stopped)", why);
+    plf_log(buf);
+}
+
+// Handler called from the cave as handler(channelObj, trackName).
+// Returns 1 if custom music started (skip original), 0 to run original.
+static int __cdecl music_play_handler(DWORD channelObj, const char* trackName);
+
+class LevelFoldersMod : public HamsterballAPI {
+private:
+    IModAPI* api = nullptr;
+public:
+    const char* GetModName() override { return "Level Folders"; }
+    const char* GetAuthorName() override { return "BookwormKevin"; }
+    const char* GetContributors() override { return "Hamsterbot"; }
+    int GetApiVersion() override { return HAMSTERBALL_API_VERSION; }
+
+    bool enabled() {
+        if (!api) return true;
+        return api->GetButtonState(PLF_TOGGLE_ID);
+    }
+
+    void resolve_bass() {
+        HMODULE hBass = GetModuleHandleA("bass.dll");
+        if (!hBass) hBass = GetModuleHandleA("BASS.dll");
+        if (!hBass) return;
+        pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "BASS_MusicLoad");
+        pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "BASS_MusicPlayEx");
+        pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hBass, "BASS_StreamCreateFile");
+        pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "BASS_ChannelPlay");
+        pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "BASS_ChannelStop");
+        pMusicFree = (BASS_MusicFree_t)GetProcAddress(hBass, "BASS_MusicFree");
+        pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "BASS_StreamFree");
+        pChanAttr = (BASS_ChannelSetAttr_t)GetProcAddress(hBass, "BASS_ChannelSetAttributes");
+        pErrorGetCode = (BASS_ErrorGetCode_t)GetProcAddress(hBass, "BASS_ErrorGetCode");
+        if (!pMusicLoad) pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
+        if (!pMusicPlayEx) pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "_BASS_MusicPlayEx@16");
+        if (!pChannelPlay) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "_BASS_ChannelPlay@8");
+        if (!pChannelStop) pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "_BASS_ChannelStop@4");
+        if (!pStreamFree) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "_BASS_StreamFree@4");
+    }
+
+    void install_hook();
+    const char* current_board();
+
+    void Initialize(IModAPI* modApi) override {
+        char buf[256];
+        api = modApi;
+        build_log_path();
+        snprintf(buf, sizeof(buf), "=== Level Folders %s (HB+) Started ===", PLF_VERSION);
+        plf_log(buf);
+        snprintf(buf, sizeof(buf), "log=%s", g_logPath);
+        plf_log(buf);
+
+        CustomButton btn(PLF_TOGGLE_ID, "Level Folders Music");
+        btn.defaultState = true;
+        btn.trueText = "ON";
+        btn.falseText = "OFF";
+        api->CreateToggleButton(btn, this);
+
+        resolve_bass();
+        if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
+        if (!pStreamCreate || !pChannelPlay) plf_log("BASS stream fns missing, ogg/mp3 disabled");
+        if ((!pMusicLoad || !pMusicPlayEx) && (!pStreamCreate || !pChannelPlay))
+            plf_log("no BASS playback fns, mod inert");
+        install_hook();
+    }
+
+    void onLevelStart() override {
+        const char* board = current_board();
+        const char* folder;
+        char buf[256], path[MAX_PATH];
+        int kind;
+        if (!board) { plf_log("LEVEL start (no scene yet)"); return; }
+        folder = board_to_folder(board);
+        if (!folder) {
+            snprintf(buf, sizeof(buf), "LEVEL [%s] unmapped (custom level?), vanilla music", board);
+            plf_log(buf);
+            g_armedKind = 0;
+            g_armedPath[0] = '\0';
+            g_armedFolder[0] = '\0';
+            return;
+        }
+        kind = probe_folder(folder, path);
+        if (kind == 0) {
+            snprintf(buf, sizeof(buf), "LEVEL [%s] folder Levels\\%s\\, no music file, vanilla", board, folder);
+            plf_log(buf);
+            g_armedKind = 0;
+            g_armedPath[0] = '\0';
+        } else {
+            strncpy(g_armedPath, path, MAX_PATH - 1);
+            strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
+            g_armedKind = kind;
+            snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
+                     kind == 2 ? "mo3" : "stream");
+            plf_log(buf);
+        }
+    }
+
+    void onSceneEnd() override {
+        // Vanilla keeps Music.mo3 playing across light restarts (no PlayMusic
+        // fires), so keep custom playing too. The next PlayMusic yields it.
+        // Only the folder arming is cleared — menus fall back to vanilla.
+        g_armedKind = 0;
+        g_armedPath[0] = '\0';
+        g_armedFolder[0] = '\0';
+        plf_log("SCENE end (arming cleared, custom keeps playing)");
+    }
+
+    void onButtonToggle(const char* buttonId, bool newState) override {
+        char buf[128];
+        if (!buttonId || strcmp(buttonId, PLF_TOGGLE_ID) != 0) return;
+        snprintf(buf, sizeof(buf), "TOGGLE %s", newState ? "ON" : "OFF");
+        plf_log(buf);
+        if (!newState) yield_custom("toggle-off");
+    }
+};
+
+static LevelFoldersMod* g_mod = NULL;
+
+const char* LevelFoldersMod::current_board() {
+    Scene* sc;
+    const char* name;
+    if (!api) return NULL;
+    sc = api->GetScene();
+    if (!sc) return NULL;
+    if (IsBadReadPtr(sc, 4)) return NULL;
+    // Scene.name is char* at +0x868 (binary-verified static_assert).
+    name = *(const char**)((const char*)sc + 0x868);
+    if (!name || IsBadReadPtr((void*)name, 8)) return NULL;
+    return name;
+}
+
+static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
+    char name[64], buf[256];
+    size_t n = 0;
+    DWORD gameH = 0, nh = 0;
+
+    if (!trackName || IsBadReadPtr((void*)trackName, 8)) return 0;
+    if (channelObj < 0x10000 || IsBadReadPtr((void*)(channelObj + 8), 4)) return 0;
+    for (; n < sizeof(name) - 1; n++) {
+        char c;
+        if (IsBadReadPtr((void*)(trackName + n), 1)) break;
+        c = trackName[n];
+        name[n] = c;
+        if (!c) break;
+    }
+    name[n] = '\0';
+    if (!name[0]) return 0;
+
+    // Disabled -> vanilla. Still yield any custom first (same as a switch).
+    if (g_mod && !g_mod->enabled()) {
+        yield_custom(name);
+        snprintf(buf, sizeof(buf), "YIELD (%s) disabled -> original", name);
+        plf_log(buf);
+        return 0;
+    }
+
+    // Every new song yields the old custom first (vanilla always switches).
+    if (g_customMusic) yield_custom(name);
+
+    if (g_armedKind == 0 || !g_armedPath[0]) {
+        snprintf(buf, sizeof(buf), "YIELD (%s) no file -> original", name);
+        plf_log(buf);
+        return 0;
+    }
+    if (!file_exists(g_armedPath)) {
+        snprintf(buf, sizeof(buf), "YIELD (%s) file gone -> original", name);
+        plf_log(buf);
+        return 0;
+    }
+
+    gameH = *(DWORD*)(channelObj + 8); // HMUSIC of Music.mo3
+    if (pChannelStop && gameH) pChannelStop(gameH);
+
+    if (g_armedKind == 2) {
+        if (!pMusicLoad || !pMusicPlayEx) return 0;
+        nh = pMusicLoad(0, g_armedPath, 0, 0, 4, 0);
+        if (!nh) {
+            snprintf(buf, sizeof(buf), "FAIL load (%s) mo3", name);
+            plf_log(buf);
+            return 0; // original restarts the game handle
+        }
+        if (pChanAttr) pChanAttr(nh, (DWORD)-1, 100, -101);
+        if (!pMusicPlayEx(nh, 0, 1, 1)) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            if (pMusicFree) pMusicFree(nh);
+            snprintf(buf, sizeof(buf), "PLAY FAIL rc=0 err=%d (%s)", err, name);
+            plf_log(buf);
+            return 0; // original instead of silence
+        }
+        g_customKind = 2;
+    } else {
+        if (!pStreamCreate || !pChannelPlay) return 0;
+        nh = pStreamCreate(0, g_armedPath, 0, 0, 0, 0, 0);
+        if (!nh) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            snprintf(buf, sizeof(buf), "FAIL stream err=%d (%s)", err, name);
+            plf_log(buf);
+            return 0;
+        }
+        if (!pChannelPlay(nh, 0)) {
+            int err = pErrorGetCode ? pErrorGetCode() : -1;
+            if (pStreamFree) pStreamFree(nh);
+            snprintf(buf, sizeof(buf), "PLAY FAIL stream err=%d (%s)", err, name);
+            plf_log(buf);
+            return 0;
+        }
+        g_customKind = 1;
+    }
+    g_customMusic = nh;
+    snprintf(buf, sizeof(buf), "PLAY custom (%s) folder=%s", name,
+             g_armedFolder[0] ? g_armedFolder : "?");
+    plf_log(buf);
+    return 1;
+}
+
+void LevelFoldersMod::install_hook() {
+    DWORD target = PLAY_MUSIC_ADDR, old_prot;
+    BYTE* c;
+    int pos = 0;
+    if (g_hookInstalled && g_cave) {
+        if (*(BYTE*)target == 0xE9 &&
+            *(DWORD*)(target + 1) == (DWORD)g_cave - (target + 5))
+            return; // already ours
+    }
+    if (IsBadReadPtr((void*)target, 5)) { plf_log("hook: exe not mapped, skip"); return; }
+    if (memcmp((void*)target, kExpBytes, 5) != 0) {
+        plf_log("hook: entry bytes mismatch, NOT patching");
+        return;
+    }
+    c = (BYTE*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!c) { plf_log("hook: VirtualAlloc failed"); return; }
+    g_cave = c;
+
+    c[pos++] = 0x60;                                              // PUSHAD
+    c[pos++] = 0x8B; c[pos++] = 0x44; c[pos++] = 0x24; c[pos++] = 0x24; // MOV EAX,[ESP+36] trackName
+    c[pos++] = 0x50;                                              // PUSH EAX
+    c[pos++] = 0x8B; c[pos++] = 0x44; c[pos++] = 0x24; c[pos++] = 0x1C; // MOV EAX,[ESP+28] channelObj
+    c[pos++] = 0x50;                                              // PUSH EAX
+    c[pos++] = 0xE8;                                              // CALL handler
+    { DWORD rel = (DWORD)&music_play_handler - (DWORD)(c + pos + 4);
+      memcpy(c + pos, &rel, 4); pos += 4; }
+    c[pos++] = 0x83; c[pos++] = 0xC4; c[pos++] = 0x08;             // ADD ESP,8
+    c[pos++] = 0x85; c[pos++] = 0xC0;                             // TEST EAX,EAX
+    c[pos++] = 0x74; c[pos++] = 0x04;                             // JZ +4
+    c[pos++] = 0x61;                                              // POPAD
+    c[pos++] = 0xC2; c[pos++] = 0x08; c[pos++] = 0x00;             // RET 8 (skip original)
+    c[pos++] = 0x61;                                              // POPAD
+    c[pos++] = 0x53;                                              // PUSH EBX (stolen bytes)
+    c[pos++] = 0x55;                                              // PUSH EBP
+    c[pos++] = 0x8B; c[pos++] = 0xE9;                             // MOV EBP,ECX
+    c[pos++] = 0x56;                                              // PUSH ESI
+    c[pos++] = 0xE9;                                              // JMP PLAY_MUSIC_CONT
+    { DWORD rel = (DWORD)PLAY_MUSIC_CONT - (DWORD)(c + pos + 4);
+      memcpy(c + pos, &rel, 4); pos += 4; }
+
+    VirtualProtect((void*)target, 5, PAGE_EXECUTE_READWRITE, &old_prot);
+    *(BYTE*)target = 0xE9;
+    *(DWORD*)(target + 1) = (DWORD)c - (target + 5);
+    VirtualProtect((void*)target, 5, old_prot, &old_prot);
+    FlushInstructionCache(GetCurrentProcess(), (void*)target, 5);
+    g_hookInstalled = true;
+    plf_log("hook installed at Audio_PlayMusic");
+}
+
+extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
+    if (!g_mod) g_mod = new LevelFoldersMod();
+    return g_mod;
+}
+
+BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(hMod);
+    return TRUE;
+}
