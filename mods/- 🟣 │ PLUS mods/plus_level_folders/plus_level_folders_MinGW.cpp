@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01t
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01u
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01t"
+#define PLF_VERSION "v01u"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -555,7 +555,7 @@ static void mci_apply_vol(void) {
 
 /* Combined volume (global x channel): refresh caches, push to outputs.
  * The global is read on the game's own BASS device: threads default to a
- * different device whose volume is always 100 (that cost us v01t). */
+ * different device whose volume is always 100 (that cost us v01u). */
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
@@ -589,11 +589,16 @@ static void sync_vol_all(DWORD ch) {
         if (gv > 100) gv = 100;
     }
     if ((int)gv == g_volG && (int)cv == g_volC) return;
-    g_volG = (int)gv;
-    g_volC = (int)cv;
-    g_volBoth = (g_volG * g_volC + 50) / 100;
-    plf_fmt(g_logBuf, sizeof(g_logBuf), "VOLG %d VOLC %d", g_volG, g_volC);
-    mlog(g_logBuf);
+    {
+        int pg = g_volG;
+        g_volG = (int)gv;
+        g_volC = (int)cv;
+        g_volBoth = (g_volG * g_volC + 50) / 100;
+        if (g_volG != pg) {
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "VOLG %d", g_volG);
+            mlog(g_logBuf);
+        }
+    }
     mci_apply_vol();
     wave_vol();
 }
@@ -1107,7 +1112,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01t pid=";
+    const char* pre = "ATTACH v01u pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1164,7 +1169,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01t (HB+) Started ===");
+    mlog("=== Level Folders v01u (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
