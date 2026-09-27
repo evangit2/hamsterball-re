@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01h
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01i
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01h"
+#define PLF_VERSION "v01i"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -79,6 +79,7 @@ typedef int (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, int, DWORD);
 typedef DWORD (__stdcall *BASS_StreamCreateFile20_t)(int, void*, DWORD, DWORD, DWORD);
 typedef DWORD (__stdcall *BASS_StreamCreateFile28_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
+typedef int (__stdcall *BASS_ChannelResume_t)(DWORD);
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -90,6 +91,7 @@ static BASS_MusicPlayEx_t      pMusicPlayEx  = NULL;
 static BASS_StreamCreateFile20_t pStreamCreate20 = NULL;
 static BASS_StreamCreateFile28_t pStreamCreate28 = NULL;
 static BASS_ChannelPlay_t      pChannelPlay  = NULL;
+static BASS_ChannelResume_t    pChannelResume = NULL;
 static BASS_ChannelStop_t      pChannelStop  = NULL;
 static BASS_MusicFree_t        pMusicFree    = NULL;
 static BASS_StreamFree_t       pStreamFree   = NULL;
@@ -250,8 +252,33 @@ static int mod_enabled(void) {
 }
 
 static int streams_ready(void) {
-    return ((pStreamCreate20 || pStreamCreate28) && pChannelPlay) ? 1 : 0;
+    return ((pStreamCreate20 || pStreamCreate28) &&
+            (pChannelPlay || pChannelResume)) ? 1 : 0;
 }
+
+/* Play a stream handle: ChannelPlay when present, else ChannelResume
+ * (some era builds export Resume but not Play). Logs the result. */
+static int chan_play(DWORD h) {
+    int rc;
+    if (pChannelPlay) {
+        rc = pChannelPlay(h, 0);
+        if (rc) return rc;
+    }
+    if (pChannelResume) {
+        rc = pChannelResume(h);
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "resume rc=%d err=%d", rc,
+                pErrorGetCode ? pErrorGetCode() : -1);
+        mlog(g_logBuf);
+        return rc;
+    }
+    return 0;
+}
+
+/* Last PlayMusic triple, for late-arm recovery (race song fires before
+ * onLevelStart, so arming alone comes too late for the first play). */
+static DWORD g_lastChanObj = 0;
+static DWORD g_lastGameH = 0;
+static char g_lastTrack[64] = "";
 
 /* Export-table dump: log every Stream/Channel/Music/Play/Stop/Free export
  * of a module. Definitive capability map, no guessing from names. */
@@ -327,6 +354,7 @@ static void log_mod_exports(const char* modname) {
 
 static void resolve_bass(void);
 static void log_bass_state(const char* when);
+static int __cdecl music_play_handler(DWORD channelObj, const char* trackName);
 
 /* Handler called from the cave as handler(channelObj, trackName).
  * Returns 1 if custom music started (skip original), 0 to run original. */
@@ -346,6 +374,17 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     }
     name[n] = '\0';
     if (!name[0]) return 0;
+
+    /* Remember this PlayMusic for late-arm recovery (level_start replays
+       it when the race song fired before arming). */
+    {
+        size_t k;
+        g_lastChanObj = channelObj;
+        g_lastGameH = *(DWORD*)(channelObj + 8);
+        for (k = 0; k < sizeof(g_lastTrack) - 1 && name[k]; k++)
+            g_lastTrack[k] = name[k];
+        g_lastTrack[k] = '\0';
+    }
 
     if (!mod_enabled()) {
         yield_custom(name);
@@ -406,7 +445,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
             mlog(g_logBuf);
             return 0;
         }
-        if (!pChannelPlay(nh, 0)) {
+        if (!chan_play(nh)) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
             if (pStreamFree) pStreamFree(nh);
             plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY FAIL stream err=%d (%s)", err, name);
@@ -493,11 +532,11 @@ static void log_bass_state(const char* when) {
     HMODULE hB = GetModuleHandleA("bass.dll");
     HMODULE hR = GetModuleHandleA("bass_real.dll");
     plf_fmt(g_logBuf, sizeof(g_logBuf),
-        "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d stop=%d",
+        "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d resume=%d stop=%d",
         when, hB ? 1 : 0, hR ? 1 : 0,
         pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
         pStreamCreate20 ? 1 : 0, pStreamCreate28 ? 1 : 0,
-        pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
+        pChannelPlay ? 1 : 0, pChannelResume ? 1 : 0, pChannelStop ? 1 : 0);
     mlog(g_logBuf);
 }
 
@@ -546,6 +585,16 @@ static void resolve_bass(void) {
         }
     }
     PLF_RESOLVE(pChannelPlay, BASS_ChannelPlay_t, "BASS_ChannelPlay");
+    if (!pChannelResume) {
+        if (hBass) pChannelResume =
+            (BASS_ChannelResume_t)GetProcAddress(hBass, "BASS_ChannelResume");
+        if (!pChannelResume && hReal) pChannelResume =
+            (BASS_ChannelResume_t)GetProcAddress(hReal, "BASS_ChannelResume");
+        if (!pChannelResume && hReal) pChannelResume =
+            (BASS_ChannelResume_t)GetProcAddress(hReal, "_BASS_ChannelResume@4");
+        if (!pChannelResume && hBass) pChannelResume =
+            (BASS_ChannelResume_t)GetProcAddress(hBass, "_BASS_ChannelResume@4");
+    }
     PLF_RESOLVE(pChannelStop, BASS_ChannelStop_t, "BASS_ChannelStop");
     PLF_RESOLVE(pMusicFree, BASS_MusicFree_t, "BASS_MusicFree");
     PLF_RESOLVE(pStreamFree, BASS_StreamFree_t, "BASS_StreamFree");
@@ -615,7 +664,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01h pid=";
+    const char* pre = "ATTACH v01i pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -672,7 +721,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01h (HB+) Started ===");
+    mlog("=== Level Folders v01i (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -734,6 +783,12 @@ static void __thiscall level_start_impl(void*) {
         plf_fmt(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
                     board, folder, kind == 2 ? "mo3" : "stream");
         mlog(g_logBuf);
+        /* Race song fires before onLevelStart: replay the saved PlayMusic
+           now so the custom file takes over immediately. */
+        if (g_lastChanObj && g_lastTrack[0]) {
+            mlog("late-arm recovery");
+            music_play_handler(g_lastChanObj, g_lastTrack);
+        }
     }
 }
 

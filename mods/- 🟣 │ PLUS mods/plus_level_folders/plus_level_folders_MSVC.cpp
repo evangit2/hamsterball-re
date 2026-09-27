@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01h
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01i
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01h"
+#define PLF_VERSION "v01i"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -46,6 +46,7 @@ typedef int (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, int, DWORD);
 typedef DWORD (__stdcall *BASS_StreamCreateFile20_t)(int, void*, DWORD, DWORD, DWORD);
 typedef DWORD (__stdcall *BASS_StreamCreateFile28_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
+typedef int (__stdcall *BASS_ChannelResume_t)(DWORD);
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -57,6 +58,7 @@ static BASS_MusicPlayEx_t      pMusicPlayEx = NULL;
 static BASS_StreamCreateFile20_t pStreamCreate20 = NULL;
 static BASS_StreamCreateFile28_t pStreamCreate28 = NULL;
 static BASS_ChannelPlay_t      pChannelPlay = NULL;
+static BASS_ChannelResume_t    pChannelResume = NULL;
 static BASS_ChannelStop_t      pChannelStop = NULL;
 static BASS_MusicFree_t        pMusicFree   = NULL;
 static BASS_StreamFree_t       pStreamFree  = NULL;
@@ -197,6 +199,31 @@ static void yield_custom(const char* why) {
     plf_log(buf);
 }
 
+// Play a stream handle: ChannelPlay when present, else ChannelResume
+// (some era builds export Resume but not Play).
+static int chan_play(DWORD h) {
+    char buf[128];
+    int rc;
+    if (pChannelPlay) {
+        rc = pChannelPlay(h, 0);
+        if (rc) return rc;
+    }
+    if (pChannelResume) {
+        rc = pChannelResume(h);
+        snprintf(buf, sizeof(buf), "resume rc=%d err=%d", rc,
+                 pErrorGetCode ? pErrorGetCode() : -1);
+        plf_log(buf);
+        return rc;
+    }
+    return 0;
+}
+
+// Last PlayMusic triple, for late-arm recovery (race song fires before
+// onLevelStart, so arming alone comes too late for the first play).
+static DWORD g_lastChanObj = 0;
+static DWORD g_lastGameH = 0;
+static char g_lastTrack[64] = "";
+
 // Handler called from the cave as handler(channelObj, trackName).
 // Returns 1 if custom music started (skip original), 0 to run original.
 static int __cdecl music_play_handler(DWORD channelObj, const char* trackName);
@@ -253,6 +280,16 @@ public:
             }
         }
         RESOLVE(pChannelPlay, "BASS_ChannelPlay");
+        if (!pChannelResume) {
+            if (hBass) pChannelResume =
+                (BASS_ChannelResume_t)GetProcAddress(hBass, "BASS_ChannelResume");
+            if (!pChannelResume && hReal) pChannelResume =
+                (BASS_ChannelResume_t)GetProcAddress(hReal, "BASS_ChannelResume");
+            if (!pChannelResume && hReal) pChannelResume =
+                (BASS_ChannelResume_t)GetProcAddress(hReal, "_BASS_ChannelResume@4");
+            if (!pChannelResume && hBass) pChannelResume =
+                (BASS_ChannelResume_t)GetProcAddress(hBass, "_BASS_ChannelResume@4");
+        }
         RESOLVE(pChannelStop, "BASS_ChannelStop");
         RESOLVE(pMusicFree, "BASS_MusicFree");
         RESOLVE(pStreamFree, "BASS_StreamFree");
@@ -338,18 +375,19 @@ public:
     }
 
     bool streams_ready() {
-        return (pStreamCreate20 || pStreamCreate28) && pChannelPlay;
+        return (pStreamCreate20 || pStreamCreate28) &&
+               (pChannelPlay || pChannelResume);
     }
     void log_bass_state(const char* when) {
         char buf[160];
         HMODULE hB = GetModuleHandleA("bass.dll");
         HMODULE hR = GetModuleHandleA("bass_real.dll");
         snprintf(buf, sizeof(buf),
-            "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d stop=%d",
+            "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d resume=%d stop=%d",
             when, hB ? 1 : 0, hR ? 1 : 0,
             pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
             pStreamCreate20 ? 1 : 0, pStreamCreate28 ? 1 : 0,
-            pChannelPlay ? 1 : 0, pChannelStop ? 1 : 0);
+            pChannelPlay ? 1 : 0, pChannelResume ? 1 : 0, pChannelStop ? 1 : 0);
         plf_log(buf);
     }
 
@@ -414,6 +452,12 @@ public:
             snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
                      kind == 2 ? "mo3" : "stream");
             plf_log(buf);
+            // Race song fires before onLevelStart: replay the saved
+            // PlayMusic now so the custom file takes over immediately.
+            if (g_lastChanObj && g_lastTrack[0]) {
+                plf_log("late-arm recovery");
+                music_play_handler(g_lastChanObj, g_lastTrack);
+            }
         }
     }
 
@@ -467,6 +511,16 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     }
     name[n] = '\0';
     if (!name[0]) return 0;
+
+    // Remember for late-arm recovery (race song fires before onLevelStart).
+    {
+        size_t k;
+        g_lastChanObj = channelObj;
+        g_lastGameH = *(DWORD*)(channelObj + 8);
+        for (k = 0; k < sizeof(g_lastTrack) - 1 && name[k]; k++)
+            g_lastTrack[k] = name[k];
+        g_lastTrack[k] = '\0';
+    }
 
     // Disabled -> vanilla. Still yield any custom first (same as a switch).
     if (g_mod && !g_mod->enabled()) {
@@ -528,7 +582,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
                 return 0;
             }
         }
-        if (!pChannelPlay) return 0;
+        if (!pChannelPlay && !pChannelResume) return 0;
         if (pStreamCreate20) nh = pStreamCreate20(0, g_armedPath, 0, 0, 0);
         else nh = pStreamCreate28(0, g_armedPath, 0, 0, 0, 0, 0);
         if (!nh) {
@@ -537,7 +591,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
             plf_log(buf);
             return 0;
         }
-        if (!pChannelPlay(nh, 0)) {
+        if (!chan_play(nh)) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
             if (pStreamFree) pStreamFree(nh);
             snprintf(buf, sizeof(buf), "PLAY FAIL stream err=%d (%s)", err, name);
