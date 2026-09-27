@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01f
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01g
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -12,8 +12,54 @@
 #include "nocrt.h"
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
+#include <stdarg.h>
 
-#define PLF_VERSION "v01f"
+/* Self-contained formatter (%s %d %u %x %c %%). nocrt's nc_snprintf calls
+ * wvnsprintfA with the wrong convention (stdcall vs WINAPIV cdecl) so every
+ * formatted log line died silently — all mod logging uses this instead. */
+static int plf_fmtv(char* buf, size_t size, const char* fmt, va_list ap) {
+    size_t pos = 0;
+    if (!size) return 0;
+    while (*fmt && pos + 1 < size) {
+        if (*fmt != '%') { buf[pos++] = *fmt++; continue; }
+        fmt++;
+        if (*fmt == '%') { buf[pos++] = '%'; fmt++; continue; }
+        if (*fmt == 's') {
+            const char* s = va_arg(ap, const char*);
+            if (!s) s = "(null)";
+            while (*s && pos + 1 < size) buf[pos++] = *s++;
+            fmt++; continue;
+        }
+        if (*fmt == 'd' || *fmt == 'u' || *fmt == 'x') {
+            unsigned v; int neg = 0; char tmp[32]; int n = 0, i;
+            const char* dg = (*fmt == 'x') ? "0123456789abcdef" : "0123456789";
+            int base = (*fmt == 'x') ? 16 : 10;
+            if (*fmt == 'd') {
+                int sv = va_arg(ap, int);
+                if (sv < 0) { neg = 1; v = (unsigned)(-sv); } else v = (unsigned)sv;
+            } else v = va_arg(ap, unsigned);
+            if (v == 0) tmp[n++] = '0';
+            else while (v && n < 31) { tmp[n++] = dg[v % (unsigned)base]; v /= (unsigned)base; }
+            if (neg && pos + 1 < size) buf[pos++] = '-';
+            for (i = n - 1; i >= 0 && pos + 1 < size; i--) buf[pos++] = tmp[i];
+            fmt++; continue;
+        }
+        if (*fmt == 'c') { buf[pos++] = (char)va_arg(ap, int); fmt++; continue; }
+        buf[pos++] = '%';
+        if (pos + 1 < size && *fmt) buf[pos++] = *fmt++;
+    }
+    buf[pos] = '\0';
+    return (int)pos;
+}
+static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
+    va_list ap; int r;
+    va_start(ap, fmt);
+    r = plf_fmtv(buf, size, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+#define PLF_VERSION "v01g"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -149,16 +195,16 @@ static void buildPaths(void) {
         nc_strncpy(g_exeDir, exePath, MAX_PATH - 1);
         split_dir(g_exeDir);
     }
-    nc_snprintf(g_logPath, MAX_PATH, "%s%s", g_dllDir, PLF_LOGNAME);
+    plf_fmt(g_logPath, MAX_PATH, "%s%s", g_dllDir, PLF_LOGNAME);
     g_logPath[MAX_PATH - 1] = '\0';
     if (!writable(g_logPath)) {
-        nc_snprintf(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
+        plf_fmt(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
         g_logPath[MAX_PATH - 1] = '\0';
     }
     if (!writable(g_logPath)) {
         tmpDir[0] = '\0';
         GetTempPathA(MAX_PATH, tmpDir);
-        nc_snprintf(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
+        plf_fmt(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
         g_logPath[MAX_PATH - 1] = '\0';
     }
 }
@@ -176,7 +222,7 @@ static int probe_folder(const char* folder, char* outPath) {
     static const int kinds[] = {1, 1, 2};
     int i;
     for (i = 0; i < 3; i++) {
-        nc_snprintf(outPath, MAX_PATH, "%sLevels\\%s\\%s", g_exeDir, folder, files[i]);
+        plf_fmt(outPath, MAX_PATH, "%sLevels\\%s\\%s", g_exeDir, folder, files[i]);
         outPath[MAX_PATH - 1] = '\0';
         if (file_exists(outPath)) return kinds[i];
     }
@@ -190,7 +236,7 @@ static void yield_custom(const char* why) {
     else { if (pStreamFree) pStreamFree(g_customMusic); }
     g_customMusic = 0;
     g_customKind = 0;
-    nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD %s (custom stopped)", why);
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD %s (custom stopped)", why);
     mlog(g_logBuf);
 }
 
@@ -271,7 +317,7 @@ static void log_bass_modules(void) {
                 wstr_to_a(e.FullName.Buffer, e.FullName.Length / 2, pathA, sizeof(pathA));
             else
                 nc_strncpy(pathA, "?", sizeof(pathA));
-            nc_snprintf(g_logBuf, sizeof(g_logBuf), "MOD %s <= %s", nameA, pathA);
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "MOD %s <= %s", nameA, pathA);
             mlog(g_logBuf);
             if (++shown >= 8) break;
         }
@@ -305,7 +351,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
 
     if (!mod_enabled()) {
         yield_custom(name);
-        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) disabled -> original", name);
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD (%s) disabled -> original", name);
         mlog(g_logBuf);
         return 0;
     }
@@ -313,12 +359,12 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     if (g_customMusic) yield_custom(name);
 
     if (g_armedKind == 0 || !g_armedPath[0]) {
-        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) no file -> original", name);
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD (%s) no file -> original", name);
         mlog(g_logBuf);
         return 0;
     }
     if (!file_exists(g_armedPath)) {
-        nc_snprintf(g_logBuf, sizeof(g_logBuf), "YIELD (%s) file gone -> original", name);
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD (%s) file gone -> original", name);
         mlog(g_logBuf);
         return 0;
     }
@@ -330,7 +376,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         if (!pMusicLoad || !pMusicPlayEx) return 0;
         nh = pMusicLoad(0, g_armedPath, 0, 0, 4, 0);
         if (!nh) {
-            nc_snprintf(g_logBuf, sizeof(g_logBuf), "FAIL load (%s) mo3", name);
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "FAIL load (%s) mo3", name);
             mlog(g_logBuf);
             return 0;
         }
@@ -338,7 +384,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         if (!pMusicPlayEx(nh, 0, 1, 1)) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
             if (pMusicFree) pMusicFree(nh);
-            nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY FAIL rc=0 err=%d (%s)", err, name);
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY FAIL rc=0 err=%d (%s)", err, name);
             mlog(g_logBuf);
             return 0;
         }
@@ -353,21 +399,21 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         else nh = pStreamCreate28(0, g_armedPath, 0, 0, 0, 0, 0);
         if (!nh) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
-            nc_snprintf(g_logBuf, sizeof(g_logBuf), "FAIL stream err=%d (%s)", err, name);
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "FAIL stream err=%d (%s)", err, name);
             mlog(g_logBuf);
             return 0;
         }
         if (!pChannelPlay(nh, 0)) {
             int err = pErrorGetCode ? pErrorGetCode() : -1;
             if (pStreamFree) pStreamFree(nh);
-            nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY FAIL stream err=%d (%s)", err, name);
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY FAIL stream err=%d (%s)", err, name);
             mlog(g_logBuf);
             return 0;
         }
         g_customKind = 1;
     }
     g_customMusic = nh;
-    nc_snprintf(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s", name,
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s", name,
                 g_armedFolder[0] ? g_armedFolder : "?");
     mlog(g_logBuf);
     return 1;
@@ -443,7 +489,7 @@ static int g_bassLogged = 0;
 static void log_bass_state(const char* when) {
     HMODULE hB = GetModuleHandleA("bass.dll");
     HMODULE hR = GetModuleHandleA("bass_real.dll");
-    nc_snprintf(g_logBuf, sizeof(g_logBuf),
+    plf_fmt(g_logBuf, sizeof(g_logBuf),
         "BASS [%s] proxy=%d real=%d music=%d playex=%d stream20=%d stream28=%d chplay=%d stop=%d",
         when, hB ? 1 : 0, hR ? 1 : 0,
         pMusicLoad ? 1 : 0, pMusicPlayEx ? 1 : 0,
@@ -566,7 +612,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01f pid=";
+    const char* pre = "ATTACH v01g pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -623,8 +669,8 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01f (HB+) Started ===");
-    nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
+    mlog("=== Level Folders v01g (HB+) Started ===");
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
     btn.id = PLF_TOGGLE_ID;
@@ -661,7 +707,7 @@ static void __thiscall level_start_impl(void*) {
     if (!board) { mlog("LEVEL start (no scene yet)"); return; }
     folder = board_to_folder(board);
     if (!folder) {
-        nc_snprintf(g_logBuf, sizeof(g_logBuf),
+        plf_fmt(g_logBuf, sizeof(g_logBuf),
                     "LEVEL [%s] unmapped (custom level?), vanilla music", board);
         mlog(g_logBuf);
         g_armedKind = 0;
@@ -671,7 +717,7 @@ static void __thiscall level_start_impl(void*) {
     }
     kind = probe_folder(folder, path);
     if (kind == 0) {
-        nc_snprintf(g_logBuf, sizeof(g_logBuf),
+        plf_fmt(g_logBuf, sizeof(g_logBuf),
                     "LEVEL [%s] folder Levels\\%s\\, no music file, vanilla", board, folder);
         mlog(g_logBuf);
         g_armedKind = 0;
@@ -681,7 +727,7 @@ static void __thiscall level_start_impl(void*) {
         nc_strncpy(g_armedPath, path, MAX_PATH - 1);
         nc_strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
         g_armedKind = kind;
-        nc_snprintf(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
                     board, folder, kind == 2 ? "mo3" : "stream");
         mlog(g_logBuf);
     }

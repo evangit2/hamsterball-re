@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01f
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01g
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -30,7 +30,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01f"
+#define PLF_VERSION "v01g"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
