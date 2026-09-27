@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01j
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01k
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01j"
+#define PLF_VERSION "v01k"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -53,6 +53,9 @@ typedef int (__stdcall *BASS_ChannelResume_t)(DWORD);
 typedef DWORD (__stdcall *MCI_SendString_t)(const char*, char*, unsigned, void*);
 static MCI_SendString_t pMciSend = NULL;
 static int mci_open = 0;
+// mciGetErrorStringA: turns numeric MCI errors into readable text.
+typedef int (__stdcall *MCI_GetErrStr_t)(unsigned, char*, unsigned);
+static MCI_GetErrStr_t pMciErrStr = NULL;
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -225,6 +228,18 @@ static unsigned mci_cmd(const char* cmd) {
     return (unsigned)pMciSend(cmd, NULL, 0, NULL);
 }
 
+// Human-readable MCI error text (static buffer, log immediately).
+static const char* mci_err_text(unsigned err) {
+    static char etxt[128];
+    int i;
+    if (!pMciErrStr) return "no-text";
+    for (i = 0; i < 127; i++) etxt[i] = 0;
+    if (!pMciErrStr(err, etxt, 127)) return "no-text";
+    etxt[127] = '\0';
+    if (!etxt[0]) return "empty-text";
+    return etxt;
+}
+
 static void mci_yield() {
     if (!mci_open) return;
     mci_cmd("stop PLFBGM");
@@ -233,21 +248,33 @@ static void mci_yield() {
     plf_log("MCI stopped");
 }
 
-static int mci_play(const char* path) {
-    char cmd[MAX_PATH + 64], buf[128];
+static int mci_try_open(const char* path, int with_type) {
+    char cmd[MAX_PATH + 64], buf[256];
     unsigned err;
-    mci_yield();
-    snprintf(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias PLFBGM", path);
+    if (with_type)
+        snprintf(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias PLFBGM", path);
+    else
+        snprintf(cmd, sizeof(cmd), "open \"%s\" alias PLFBGM", path);
     err = pMciSend ? (unsigned)pMciSend(cmd, NULL, 0, NULL) : 1;
     if (err) {
-        snprintf(buf, sizeof(buf), "MCI FAIL open err=%u", err);
+        snprintf(buf, sizeof(buf), "MCI FAIL open%s err=%u (%s)",
+                 with_type ? "" : "-auto", err, mci_err_text(err));
         plf_log(buf);
-        return 0;
     }
+    return err ? 0 : 1;
+}
+
+static int mci_play(const char* path) {
+    char buf[128];
+    unsigned err;
+    mci_yield();
+    // Explicit mpegvideo first, then let MCI pick by extension.
+    if (!mci_try_open(path, 1) && !mci_try_open(path, 0)) return 0;
     mci_cmd("setaudio PLFBGM volume to 1000");
     err = mci_cmd("play PLFBGM repeat");
     if (err) {
-        snprintf(buf, sizeof(buf), "MCI FAIL play err=%u", err);
+        snprintf(buf, sizeof(buf), "MCI FAIL play err=%u (%s)",
+                 err, mci_err_text(err));
         plf_log(buf);
         mci_cmd("close PLFBGM");
         return 0;
@@ -449,8 +476,12 @@ public:
         if (!pMciSend) {
             HMODULE hw = GetModuleHandleA("winmm.dll");
             if (!hw) hw = LoadLibraryA("winmm.dll");
-            if (hw) pMciSend =
-                (MCI_SendString_t)GetProcAddress(hw, "mciSendStringA");
+            if (hw) {
+                pMciSend =
+                    (MCI_SendString_t)GetProcAddress(hw, "mciSendStringA");
+                pMciErrStr =
+                    (MCI_GetErrStr_t)GetProcAddress(hw, "mciGetErrorStringA");
+            }
         }
         log_mod_exports("bass.dll");
         log_mod_exports("bass_real.dll");
@@ -496,6 +527,8 @@ public:
             g_armedKind = kind;
             snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
                      kind == 2 ? "mo3" : "stream");
+            plf_log(buf);
+            snprintf(buf, sizeof(buf), "ARM path=%s", g_armedPath);
             plf_log(buf);
             // Race song fires before onLevelStart: replay the saved
             // PlayMusic now so the custom file takes over immediately.
