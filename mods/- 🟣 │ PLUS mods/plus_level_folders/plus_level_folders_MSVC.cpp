@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01g
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01h
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -26,11 +26,10 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "HamsterballAPI.h"
 #include <windows.h>
-#include <intrin.h>
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01g"
+#define PLF_VERSION "v01h"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -273,64 +272,69 @@ public:
     void install_hook();
     const char* current_board();
 
-    struct PLF_USTR { USHORT Length, MaximumLength; wchar_t* Buffer; };
-    struct PLF_LDR {
-        DWORD links[6];
-        void* DllBase; void* EntryPoint; DWORD SizeOfImage;
-        PLF_USTR FullName; PLF_USTR BaseName;
-    };
-    static void wstr_to_a(const wchar_t* w, int chars, char* out, int outsz) {
-        int k;
-        if (!w || chars <= 0 || outsz <= 1) { if (outsz > 0) out[0] = '\0'; return; }
-        if (chars > outsz - 1) chars = outsz - 1;
-        for (k = 0; k < chars; k++) {
-            wchar_t c = w[k];
-            out[k] = (c < 128) ? (char)c : '?';
-        }
-        out[k] = '\0';
-    }
-    static bool name_has_bass(const char* s) {
-        char w[4]; int n = 0;
-        while (*s) {
-            char c = *s;
-            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-            if (n < 4) w[n++] = c;
-            else { w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = c; }
-            if (n == 4 && w[0] == 'b' && w[1] == 'a' && w[2] == 's' && w[3] == 's') return true;
-            s++;
+    static bool exp_sub(const char* hay, const char* needle) {
+        int i, j;
+        for (i = 0; hay[i]; i++) {
+            for (j = 0; needle[j] && hay[i + j] == needle[j]; j++) {}
+            if (!needle[j]) return true;
         }
         return false;
     }
-    void log_bass_modules() {
-        DWORD peb = __readfsdword(0x30);
-        DWORD ldr, head, cur;
-        char buf[512], nameA[64], pathA[260];
-        int guard = 0, shown = 0;
-        if (!peb || IsBadReadPtr((void*)peb, 0x10)) { plf_log("MOD peb unreadable"); return; }
-        ldr = *(DWORD*)(peb + 0x0C);
-        if (!ldr || IsBadReadPtr((void*)ldr, 0x10)) { plf_log("MOD ldr unreadable"); return; }
-        head = ldr + 0x0C;
-        if (IsBadReadPtr((void*)head, 4)) { plf_log("MOD list unreadable"); return; }
-        cur = *(DWORD*)head;
-        while (cur && cur != head && guard++ < 512) {
-            DWORD entry = cur - 8;
-            PLF_LDR e;
-            if (IsBadReadPtr((void*)entry, sizeof(e))) break;
-            memcpy(&e, (void*)entry, sizeof(e));
-            if (!e.BaseName.Buffer || IsBadReadPtr(e.BaseName.Buffer, 2)) break;
-            wstr_to_a(e.BaseName.Buffer, e.BaseName.Length / 2, nameA, sizeof(nameA));
-            if (name_has_bass(nameA)) {
-                if (e.FullName.Buffer && !IsBadReadPtr(e.FullName.Buffer, 2))
-                    wstr_to_a(e.FullName.Buffer, e.FullName.Length / 2, pathA, sizeof(pathA));
-                else { pathA[0] = '?'; pathA[1] = '\0'; }
-                snprintf(buf, sizeof(buf), "MOD %s <= %s", nameA, pathA);
-                plf_log(buf);
-                if (++shown >= 8) break;
-            }
-            if (IsBadReadPtr((void*)(entry + 8), 8)) break;
-            cur = *(DWORD*)(entry + 8);
+    static bool exp_match(const char* s) {
+        // lowercase Stream/Channel/Music/Play/Stop/Free keyword scan
+        char lo[72];
+        int j;
+        static const char* kws[] = {"stream","channel","music","play","stop","free",NULL};
+        int k;
+        for (j = 0; s[j] && j < 71; j++) {
+            char c = s[j];
+            lo[j] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
         }
-        if (!shown) plf_log("MOD no bass-named module loaded");
+        lo[j] = '\0';
+        for (k = 0; kws[k]; k++)
+            if (exp_sub(lo, kws[k])) return true;
+        return false;
+    }
+    void log_mod_exports(const char* modname) {
+        HMODULE h = GetModuleHandleA(modname);
+        BYTE* base;
+        DWORD pe, exrva, n, i;
+        DWORD* names;
+        char buf[128], nm[72];
+        int shown = 0, k;
+        if (!h) {
+            snprintf(buf, sizeof(buf), "EXP %s not mapped", modname);
+            plf_log(buf);
+            return;
+        }
+        base = (BYTE*)h;
+        if (IsBadReadPtr(base, 0x40) || *(WORD*)base != 0x5A4D) return;
+        pe = *(DWORD*)(base + 0x3C);
+        if (IsBadReadPtr(base + pe, 0x80) || *(DWORD*)(base + pe) != 0x4550) return;
+        if (*(WORD*)(base + pe + 24) != 0x10B) return;
+        exrva = *(DWORD*)(base + pe + 120);
+        if (!exrva || IsBadReadPtr(base + exrva, 40)) return;
+        n = *(DWORD*)(base + exrva + 24);
+        names = (DWORD*)(base + *(DWORD*)(base + exrva + 32));
+        if (n > 2000) n = 2000;
+        if (IsBadReadPtr(names, 4)) return;
+        snprintf(buf, sizeof(buf), "EXP table %s: %u names", modname, n);
+        plf_log(buf);
+        for (i = 0; i < n && shown < 24; i++) {
+            DWORD rva;
+            const char* p;
+            if (IsBadReadPtr(names + i, 4)) break;
+            rva = names[i];
+            if (rva > 0x2000000) continue;
+            p = (const char*)(base + rva);
+            if (IsBadReadPtr((void*)p, 16)) continue;
+            for (k = 0; k < 71 && p[k]; k++) nm[k] = p[k];
+            nm[k] = '\0';
+            if (!exp_match(nm)) continue;
+            snprintf(buf, sizeof(buf), "EXP %s", nm);
+            plf_log(buf);
+            shown++;
+        }
     }
 
     bool streams_ready() {
@@ -365,7 +369,8 @@ public:
         api->CreateToggleButton(btn, this);
 
         resolve_bass();
-        log_bass_modules();
+        log_mod_exports("bass.dll");
+        log_mod_exports("bass_real.dll");
         log_bass_state("init");
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
         if (!streams_ready()) plf_log("BASS stream fns missing, ogg/mp3 disabled");
@@ -517,7 +522,11 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
                 if (!pStreamFree) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hR, "BASS_StreamFree");
             }
             if (g_mod) g_mod->log_bass_state("play");
-            if (!pStreamCreate20 && !pStreamCreate28) return 0;
+            if (!pStreamCreate20 && !pStreamCreate28) {
+                snprintf(buf, sizeof(buf), "YIELD (%s) no stream fns -> original", name);
+                plf_log(buf);
+                return 0;
+            }
         }
         if (!pChannelPlay) return 0;
         if (pStreamCreate20) nh = pStreamCreate20(0, g_armedPath, 0, 0, 0);
