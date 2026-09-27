@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01a
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01b
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01a"
+#define PLF_VERSION "v01b"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -93,6 +93,17 @@ static BYTE* g_cave = NULL;
 static void plf_log(const char* msg) {
     HANDLE h;
     DWORD written = 0;
+    // Console first (loader console, needs ShowConsole=1 in ModConfig.ini).
+    {
+        HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hc && hc != INVALID_HANDLE_VALUE) {
+            if (WriteFile(hc, msg, (DWORD)strlen(msg), &written, NULL)) {
+                WriteFile(hc, "\r\n", 2, &written, NULL);
+                return;
+            }
+        }
+    }
+    // File fallback when no console is attached.
     if (!g_logPath[0]) return;
     h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

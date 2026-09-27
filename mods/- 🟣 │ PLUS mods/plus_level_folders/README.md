@@ -53,8 +53,9 @@ vanilla — no restart needed, it applies on the next level load.
    own name. NEVER rename it to `bass.dll` — the game-root `bass.dll`
    must stay the HB+ proxy.
 2. In-game options menu: `Level Folders Music` ON/OFF (default ON).
-3. Log: `plus_level_folders.log` next to the DLL (falls back to the game
-   dir, then `%TEMP%` if the folder is not writable).
+3. Log: output goes to the loader console (set `ShowConsole=1` in
+   `ModConfig.ini` so the window appears). If no console is attached it
+   falls back to `plus_level_folders.log` next to the DLL.
 
 ## Build it yourself (Visual Studio)
 

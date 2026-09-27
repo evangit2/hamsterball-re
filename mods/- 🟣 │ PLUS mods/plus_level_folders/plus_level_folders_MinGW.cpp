@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01a
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01b
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -13,7 +13,7 @@
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
 
-#define PLF_VERSION "v01a"
+#define PLF_VERSION "v01b"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -82,6 +82,18 @@ static void mlog(const char* msg) {
     HANDLE h;
     DWORD written = 0;
     size_t n;
+    /* Console first (loader console, needs ShowConsole=1 in ModConfig.ini). */
+    {
+        HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hc && hc != INVALID_HANDLE_VALUE) {
+            n = nc_strlen(msg);
+            if (WriteFile(hc, msg, (DWORD)n, &written, NULL)) {
+                WriteFile(hc, "\r\n", 2, &written, NULL);
+                return;
+            }
+        }
+    }
+    /* File fallback when no console is attached. */
     if (!g_logPath[0]) return;
     h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -404,7 +416,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01a pid=";
+    const char* pre = "ATTACH v01b pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -414,6 +426,15 @@ extern "C" void mod_attach_probe(void) {
         for (i = nd - 1; i >= 0; i--) line[n++] = digits[i];
     }
     line[n++] = '\r'; line[n++] = '\n';
+
+    /* Console first (kernel32-only, like the file probe below). */
+    {
+        HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hc && hc != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            WriteFile(hc, line, n, &w, NULL);
+        }
+    }
 
     if (GetModuleHandleExA(0x00000006, (LPCSTR)mod_attach_probe, &hMod)) {
         if (GetModuleFileNameA(hMod, dir, MAX_PATH) > 0) {
@@ -452,7 +473,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01a (HB+) Started ===");
+    mlog("=== Level Folders v01b (HB+) Started ===");
     nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
