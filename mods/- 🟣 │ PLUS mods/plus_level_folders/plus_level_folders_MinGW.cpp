@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01s
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01t
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01s"
+#define PLF_VERSION "v01t"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -86,6 +86,8 @@ typedef int (__stdcall *BASS_ChannelGetAttr_t)(DWORD, DWORD*, DWORD*, int*);
 static BASS_ChannelGetAttr_t pChanGetAttr = NULL;
 typedef DWORD (__stdcall *BASS_GetVol_t)(void);
 static BASS_GetVol_t pGetVol = NULL;
+typedef DWORD (__stdcall *BASS_GetConfig_t)(DWORD);
+static BASS_GetConfig_t pGetConfig = NULL;
 typedef DWORD (__stdcall *BASS_ChanGetDev_t)(DWORD);
 typedef int (__stdcall *BASS_SetDev_t)(DWORD);
 typedef DWORD (__stdcall *BASS_GetDev_t)(void);
@@ -553,7 +555,7 @@ static void mci_apply_vol(void) {
 
 /* Combined volume (global x channel): refresh caches, push to outputs.
  * The global is read on the game's own BASS device: threads default to a
- * different device whose volume is always 100 (that cost us v01s). */
+ * different device whose volume is always 100 (that cost us v01t). */
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
@@ -569,7 +571,13 @@ static void sync_vol_all(DWORD ch) {
             }
         }
     }
-    if (pGetVol) {
+    /* Music setting = BASS_CONFIG_GVOL_MUSIC (option 6): the game writes
+       the slider there via BASS_SetConfig (binary-verified). Device-global
+       volume is always 100; only a fallback. */
+    if (pGetConfig) {
+        gv = pGetConfig(6);
+        if (gv > 100) gv = 100;
+    } else if (pGetVol) {
         if (pSetDev && pGetDev && g_musicDev >= 1) {
             DWORD back = pGetDev();
             pSetDev((DWORD)g_musicDev);
@@ -680,78 +688,6 @@ static void vol_poll(void) {
 static DWORD g_lastChanObj = 0;
 static char g_lastTrack[64] = "";
 static char g_lastBoard[64] = "";
-
-/* Export-table dump: log every Stream/Channel/Music/Play/Stop/Free export
- * of a module. Definitive capability map, no guessing from names. */
-static int plf_sub(const char* hay, const char* needle) {
-    int i, j;
-    for (i = 0; hay[i]; i++) {
-        for (j = 0; needle[j] && hay[i + j] == needle[j]; j++) {}
-        if (!needle[j]) return 1;
-    }
-    return 0;
-}
-
-static int exp_kw(const char* s) {
-    char lo[72];
-    int j, hit;
-    for (j = 0; s[j] && j < 71; j++) {
-        char c = s[j];
-        lo[j] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-    }
-    lo[j] = '\0';
-    hit = 0;
-    if (plf_sub(lo, "stream")) hit = 1;
-    else if (plf_sub(lo, "channel")) hit = 1;
-    else if (plf_sub(lo, "music")) hit = 1;
-    else if (plf_sub(lo, "play")) hit = 1;
-    else if (plf_sub(lo, "stop")) hit = 1;
-    else if (plf_sub(lo, "free")) hit = 1;
-    return hit;
-}
-
-static void log_mod_exports(const char* modname) {
-    HMODULE h = GetModuleHandleA(modname);
-    BYTE* base;
-    DWORD pe, exrva, n, i;
-    DWORD* names;
-    int shown = 0;
-    if (!h) {
-        plf_fmt(g_logBuf, sizeof(g_logBuf), "EXP %s not mapped", modname);
-        mlog(g_logBuf);
-        return;
-    }
-    base = (BYTE*)h;
-    if (IsBadReadPtr(base, 0x40) || *(WORD*)base != 0x5A4D) return;
-    pe = *(DWORD*)(base + 0x3C);
-    if (IsBadReadPtr(base + pe, 0x80) || *(DWORD*)(base + pe) != 0x4550) return;
-    if (*(WORD*)(base + pe + 24) != 0x10B) return;
-    exrva = *(DWORD*)(base + pe + 120);
-    if (!exrva || IsBadReadPtr(base + exrva, 40)) return;
-    n = *(DWORD*)(base + exrva + 24);
-    names = (DWORD*)(base + *(DWORD*)(base + exrva + 32));
-    if (n > 2000) n = 2000;
-    if (IsBadReadPtr(names, 4)) return;
-    plf_fmt(g_logBuf, sizeof(g_logBuf), "EXP table %s: %u names", modname, n);
-    mlog(g_logBuf);
-    for (i = 0; i < n && shown < 24; i++) {
-        DWORD rva;
-        const char* p;
-        char nm[72];
-        int k;
-        if (IsBadReadPtr(names + i, 4)) break;
-        rva = names[i];
-        if (rva > 0x2000000) continue;
-        p = (const char*)(base + rva);
-        if (IsBadReadPtr((void*)p, 16)) continue;
-        for (k = 0; k < 71 && p[k]; k++) nm[k] = p[k];
-        nm[k] = '\0';
-        if (!exp_kw(nm)) continue;
-        plf_fmt(g_logBuf, sizeof(g_logBuf), "EXP %s", nm);
-        mlog(g_logBuf);
-        shown++;
-    }
-}
 
 static void resolve_bass(void);
 static void log_bass_state(const char* when);
@@ -1061,6 +997,12 @@ static void resolve_bass(void) {
         if (!pGetVol && hReal) pGetVol = (BASS_GetVol_t)GetProcAddress(hReal, "_BASS_GetVolume@0");
         if (!pGetVol && hBass) pGetVol = (BASS_GetVol_t)GetProcAddress(hBass, "_BASS_GetVolume@0");
     }
+    if (!pGetConfig) {
+        if (hBass) pGetConfig = (BASS_GetConfig_t)GetProcAddress(hBass, "BASS_GetConfig");
+        if (!pGetConfig && hReal) pGetConfig = (BASS_GetConfig_t)GetProcAddress(hReal, "BASS_GetConfig");
+        if (!pGetConfig && hReal) pGetConfig = (BASS_GetConfig_t)GetProcAddress(hReal, "_BASS_GetConfig@4");
+        if (!pGetConfig && hBass) pGetConfig = (BASS_GetConfig_t)GetProcAddress(hBass, "_BASS_GetConfig@4");
+    }
     if (!pChanGetDev) {
         if (hBass) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hBass, "BASS_ChannelGetDevice");
         if (!pChanGetDev && hReal) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hReal, "BASS_ChannelGetDevice");
@@ -1165,7 +1107,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01s pid=";
+    const char* pre = "ATTACH v01t pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1222,7 +1164,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01s (HB+) Started ===");
+    mlog("=== Level Folders v01t (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -1236,8 +1178,6 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.CreateToggleButton(btn, thisptr);
 
     resolve_bass();
-    log_mod_exports("bass.dll");
-    log_mod_exports("bass_real.dll");
     if (!pMusicLoad || !pMusicPlayEx) mlog("BASS music fns missing, mo3 disabled");
     if (!streams_ready()) mlog("BASS stream fns missing, ogg/mp3 disabled");
     else mlog("BASS streams ready (ogg/mp3 on)");

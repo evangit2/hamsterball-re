@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01s
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01t
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01s"
+#define PLF_VERSION "v01t"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -66,6 +66,8 @@ typedef int (__stdcall *BASS_ChannelGetAttr_t)(DWORD, DWORD*, DWORD*, int*);
 static BASS_ChannelGetAttr_t pChanGetAttr = NULL;
 typedef DWORD (__stdcall *BASS_GetVol_t)(void);
 static BASS_GetVol_t pGetVol = NULL;
+typedef DWORD (__stdcall *BASS_GetConfig_t)(DWORD);
+static BASS_GetConfig_t pGetConfig = NULL;
 typedef DWORD (__stdcall *BASS_ChanGetDev_t)(DWORD);
 typedef int (__stdcall *BASS_SetDev_t)(DWORD);
 typedef DWORD (__stdcall *BASS_GetDev_t)(void);
@@ -496,7 +498,7 @@ static void mci_apply_vol() {
 
 // Combined volume (global x channel): refresh caches, push to outputs.
 // The global is read on the game's own BASS device: threads default to a
-// different device whose volume is always 100 (that cost us v01s).
+// different device whose volume is always 100 (that cost us v01t).
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
@@ -513,7 +515,13 @@ static void sync_vol_all(DWORD ch) {
             }
         }
     }
-    if (pGetVol) {
+    // Music setting = BASS_CONFIG_GVOL_MUSIC (option 6): the game writes
+    // the slider there via BASS_SetConfig (binary-verified). Device-global
+    // volume is always 100; only a fallback.
+    if (pGetConfig) {
+        gv = pGetConfig(6);
+        if (gv > 100) gv = 100;
+    } else if (pGetVol) {
         if (pSetDev && pGetDev && g_musicDev >= 1) {
             DWORD back = pGetDev();
             pSetDev((DWORD)g_musicDev);
@@ -715,6 +723,16 @@ public:
             if (!pGetVol && hBass) pGetVol =
                 (BASS_GetVol_t)GetProcAddress(hBass, "_BASS_GetVolume@0");
         }
+        if (!pGetConfig) {
+            if (hBass) pGetConfig =
+                (BASS_GetConfig_t)GetProcAddress(hBass, "BASS_GetConfig");
+            if (!pGetConfig && hReal) pGetConfig =
+                (BASS_GetConfig_t)GetProcAddress(hReal, "BASS_GetConfig");
+            if (!pGetConfig && hReal) pGetConfig =
+                (BASS_GetConfig_t)GetProcAddress(hReal, "_BASS_GetConfig@4");
+            if (!pGetConfig && hBass) pGetConfig =
+                (BASS_GetConfig_t)GetProcAddress(hBass, "_BASS_GetConfig@4");
+        }
         if (!pChanGetDev) {
             if (hBass) pChanGetDev =
                 (BASS_ChanGetDev_t)GetProcAddress(hBass, "BASS_ChannelGetDevice");
@@ -758,71 +776,6 @@ public:
 
     void install_hook();
     const char* current_board();
-
-    static bool exp_sub(const char* hay, const char* needle) {
-        int i, j;
-        for (i = 0; hay[i]; i++) {
-            for (j = 0; needle[j] && hay[i + j] == needle[j]; j++) {}
-            if (!needle[j]) return true;
-        }
-        return false;
-    }
-    static bool exp_match(const char* s) {
-        // lowercase Stream/Channel/Music/Play/Stop/Free keyword scan
-        char lo[72];
-        int j;
-        static const char* kws[] = {"stream","channel","music","play","stop","free",NULL};
-        int k;
-        for (j = 0; s[j] && j < 71; j++) {
-            char c = s[j];
-            lo[j] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-        }
-        lo[j] = '\0';
-        for (k = 0; kws[k]; k++)
-            if (exp_sub(lo, kws[k])) return true;
-        return false;
-    }
-    void log_mod_exports(const char* modname) {
-        HMODULE h = GetModuleHandleA(modname);
-        BYTE* base;
-        DWORD pe, exrva, n, i;
-        DWORD* names;
-        char buf[128], nm[72];
-        int shown = 0, k;
-        if (!h) {
-            snprintf(buf, sizeof(buf), "EXP %s not mapped", modname);
-            plf_log(buf);
-            return;
-        }
-        base = (BYTE*)h;
-        if (IsBadReadPtr(base, 0x40) || *(WORD*)base != 0x5A4D) return;
-        pe = *(DWORD*)(base + 0x3C);
-        if (IsBadReadPtr(base + pe, 0x80) || *(DWORD*)(base + pe) != 0x4550) return;
-        if (*(WORD*)(base + pe + 24) != 0x10B) return;
-        exrva = *(DWORD*)(base + pe + 120);
-        if (!exrva || IsBadReadPtr(base + exrva, 40)) return;
-        n = *(DWORD*)(base + exrva + 24);
-        names = (DWORD*)(base + *(DWORD*)(base + exrva + 32));
-        if (n > 2000) n = 2000;
-        if (IsBadReadPtr(names, 4)) return;
-        snprintf(buf, sizeof(buf), "EXP table %s: %u names", modname, n);
-        plf_log(buf);
-        for (i = 0; i < n && shown < 24; i++) {
-            DWORD rva;
-            const char* p;
-            if (IsBadReadPtr(names + i, 4)) break;
-            rva = names[i];
-            if (rva > 0x2000000) continue;
-            p = (const char*)(base + rva);
-            if (IsBadReadPtr((void*)p, 16)) continue;
-            for (k = 0; k < 71 && p[k]; k++) nm[k] = p[k];
-            nm[k] = '\0';
-            if (!exp_match(nm)) continue;
-            snprintf(buf, sizeof(buf), "EXP %s", nm);
-            plf_log(buf);
-            shown++;
-        }
-    }
 
     bool streams_ready() {
         return (pStreamCreate20 || pStreamCreate28) &&
@@ -869,8 +822,6 @@ public:
                     (SND_PlaySound_t)GetProcAddress(hw, "PlaySoundA");
             }
         }
-        log_mod_exports("bass.dll");
-        log_mod_exports("bass_real.dll");
         log_bass_state("init");
         if (pMciSend) plf_log("MCI ready (mp3/ogg on)");
         else plf_log("MCI missing, mp3/ogg disabled");
