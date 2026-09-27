@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01q
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01r
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01q"
+#define PLF_VERSION "v01r"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -84,7 +84,12 @@ typedef int (__stdcall *BASS_ChannelResume_t)(DWORD);
  * output can mirror it. */
 typedef int (__stdcall *BASS_ChannelGetAttr_t)(DWORD, DWORD*, DWORD*, int*);
 static BASS_ChannelGetAttr_t pChanGetAttr = NULL;
-static int g_musicVol = 100;
+typedef DWORD (__stdcall *BASS_GetVol_t)(void);
+static BASS_GetVol_t pGetVol = NULL;
+/* Volume model: global BASS volume (user's music setting) x channel fade.
+ * Matches vanilla music behavior exactly. */
+static int g_volG = 100, g_volC = 100, g_volBoth = 100;
+static int g_volLogged = 0;
 /* System MCI (winmm) for mp3/ogg: era BASS builds have no usable stream
  * play fn, and their stream calls proved crash-prone. Resolved dynamically
  * so no link dependency is added. */
@@ -253,8 +258,180 @@ static int probe_folder(const char* folder, char* outPath) {
     return 0;
 }
 
+/* ---- waveOut WAV player: own RIFF parse, per-handle volume ---- */
+typedef struct { WORD tag, ch; DWORD rate, avg; WORD align, bits, extra; } WV_WFX;
+typedef struct { char* data; DWORD len, rec, user, flags, loops; void* next; DWORD rsv; } WV_HDR;
+typedef void (__stdcall *WV_CB_t)(void*, unsigned, DWORD, DWORD, DWORD);
+typedef int (__stdcall *WO_Open_t)(void**, unsigned, void*, DWORD, DWORD, DWORD);
+typedef int (__stdcall *WO_PH_t)(void*, void*, unsigned);
+typedef int (__stdcall *WO_Write_t)(void*, void*, unsigned);
+typedef int (__stdcall *WO_Reset_t)(void*);
+typedef int (__stdcall *WO_Close_t)(void*);
+typedef int (__stdcall *WO_Vol_t)(void*, DWORD);
+static HMODULE g_winmm = NULL;
+static WO_Open_t pWO_Open = NULL;
+static WO_PH_t pWO_Prep = NULL, pWO_Unprep = NULL;
+static WO_Write_t pWO_Write = NULL;
+static WO_Reset_t pWO_Reset = NULL;
+static WO_Close_t pWO_Close = NULL;
+static WO_Vol_t pWO_Vol = NULL;
+static void* wv_h = NULL;
+static WV_HDR wv_hdr;
+static char* wv_buf = NULL;
+static int wv_open = 0;
+#define WOM_DONE_MSG 0x3BD
+#define WV_CALLBACK_FN 0x30000
+#define WV_MAPPER 0xFFFFFFFFu
+
+static void wave_vol(void) {
+    int comb;
+    DWORD wv;
+    unsigned err;
+    if (!wv_open || !pWO_Vol || !wv_h) return;
+    comb = (g_volG * g_volC + 50) / 100;
+    if (comb < 0) comb = 0;
+    if (comb > 100) comb = 100;
+    wv = (DWORD)comb * 65535u / 100u;
+    err = (unsigned)pWO_Vol(wv_h, wv | (wv << 16));
+    if (err) {
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "WAV VOLFAIL err=%u", err);
+        mlog(g_logBuf);
+    }
+}
+
+static void __stdcall wv_cb(void* h, unsigned msg, DWORD i0, DWORD i1, DWORD i2) {
+    (void)i0; (void)i1; (void)i2;
+    if (msg == WOM_DONE_MSG && wv_open && pWO_Write)
+        pWO_Write(h ? h : wv_h, &wv_hdr, 32);
+}
+
+static void wv_resolve(void) {
+    if (!g_winmm) {
+        g_winmm = GetModuleHandleA("winmm.dll");
+        if (!g_winmm) g_winmm = LoadLibraryA("winmm.dll");
+    }
+    if (!g_winmm) return;
+    if (!pWO_Open) pWO_Open = (WO_Open_t)GetProcAddress(g_winmm, "waveOutOpen");
+    if (!pWO_Prep) pWO_Prep = (WO_PH_t)GetProcAddress(g_winmm, "waveOutPrepareHeader");
+    if (!pWO_Unprep) pWO_Unprep = (WO_PH_t)GetProcAddress(g_winmm, "waveOutUnprepareHeader");
+    if (!pWO_Write) pWO_Write = (WO_Write_t)GetProcAddress(g_winmm, "waveOutWrite");
+    if (!pWO_Reset) pWO_Reset = (WO_Reset_t)GetProcAddress(g_winmm, "waveOutReset");
+    if (!pWO_Close) pWO_Close = (WO_Close_t)GetProcAddress(g_winmm, "waveOutClose");
+    if (!pWO_Vol) pWO_Vol = (WO_Vol_t)GetProcAddress(g_winmm, "waveOutSetVolume");
+}
+
+static void wave_stop(void) {
+    if (!wv_open) return;
+    wv_open = 0;
+    if (pWO_Reset && wv_h) pWO_Reset(wv_h);
+    if (pWO_Unprep && wv_h) pWO_Unprep(wv_h, &wv_hdr, 32);
+    if (pWO_Close && wv_h) pWO_Close(wv_h);
+    wv_h = NULL;
+    if (wv_buf) { nc_free(wv_buf); wv_buf = NULL; }
+}
+
+static DWORD wv_get32(const char* p) {
+    return (DWORD)((unsigned char)p[0] | ((unsigned char)p[1] << 8) |
+                   ((unsigned char)p[2] << 16) | ((unsigned char)p[3] << 24));
+}
+
+static WORD wv_get16(const char* p) {
+    return (WORD)((unsigned char)p[0] | ((unsigned char)p[1] << 8));
+}
+
+static int wave_play(const char* path) {
+    char* b = NULL;
+    DWORD len = 0, off, dataOff = 0, dataLen = 0;
+    WORD tag = 0, ch = 0, bits = 0;
+    DWORD rate = 0;
+    WV_WFX wfx;
+    int i, rc;
+    HANDLE h;
+    DWORD sz, rd = 0;
+    wave_stop();
+    wv_resolve();
+    if (!pWO_Open || !pWO_Prep || !pWO_Write || !pWO_Reset || !pWO_Unprep || !pWO_Close) {
+        mlog("WAV no waveout");
+        return 0;
+    }
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { mlog("WAV FAIL read"); return 0; }
+    sz = GetFileSize(h, NULL);
+    if (sz == 0xFFFFFFFF || sz < 44 || sz > 67108864) { CloseHandle(h); mlog("WAV FAIL size"); return 0; }
+    b = (char*)nc_malloc(sz);
+    if (!b) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, b, sz, &rd, NULL) || rd != sz) { nc_free(b); CloseHandle(h); mlog("WAV FAIL read"); return 0; }
+    CloseHandle(h);
+    len = sz;
+    if (b[0] != 'R' || b[1] != 'I' || b[2] != 'F' || b[3] != 'F' ||
+        b[8] != 'W' || b[9] != 'A' || b[10] != 'V' || b[11] != 'E') {
+        nc_free(b); mlog("WAV FAIL riff"); return 0;
+    }
+    off = 12;
+    while (off + 8 <= len) {
+        DWORD cid = wv_get32(b + off), clen = wv_get32(b + off + 4);
+        if (cid == 0x20746D66) {
+            if (clen < 16 || off + 24 > len) break;
+            tag = wv_get16(b + off + 8);
+            ch = wv_get16(b + off + 10);
+            rate = wv_get32(b + off + 12);
+            bits = wv_get16(b + off + 22);
+            if (tag != 1 || (bits != 8 && bits != 16) || ch < 1 || ch > 2 ||
+                rate < 8000 || rate > 192000) {
+                nc_free(b); mlog("WAV FAIL fmt"); return 0;
+            }
+            wfx.tag = 1; wfx.ch = ch; wfx.rate = rate; wfx.bits = bits;
+            wfx.align = (WORD)(ch * bits / 8);
+            wfx.avg = rate * wfx.align;
+            wfx.extra = 0;
+        } else if (cid == 0x61746164) {
+            dataOff = off + 8;
+            dataLen = clen;
+            if (dataOff + dataLen > len) dataLen = len - dataOff;
+        }
+        off += 8 + clen + (clen & 1);
+        if (off >= len) break;
+    }
+    if (!tag || !dataOff || !dataLen) { nc_free(b); mlog("WAV FAIL chunks"); return 0; }
+    for (i = 0; i < 8; i++) ((DWORD*)&wv_hdr)[i] = 0;
+    wv_hdr.data = b + dataOff;
+    wv_hdr.len = dataLen;
+    rc = pWO_Open(&wv_h, WV_MAPPER, &wfx, (DWORD)wv_cb, 0, WV_CALLBACK_FN);
+    if (rc) {
+        nc_free(b);
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "WAV FAIL open err=%d", rc);
+        mlog(g_logBuf);
+        return 0;
+    }
+    if (pWO_Prep(wv_h, &wv_hdr, 32)) {
+        pWO_Close(wv_h); wv_h = NULL; nc_free(b); mlog("WAV FAIL prep"); return 0;
+    }
+    wv_buf = b;
+    wv_open = 1;
+    rc = pWO_Write(wv_h, &wv_hdr, 32);
+    if (rc) {
+        wave_stop();
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "WAV FAIL write err=%d", rc);
+        mlog(g_logBuf);
+        return 0;
+    }
+    wave_vol();
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "WAV play ch=%d rate=%d bits=%d",
+            (int)wfx.ch, (int)wfx.rate, (int)wfx.bits);
+    mlog(g_logBuf);
+    return 1;
+}
+
 static void yield_custom(const char* why) {
-    if (!g_customMusic && !mci_open && !snd_open) return;
+    if (!g_customMusic && !mci_open && !snd_open && !wv_open) return;
+    if (g_customKind == 5) {
+        wave_stop();
+        g_customMusic = 0;
+        g_customKind = 0;
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD %s (wav stopped)", why);
+        mlog(g_logBuf);
+        return;
+    }
     if (g_customKind == 4) {
         if (pPlaySound) pPlaySound(NULL, NULL, 0);
         snd_open = 0;
@@ -355,7 +532,7 @@ static void mci_apply_vol(void) {
     unsigned err;
     int v;
     if (!mci_open) return;
-    v = g_musicVol * 10;
+    v = g_volBoth * 10;
     if (v < 0) v = 0;
     if (v > 1000) v = 1000;
     plf_fmt(cmd, sizeof(cmd), "setaudio PLFBGM volume to %d", v);
@@ -367,25 +544,23 @@ static void mci_apply_vol(void) {
     }
 }
 
-/* Read the game's music-channel volume; on change, mirror to MCI. */
-static int g_volLogged = 0;
-static void sync_music_vol(DWORD gameH) {
-    DWORD freq = 0, vol = 0;
+/* Combined volume (global x channel): refresh caches, push to outputs. */
+static void sync_vol_all(DWORD ch) {
+    DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
-    /* NOTE: gameH is a BASS channel id (small int), NOT a pointer — never
-       IsBadReadPtr it (that silently killed volume sync: ids always fail). */
-    if (!pChanGetAttr || !gameH) return;
-    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) {
-        if (!g_volLogged) { g_volLogged = 1; mlog("VOL query failed"); }
-        return;
+    if (pGetVol) { gv = pGetVol(); if (gv > 100) gv = 100; }
+    if (pChanGetAttr && ch) {
+        if (pChanGetAttr(ch, &freq, &cv, &pan)) { if (cv > 100) cv = 100; }
+        else if (!g_volLogged) { g_volLogged = 1; mlog("VOL query failed"); }
     }
-    if (vol > 100) vol = 100;
-    if ((int)vol != g_musicVol) {
-        g_musicVol = (int)vol;
-        plf_fmt(g_logBuf, sizeof(g_logBuf), "VOL %d", g_musicVol);
-        mlog(g_logBuf);
-        mci_apply_vol();
-    }
+    if ((int)gv == g_volG && (int)cv == g_volC) return;
+    g_volG = (int)gv;
+    g_volC = (int)cv;
+    g_volBoth = (g_volG * g_volC + 50) / 100;
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "VOLG %d VOLC %d", g_volG, g_volC);
+    mlog(g_logBuf);
+    mci_apply_vol();
+    wave_vol();
 }
 
 /* PlaySound .wav loop: SND_FILENAME|SND_ASYNC|SND_LOOP. The game handle
@@ -460,16 +635,16 @@ static void mci_poll(void) {
 }
 
 static int g_volFrames = 0;
-static void sync_music_vol(DWORD gameH);
+static void sync_vol_all(DWORD ch);
 static DWORD g_lastGameH;
 /* Periodic re-read of the game music volume: songs start at 0 and fade
  * up, and settings can change mid-song. Only while custom is active. */
 static void vol_poll(void) {
-    if (!mci_open && !g_customMusic) return;
-    if (!pChanGetAttr || !g_lastGameH) return;
+    if (!mci_open && !g_customMusic && !wv_open) return;
+    if (!pGetVol && !pChanGetAttr) return;
     if (++g_volFrames < 30) return;
     g_volFrames = 0;
-    sync_music_vol(g_lastGameH);
+    sync_vol_all(g_lastGameH);
 }
 
 /* Last PlayMusic triple + board, for late-arm recovery (race song fires
@@ -643,11 +818,14 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
 
     gameH = *(DWORD*)(channelObj + 8);
     if (pChannelStop && gameH) pChannelStop(gameH);
-    sync_music_vol(gameH);
+    sync_vol_all(gameH);
 
     if (g_armedKind == 4) {
-        /* .wav: MCI waveaudio first (volume-aware), PlaySound fallback. */
-        if (mci_play(g_armedPath, "waveaudio")) {
+        /* .wav: waveOut first (per-handle volume), then MCI, then SND. */
+        if (wave_play(g_armedPath)) {
+            nh = 1;
+            g_customKind = 5;
+        } else if (mci_play(g_armedPath, "waveaudio")) {
             nh = 1;
             g_customKind = 3;
         } else if (snd_play(g_armedPath)) {
@@ -699,7 +877,8 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     if (!g_armedSong[0]) nc_strncpy(g_armedSong, name, sizeof(g_armedSong) - 1);
     plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s via=%s", name,
                 g_armedFolder[0] ? g_armedFolder : "?",
-                g_customKind == 2 ? "mo3" : g_customKind == 3 ? "mci" : "snd");
+                g_customKind == 2 ? "mo3" : g_customKind == 3 ? "mci" :
+                g_customKind == 5 ? "wav" : "snd");
     mlog(g_logBuf);
     return 1;
 }
@@ -849,6 +1028,12 @@ static void resolve_bass(void) {
         pChanGetAttr = (BASS_ChannelGetAttr_t)GetProcAddress(hReal, "_BASS_ChannelGetAttributes@16");
     if (!pChanGetAttr && hBass)
         pChanGetAttr = (BASS_ChannelGetAttr_t)GetProcAddress(hBass, "_BASS_ChannelGetAttributes@16");
+    if (!pGetVol) {
+        if (hBass) pGetVol = (BASS_GetVol_t)GetProcAddress(hBass, "BASS_GetVolume");
+        if (!pGetVol && hReal) pGetVol = (BASS_GetVol_t)GetProcAddress(hReal, "BASS_GetVolume");
+        if (!pGetVol && hReal) pGetVol = (BASS_GetVol_t)GetProcAddress(hReal, "_BASS_GetVolume@0");
+        if (!pGetVol && hBass) pGetVol = (BASS_GetVol_t)GetProcAddress(hBass, "_BASS_GetVolume@0");
+    }
     if (!pMusicLoad && hReal)
         pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hReal, "_BASS_MusicLoad@24");
     if (!pMusicLoad && hBass)
@@ -886,6 +1071,7 @@ static void resolve_bass(void) {
         if (pPlaySound) mlog("SND ready (wav on)");
         else mlog("SND missing, wav disabled");
         mlog(pChanGetAttr ? "VOLREAD on" : "VOLREAD off");
+        mlog(pGetVol ? "VOLGREAD on" : "VOLGREAD off");
     }
 }
 
@@ -933,7 +1119,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01q pid=";
+    const char* pre = "ATTACH v01r pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -990,7 +1176,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01q (HB+) Started ===");
+    mlog("=== Level Folders v01r (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
