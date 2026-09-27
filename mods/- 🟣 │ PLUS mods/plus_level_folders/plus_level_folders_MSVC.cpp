@@ -455,7 +455,7 @@ static void mci_apply_vol() {
 
 // Combined volume (global x channel): refresh caches, push to outputs.
 // The global is read on the game's own BASS device: threads default to a
-// different device whose volume is always 100 (that cost us v01v).
+// different device whose volume is always 100 (that cost us v01r).
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
