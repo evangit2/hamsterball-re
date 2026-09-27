@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01u
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01v
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01u"
+#define PLF_VERSION "v01v"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -498,7 +498,7 @@ static void mci_apply_vol() {
 
 // Combined volume (global x channel): refresh caches, push to outputs.
 // The global is read on the game's own BASS device: threads default to a
-// different device whose volume is always 100 (that cost us v01u).
+// different device whose volume is always 100 (that cost us v01v).
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;

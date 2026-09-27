@@ -3,9 +3,11 @@
 #include <math.h>
 #include <cstdint>
 #include <cstddef>
+#ifndef DIRECTINPUT_VERSION
+#define DIRECTINPUT_VERSION 0x0800
+#endif
 #include <dinput.h>
 #include <cstdio>
-#define DIRECTINPUT_VERSION 0x0800
 
 #define HAMSTERBALL_API_VERSION 3
 
@@ -42,7 +44,7 @@ struct CustomSlider {
 	const char* id; // The internal ID for the slider. Use a unique name that other mods are unlikely to use
 	const char* displayText; // The name for the slider that will be seen in game
 	float startingValue; // The default value for when the user uses the mod for the first time
-	float stepSize = .1; // The increments in which the user can change the slider 
+	float stepSize = .1f; // The increments in which the user can change the slider 
 	int decimalPlaces = 2; // The amount of decimal places you want the slider to show 
 	float lowerBound = -INFINITY; // The lowest that the slider can go (defaults to no lower bound) 
 	float upperBound = INFINITY; // The highest that the slider can go (defaults to no upper bound)

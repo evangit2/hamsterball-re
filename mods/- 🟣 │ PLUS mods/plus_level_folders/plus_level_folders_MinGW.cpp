@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01u
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01v
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01u"
+#define PLF_VERSION "v01v"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -555,7 +555,7 @@ static void mci_apply_vol(void) {
 
 /* Combined volume (global x channel): refresh caches, push to outputs.
  * The global is read on the game's own BASS device: threads default to a
- * different device whose volume is always 100 (that cost us v01u). */
+ * different device whose volume is always 100 (that cost us v01v). */
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
@@ -1112,7 +1112,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01u pid=";
+    const char* pre = "ATTACH v01v pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1169,7 +1169,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01u (HB+) Started ===");
+    mlog("=== Level Folders v01v (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
