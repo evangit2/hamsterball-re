@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01p
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01q
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01p"
+#define PLF_VERSION "v01q"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -352,13 +352,19 @@ static int mci_try_open(const char* path, const char* type) {
 /* Mirror the game's music volume onto open MCI output (MCI 0-1000). */
 static void mci_apply_vol(void) {
     char cmd[64];
+    unsigned err;
     int v;
     if (!mci_open) return;
     v = g_musicVol * 10;
     if (v < 0) v = 0;
     if (v > 1000) v = 1000;
     plf_fmt(cmd, sizeof(cmd), "setaudio PLFBGM volume to %d", v);
-    mci_cmd(cmd);
+    err = mci_cmd(cmd);
+    if (err) {
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI VOLFAIL err=%u (%s)",
+                err, mci_err_text(err));
+        mlog(g_logBuf);
+    }
 }
 
 /* Read the game's music-channel volume; on change, mirror to MCI. */
@@ -453,11 +459,23 @@ static void mci_poll(void) {
         mci_cmd("play PLFBGM from 0");
 }
 
+static int g_volFrames = 0;
+static void sync_music_vol(DWORD gameH);
+static DWORD g_lastGameH;
+/* Periodic re-read of the game music volume: songs start at 0 and fade
+ * up, and settings can change mid-song. Only while custom is active. */
+static void vol_poll(void) {
+    if (!mci_open && !g_customMusic) return;
+    if (!pChanGetAttr || !g_lastGameH) return;
+    if (++g_volFrames < 30) return;
+    g_volFrames = 0;
+    sync_music_vol(g_lastGameH);
+}
+
 /* Last PlayMusic triple + board, for late-arm recovery (race song fires
  * before onLevelStart, so arming alone comes too late for the first play).
  * Recovery replays only when the song fired for the board being started. */
 static DWORD g_lastChanObj = 0;
-static DWORD g_lastGameH = 0;
 static char g_lastTrack[64] = "";
 static char g_lastBoard[64] = "";
 
@@ -915,7 +933,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01p pid=";
+    const char* pre = "ATTACH v01q pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -972,7 +990,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01p (HB+) Started ===");
+    mlog("=== Level Folders v01q (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -1073,7 +1091,7 @@ static void __thiscall button_toggle_impl(void*, const char* buttonId, bool newS
     if (!newState) yield_custom("toggle-off");
 }
 
-static void __thiscall game_update_impl(void*) { mci_poll(); }
+static void __thiscall game_update_impl(void*) { mci_poll(); vol_poll(); }
 static void __thiscall ball_update_impl(void*, void*) {}
 static void __thiscall render_apply_impl(void*, void*, float*) {}
 static void __thiscall slider_change_impl(void*, const char*, float) {}

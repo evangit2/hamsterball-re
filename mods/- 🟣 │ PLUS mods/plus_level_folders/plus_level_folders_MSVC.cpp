@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01p
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01q
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01p"
+#define PLF_VERSION "v01q"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -293,14 +293,20 @@ static int mci_try_open(const char* path, const char* type) {
 
 // Mirror the game's music volume onto open MCI output (MCI 0-1000).
 static void mci_apply_vol() {
-    char cmd[64];
+    char cmd[64], buf[128];
+    unsigned err;
     int v;
     if (!mci_open) return;
     v = g_musicVol * 10;
     if (v < 0) v = 0;
     if (v > 1000) v = 1000;
     snprintf(cmd, sizeof(cmd), "setaudio PLFBGM volume to %d", v);
-    mci_cmd(cmd);
+    err = mci_cmd(cmd);
+    if (err) {
+        snprintf(buf, sizeof(buf), "MCI VOLFAIL err=%u (%s)",
+                 err, mci_err_text(err));
+        plf_log(buf);
+    }
 }
 
 // Read the game's music-channel volume; on change, mirror to MCI.
@@ -397,10 +403,23 @@ static void mci_poll() {
         mci_cmd("play PLFBGM from 0");
 }
 
+static int g_volFrames = 0;
+static void sync_music_vol(DWORD gameH);
+static DWORD g_lastGameH;
+
+// Periodic re-read of the game music volume: songs start at 0 and fade
+// up, and settings can change mid-song. Only while custom is active.
+static void vol_poll() {
+    if (!mci_open && !g_customMusic) return;
+    if (!pChanGetAttr || !g_lastGameH) return;
+    if (++g_volFrames < 30) return;
+    g_volFrames = 0;
+    sync_music_vol(g_lastGameH);
+}
+
 // Last PlayMusic triple + board, for late-arm recovery. Recovery replays
 // only when the song fired for the board being started.
 static DWORD g_lastChanObj = 0;
-static DWORD g_lastGameH = 0;
 static char g_lastTrack[64] = "";
 static char g_lastBoard[64] = "";
 
@@ -691,7 +710,7 @@ public:
         plf_log("SCENE end (arming cleared, custom keeps playing)");
     }
 
-    void onGameUpdate() override { mci_poll(); }
+    void onGameUpdate() override { mci_poll(); vol_poll(); }
 
     void onButtonToggle(const char* buttonId, bool newState) override {
         char buf[128];
