@@ -486,8 +486,8 @@ static void resolve_bass(void) {
     }
     if (!pStreamCreate20 && !pStreamCreate28) {
         void* plain = NULL;
-        if (hBass) plain = GetProcAddress(hBass, "BASS_StreamCreateFile");
-        if (!plain && hReal) plain = GetProcAddress(hReal, "BASS_StreamCreateFile");
+        if (hBass) plain = (void*)GetProcAddress(hBass, "BASS_StreamCreateFile");
+        if (!plain && hReal) plain = (void*)GetProcAddress(hReal, "BASS_StreamCreateFile");
         if (plain) {
             void* marker = NULL;
             if (hBass) marker = (void*)GetProcAddress(hBass, "_BASS_ChannelSetAttributes@16");
