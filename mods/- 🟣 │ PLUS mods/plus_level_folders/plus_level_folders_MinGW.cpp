@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01m
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01n
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01m"
+#define PLF_VERSION "v01n"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -142,6 +142,7 @@ static char  g_logPath[MAX_PATH] = "";
 static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
 static char  g_armedBoard[64] = "";
+static char  g_armedSong[64] = "";
 static int   g_armedKind = 0;      /* 0 none, 1 stream, 2 mo3, 4 wav */
 static DWORD g_customMusic = 0;
 static int   g_customKind = 0;
@@ -318,11 +319,17 @@ static const char* mci_err_text(unsigned err) {
     return etxt;
 }
 
+/* Loop state: waveaudio has no repeat flag, so onGameUpdate polls
+ * "status PLFBGM mode" and re-plays from 0 when it stops. */
+static int mci_loop = 0;
+static int mci_frames = 0;
+
 static void mci_yield(void) {
     if (!mci_open) return;
     mci_cmd("stop PLFBGM");
     mci_cmd("close PLFBGM");
     mci_open = 0;
+    mci_loop = 0;
     mlog("MCI stopped");
 }
 
@@ -355,12 +362,16 @@ static void mci_apply_vol(void) {
 }
 
 /* Read the game's music-channel volume; on change, mirror to MCI. */
+static int g_volLogged = 0;
 static void sync_music_vol(DWORD gameH) {
     DWORD freq = 0, vol = 0;
     int pan = 0;
     if (!pChanGetAttr || !gameH) return;
     if (IsBadReadPtr((void*)gameH, 4)) return;
-    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) return;
+    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) {
+        if (!g_volLogged) { g_volLogged = 1; mlog("VOL query failed"); }
+        return;
+    }
     if (vol > 100) vol = 100;
     if ((int)vol != g_musicVol) {
         g_musicVol = (int)vol;
@@ -388,12 +399,34 @@ static int snd_play(const char* path) {
 
 static int mci_play(const char* path, const char* type) {
     unsigned err;
+    int wave;
     mci_yield();
     /* Single explicit-type attempt only: retrying through another device
        re-enters a broken driver and crashed v01k. */
     if (!mci_try_open(path, type)) return 0;
     mci_apply_vol();
-    err = mci_cmd("play PLFBGM repeat");
+    mci_loop = 0;
+    wave = (type[0] == 'w');
+    if (wave) {
+        /* waveaudio rejects "repeat": plain play + poll-loop restart. */
+        err = mci_cmd("play PLFBGM");
+        if (!err) {
+            mci_loop = 1;
+            mlog("MCI loop via poll");
+        }
+    } else {
+        err = mci_cmd("play PLFBGM repeat");
+        if (err) {
+            plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI FAIL play-repeat err=%u (%s)",
+                    err, mci_err_text(err));
+            mlog(g_logBuf);
+            err = mci_cmd("play PLFBGM");
+            if (!err) {
+                mci_loop = 1;
+                mlog("MCI loop via poll");
+            }
+        }
+    }
     if (err) {
         plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI FAIL play err=%u (%s)",
                 err, mci_err_text(err));
@@ -405,11 +438,27 @@ static int mci_play(const char* path, const char* type) {
     return 1;
 }
 
-/* Last PlayMusic triple, for late-arm recovery (race song fires before
- * onLevelStart, so arming alone comes too late for the first play). */
+/* Per-frame poll (called from game_update): restart looped MCI output
+ * that reached its end. Throttled to every 4th frame. */
+static void mci_poll(void) {
+    char rs[32];
+    int i;
+    if (!mci_open || !mci_loop || !pMciSend) return;
+    if (++mci_frames < 4) return;
+    mci_frames = 0;
+    for (i = 0; i < 31; i++) rs[i] = 0;
+    if (pMciSend("status PLFBGM mode", rs, 31, NULL)) return;
+    if (rs[0] == 's' && rs[1] == 't' && rs[2] == 'o')
+        mci_cmd("play PLFBGM from 0");
+}
+
+/* Last PlayMusic triple + board, for late-arm recovery (race song fires
+ * before onLevelStart, so arming alone comes too late for the first play).
+ * Recovery replays only when the song fired for the board being started. */
 static DWORD g_lastChanObj = 0;
 static DWORD g_lastGameH = 0;
 static char g_lastTrack[64] = "";
+static char g_lastBoard[64] = "";
 
 /* Export-table dump: log every Stream/Channel/Music/Play/Stop/Free export
  * of a module. Definitive capability map, no guessing from names. */
@@ -507,15 +556,18 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     name[n] = '\0';
     if (!name[0]) return 0;
 
-    /* Remember this PlayMusic for late-arm recovery (level_start replays
-       it when the race song fired before arming). */
+    /* Remember this PlayMusic (+board) for late-arm recovery. */
     {
         size_t k;
+        const char* lb;
         g_lastChanObj = channelObj;
         g_lastGameH = *(DWORD*)(channelObj + 8);
         for (k = 0; k < sizeof(g_lastTrack) - 1 && name[k]; k++)
             g_lastTrack[k] = name[k];
         g_lastTrack[k] = '\0';
+        lb = current_board();
+        if (lb) nc_strncpy(g_lastBoard, lb, sizeof(g_lastBoard) - 1);
+        else g_lastBoard[0] = '\0';
     }
 
     /* Scene changed since arming (e.g. quit to menu): stale arming must
@@ -528,8 +580,23 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
             g_armedPath[0] = '\0';
             g_armedFolder[0] = '\0';
             g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
             plf_fmt(g_logBuf, sizeof(g_logBuf),
                     "DISARM (%s) scene changed -> original", name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        /* Only the armed song is substituted: goal jingles, menu themes
+           and any other song play vanilla (and release the slot). */
+        if (g_armedSong[0] && nc_strcmp(name, g_armedSong) != 0) {
+            yield_custom(name);
+            g_armedKind = 0;
+            g_armedPath[0] = '\0';
+            g_armedFolder[0] = '\0';
+            g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
+            plf_fmt(g_logBuf, sizeof(g_logBuf),
+                    "DISARM (%s) other song -> original", name);
             mlog(g_logBuf);
             return 0;
         }
@@ -609,8 +676,11 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         g_customKind = 3;
     }
     g_customMusic = nh;
-    plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s", name,
-                g_armedFolder[0] ? g_armedFolder : "?");
+    /* First substituted song defines the slot; others disarm (above). */
+    if (!g_armedSong[0]) nc_strncpy(g_armedSong, name, sizeof(g_armedSong) - 1);
+    plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s via=%s", name,
+                g_armedFolder[0] ? g_armedFolder : "?",
+                g_customKind == 2 ? "mo3" : g_customKind == 3 ? "mci" : "snd");
     mlog(g_logBuf);
     return 1;
 }
@@ -796,6 +866,7 @@ static void resolve_bass(void) {
         else mlog("MCI missing, mp3/ogg disabled");
         if (pPlaySound) mlog("SND ready (wav on)");
         else mlog("SND missing, wav disabled");
+        mlog(pChanGetAttr ? "VOLREAD on" : "VOLREAD off");
     }
 }
 
@@ -843,7 +914,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01m pid=";
+    const char* pre = "ATTACH v01n pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -900,7 +971,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01m (HB+) Started ===");
+    mlog("=== Level Folders v01n (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -946,6 +1017,7 @@ static void __thiscall level_start_impl(void*) {
         g_armedPath[0] = '\0';
         g_armedFolder[0] = '\0';
         g_armedBoard[0] = '\0';
+        g_armedSong[0] = '\0';
         return;
     }
     kind = probe_folder(folder, path);
@@ -957,10 +1029,12 @@ static void __thiscall level_start_impl(void*) {
         g_armedPath[0] = '\0';
         g_armedFolder[0] = '\0';
         g_armedBoard[0] = '\0';
+        g_armedSong[0] = '\0';
     } else {
         nc_strncpy(g_armedPath, path, MAX_PATH - 1);
         nc_strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
         nc_strncpy(g_armedBoard, board, sizeof(g_armedBoard) - 1);
+        g_armedSong[0] = '\0'; /* first substituted song adopts the slot */
         g_armedKind = kind;
         plf_fmt(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
                     board, folder,
@@ -969,8 +1043,10 @@ static void __thiscall level_start_impl(void*) {
         plf_fmt(g_logBuf, sizeof(g_logBuf), "ARM path=%s", g_armedPath);
         mlog(g_logBuf);
         /* Race song fires before onLevelStart: replay the saved PlayMusic
-           now so the custom file takes over immediately. */
-        if (g_lastChanObj && g_lastTrack[0]) {
+           now, but only if it fired for THIS board (else it belongs to
+           the old scene and must not hijack the new one). */
+        if (g_lastChanObj && g_lastTrack[0] && g_lastBoard[0] &&
+            nc_strcmp(g_lastBoard, board) == 0) {
             mlog("late-arm recovery");
             music_play_handler(g_lastChanObj, g_lastTrack);
         }
@@ -982,6 +1058,7 @@ static void __thiscall scene_end_impl(void*) {
     g_armedPath[0] = '\0';
     g_armedFolder[0] = '\0';
     g_armedBoard[0] = '\0';
+    g_armedSong[0] = '\0';
     mlog("SCENE end (arming cleared, custom keeps playing)");
 }
 
@@ -992,7 +1069,7 @@ static void __thiscall button_toggle_impl(void*, const char* buttonId, bool newS
     if (!newState) yield_custom("toggle-off");
 }
 
-static void __thiscall game_update_impl(void*) {}
+static void __thiscall game_update_impl(void*) { mci_poll(); }
 static void __thiscall ball_update_impl(void*, void*) {}
 static void __thiscall render_apply_impl(void*, void*, float*) {}
 static void __thiscall slider_change_impl(void*, const char*, float) {}

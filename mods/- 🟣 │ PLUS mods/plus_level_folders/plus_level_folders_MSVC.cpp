@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01m
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01n
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01m"
+#define PLF_VERSION "v01n"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -111,6 +111,7 @@ static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
 static int   g_armedKind = 0;
 static char  g_armedBoard[64] = "";
+static char  g_armedSong[64] = "";
 static DWORD g_customMusic = 0;   // active custom handle, 0 = none
 static int   g_customKind = 0;    // kind of g_customMusic (1/2)
 static bool  g_hookInstalled = false;
@@ -260,11 +261,17 @@ static const char* mci_err_text(unsigned err) {
     return etxt;
 }
 
+// Loop state: waveaudio has no repeat flag, so onGameUpdate polls
+// "status PLFBGM mode" and re-plays from 0 when it stops.
+static int mci_loop = 0;
+static int mci_frames = 0;
+
 static void mci_yield() {
     if (!mci_open) return;
     mci_cmd("stop PLFBGM");
     mci_cmd("close PLFBGM");
     mci_open = 0;
+    mci_loop = 0;
     plf_log("MCI stopped");
 }
 
@@ -303,7 +310,11 @@ static void sync_music_vol(DWORD gameH) {
     char buf[64];
     if (!pChanGetAttr || !gameH) return;
     if (IsBadReadPtr((void*)gameH, 4)) return;
-    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) return;
+    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) {
+        static int volLogged = 0;
+        if (!volLogged) { volLogged = 1; plf_log("VOL query failed"); }
+        return;
+    }
     if (vol > 100) vol = 100;
     if ((int)vol != g_musicVol) {
         g_musicVol = (int)vol;
@@ -332,12 +343,34 @@ static int snd_play(const char* path) {
 static int mci_play(const char* path, const char* type) {
     char buf[128];
     unsigned err;
+    int wave;
     mci_yield();
     // Single explicit-type attempt only: retrying through another device
     // re-enters a broken driver and crashed v01k.
     if (!mci_try_open(path, type)) return 0;
     mci_apply_vol();
-    err = mci_cmd("play PLFBGM repeat");
+    mci_loop = 0;
+    wave = (type[0] == 'w');
+    if (wave) {
+        // waveaudio rejects "repeat": plain play + poll-loop restart.
+        err = mci_cmd("play PLFBGM");
+        if (!err) {
+            mci_loop = 1;
+            plf_log("MCI loop via poll");
+        }
+    } else {
+        err = mci_cmd("play PLFBGM repeat");
+        if (err) {
+            snprintf(buf, sizeof(buf), "MCI FAIL play-repeat err=%u (%s)",
+                     err, mci_err_text(err));
+            plf_log(buf);
+            err = mci_cmd("play PLFBGM");
+            if (!err) {
+                mci_loop = 1;
+                plf_log("MCI loop via poll");
+            }
+        }
+    }
     if (err) {
         snprintf(buf, sizeof(buf), "MCI FAIL play err=%u (%s)",
                  err, mci_err_text(err));
@@ -349,11 +382,26 @@ static int mci_play(const char* path, const char* type) {
     return 1;
 }
 
-// Last PlayMusic triple, for late-arm recovery (race song fires before
-// onLevelStart, so arming alone comes too late for the first play).
+// Per-frame poll (called from onGameUpdate): restart looped MCI output
+// that reached its end. Throttled to every 4th frame.
+static void mci_poll() {
+    char rs[32];
+    int i;
+    if (!mci_open || !mci_loop || !pMciSend) return;
+    if (++mci_frames < 4) return;
+    mci_frames = 0;
+    for (i = 0; i < 31; i++) rs[i] = 0;
+    if (pMciSend("status PLFBGM mode", rs, 31, NULL)) return;
+    if (rs[0] == 's' && rs[1] == 't' && rs[2] == 'o')
+        mci_cmd("play PLFBGM from 0");
+}
+
+// Last PlayMusic triple + board, for late-arm recovery. Recovery replays
+// only when the song fired for the board being started.
 static DWORD g_lastChanObj = 0;
 static DWORD g_lastGameH = 0;
 static char g_lastTrack[64] = "";
+static char g_lastBoard[64] = "";
 
 // Handler called from the cave as handler(channelObj, trackName).
 // Returns 1 if custom music started (skip original), 0 to run original.
@@ -565,6 +613,7 @@ public:
         else plf_log("MCI missing, mp3/ogg disabled");
         if (pPlaySound) plf_log("SND ready (wav on)");
         else plf_log("SND missing, wav disabled");
+        plf_log(pChanGetAttr ? "VOLREAD on" : "VOLREAD off");
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
         if ((!pMusicLoad || !pMusicPlayEx) && !pMciSend)
             plf_log("no playback fns, mod inert");
@@ -591,6 +640,7 @@ public:
             g_armedPath[0] = '\0';
             g_armedFolder[0] = '\0';
             g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
             return;
         }
         kind = probe_folder(folder, path);
@@ -601,10 +651,12 @@ public:
             g_armedPath[0] = '\0';
             g_armedFolder[0] = '\0';
             g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
         } else {
             strncpy(g_armedPath, path, MAX_PATH - 1);
             strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
             strncpy(g_armedBoard, board, sizeof(g_armedBoard) - 1);
+            g_armedSong[0] = '\0'; // first substituted song adopts the slot
             g_armedKind = kind;
             snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
                      kind == 2 ? "mo3" : kind == 4 ? "wav" : "stream");
@@ -612,8 +664,10 @@ public:
             snprintf(buf, sizeof(buf), "ARM path=%s", g_armedPath);
             plf_log(buf);
             // Race song fires before onLevelStart: replay the saved
-            // PlayMusic now so the custom file takes over immediately.
-            if (g_lastChanObj && g_lastTrack[0]) {
+            // PlayMusic now, but only if it fired for THIS board (else it
+            // belongs to the old scene and must not hijack the new one).
+            if (g_lastChanObj && g_lastTrack[0] && g_lastBoard[0] &&
+                strcmp(g_lastBoard, board) == 0) {
                 plf_log("late-arm recovery");
                 music_play_handler(g_lastChanObj, g_lastTrack);
             }
@@ -628,8 +682,11 @@ public:
         g_armedPath[0] = '\0';
         g_armedFolder[0] = '\0';
         g_armedBoard[0] = '\0';
+        g_armedSong[0] = '\0';
         plf_log("SCENE end (arming cleared, custom keeps playing)");
     }
+
+    void onGameUpdate() override { mci_poll(); }
 
     void onButtonToggle(const char* buttonId, bool newState) override {
         char buf[128];
@@ -675,11 +732,15 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     // Remember for late-arm recovery (race song fires before onLevelStart).
     {
         size_t k;
+        const char* lb;
         g_lastChanObj = channelObj;
         g_lastGameH = *(DWORD*)(channelObj + 8);
         for (k = 0; k < sizeof(g_lastTrack) - 1 && name[k]; k++)
             g_lastTrack[k] = name[k];
         g_lastTrack[k] = '\0';
+        lb = (g_mod ? g_mod->current_board() : NULL);
+        if (lb) strncpy(g_lastBoard, lb, sizeof(g_lastBoard) - 1);
+        else g_lastBoard[0] = '\0';
     }
 
     // Scene changed since arming (e.g. quit to menu): stale arming must
@@ -692,7 +753,21 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
             g_armedPath[0] = '\0';
             g_armedFolder[0] = '\0';
             g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
             snprintf(buf, sizeof(buf), "DISARM (%s) scene changed -> original", name);
+            plf_log(buf);
+            return 0;
+        }
+        // Only the armed song is substituted: goal jingles, menu themes
+        // and any other song play vanilla (and release the slot).
+        if (g_armedSong[0] && strcmp(name, g_armedSong) != 0) {
+            yield_custom(name);
+            g_armedKind = 0;
+            g_armedPath[0] = '\0';
+            g_armedFolder[0] = '\0';
+            g_armedBoard[0] = '\0';
+            g_armedSong[0] = '\0';
+            snprintf(buf, sizeof(buf), "DISARM (%s) other song -> original", name);
             plf_log(buf);
             return 0;
         }
@@ -771,8 +846,11 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         g_customKind = 3;
     }
     g_customMusic = nh;
-    snprintf(buf, sizeof(buf), "PLAY custom (%s) folder=%s", name,
-             g_armedFolder[0] ? g_armedFolder : "?");
+    // First substituted song defines the slot; others disarm (above).
+    if (!g_armedSong[0]) strncpy(g_armedSong, name, sizeof(g_armedSong) - 1);
+    snprintf(buf, sizeof(buf), "PLAY custom (%s) folder=%s via=%s", name,
+             g_armedFolder[0] ? g_armedFolder : "?",
+             g_customKind == 2 ? "mo3" : g_customKind == 3 ? "mci" : "snd");
     plf_log(buf);
     return 1;
 }
