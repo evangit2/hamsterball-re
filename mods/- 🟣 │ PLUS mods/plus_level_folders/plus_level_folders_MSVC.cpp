@@ -1,21 +1,28 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01v
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01x
 //
 // Per-level music folders named like the base MESHWORLD file:
-//   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
-// File priority inside a folder: music.ogg > music.mp3 > music.mo3.
-// Missing folder/file = vanilla Music.mo3 plays untouched.
+//   Levels/Level1/music.wav   (Warm-Up = Level1, Beginner = LevelCascade, ...)
+// File priority inside a folder: music.wav > music.ogg > music.mp3 > music.mo3.
+// Missing folder/file = vanilla Music.mo3 plays untouched. Use .wav: it plays
+// through the mod's own waveOut output (own RIFF parse, per-song volume), so
+// it works everywhere. .ogg/.mp3 go through MCI (needs a working driver);
+// .mo3 through BASS_MusicLoad/PlayEx.
 //
 // How it works:
-//   Audio_PlayMusic (0x46A310) looks up the track NAME and plays its order
-//   via BASS_MusicPlayEx. Audio_PlayMusicAtSpeed (0x46A440) calls it
-//   internally, so one hook covers normal + speed variants + retries.
+//   Audio_PlayMusic (0x46A310) looks up the track NAME and plays it.
+//   Audio_PlayMusicAtSpeed (0x46A440) calls it internally, so one hook covers
+//   normal + speed variants + retries.
 //   Entry bytes at 0x46A310: 53 55 8B E9 56 (5 bytes) -> JMP cave.
 //   The cave calls music_play_handler(channelObj, trackName):
-//     armed level file exists -> stop game handle, load + play it,
-//     skip original (RET 8). Else run original.
-//   .mo3 goes through BASS_MusicLoad/PlayEx (tracker path, order 0).
-//   .ogg/.mp3 goes through BASS_StreamCreateFile/ChannelPlay (stream path).
+//     armed level file exists -> stop game handle, play ours, skip original.
+//     Else run original.
+//   The race song fires before onLevelStart, so the handler also replays the
+//   saved song at level start (same-board check). Other songs (goal/menu)
+//   release the slot and play vanilla.
+//   Volume = BASS_CONFIG_GVOL_MUSIC x channel fade, mirrored to our output,
+//   so custom music follows the game's music slider + fade-in like vanilla.
 //   BASS is reached via the loader's own exports (GetModuleHandleA("bass.dll")).
+//   Logging is console-only (ShowConsole=1); no log file is ever created.
 //
 // Build (Visual Studio, 32-bit — the game is x86):
 //   New Project -> Dynamic-Link Library (DLL), add this file + HamsterballAPI.h,
@@ -29,8 +36,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01w"
-#define PLF_LOGNAME "plus_level_folders.log"
+#define PLF_VERSION "v01x"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
 #define PLAY_MUSIC_ADDR 0x46A310
@@ -56,7 +62,7 @@ static int mci_open = 0;
 // mciGetErrorStringA: turns numeric MCI errors into readable text.
 typedef int (__stdcall *MCI_GetErrStr_t)(unsigned, char*, unsigned);
 static MCI_GetErrStr_t pMciErrStr = NULL;
-// PlaySoundA (winmm): bulletproof .wav loop, no codecs, no drivers.
+// PlaySoundA (winmm): last-resort .wav loop (no volume control).
 typedef int (__stdcall *SND_PlaySound_t)(const char*, void*, unsigned);
 static SND_PlaySound_t pPlaySound = NULL;
 static int snd_open = 0;
@@ -132,7 +138,7 @@ static BYTE* g_cave = NULL;
 
 static void plf_log(const char* msg) {
     DWORD written = 0;
-    // Console only: no log file is ever created (v01w).
+    // Console only: no log file is ever created.
     HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!hc || hc == INVALID_HANDLE_VALUE) return;
     if (!WriteFile(hc, msg, (DWORD)strlen(msg), &written, NULL)) return;
@@ -167,7 +173,7 @@ static const char* board_to_folder(const char* board) {
 }
 
 // Probe Levels/<folder>/ for music.wav/ogg/mp3/mo3. Returns kind 0/4/1/2.
-// music.wav first: PlaySound loop has no codecs, drivers, or BASS.
+// music.wav first: own waveOut output (volume-aware), then MCI, then BASS.
 static int probe_folder(const char* folder, char* outPath) {
     static const char* files[] = { "music.wav", "music.ogg", "music.mp3", "music.mo3" };
     static const int kinds[] = { 4, 1, 1, 2 };

@@ -1,4 +1,4 @@
-# Level Folders (HB+ v2.1) v01w — by BookwormKevin
+# Level Folders (HB+ v2.1) v01x — by BookwormKevin
 
 Per-level music folders named like the base MESHWORLD file. Drop an audio
 file in a level's folder and the game plays it instead of the `.mo3` track.
@@ -31,14 +31,15 @@ Inside the game's `Levels/` dir, one folder per base file:
 
 Put ONE of these in the folder (first found wins):
 
-1. `music.ogg` (stream)
-2. `music.mp3` (stream)
-3. `music.mo3` (tracker, order 0)
+1. `music.wav` (recommended: own output, follows the music slider)
+2. `music.ogg` (MCI, needs a working driver)
+3. `music.mp3` (MCI, needs a working driver)
+4. `music.mo3` (tracker, order 0, via BASS)
 
 Examples:
 
 ```
-Levels/Level1/music.ogg        <- Warm-Up plays this
+Levels/Level1/music.wav        <- Warm-Up plays this
 Levels/LevelDark/music.mp3     <- Neon plays this
 Levels/Level8/music.mo3        <- Toob plays this (tracker order 0)
 ```
@@ -53,9 +54,8 @@ vanilla — no restart needed, it applies on the next level load.
    own name. NEVER rename it to `bass.dll` — the game-root `bass.dll`
    must stay the HB+ proxy.
 2. In-game options menu: `Level Folders Music` ON/OFF (default ON).
-3. Log: output goes to the loader console (set `ShowConsole=1` in
-   `ModConfig.ini` so the window appears). If no console is attached it
-   falls back to `plus_level_folders.log` next to the DLL.
+3. Output goes to the loader console only (set `ShowConsole=1` in
+   `ModConfig.ini` so the window appears). No log file is created.
 
 ## Build it yourself (Visual Studio)
 
@@ -82,5 +82,6 @@ same mod for cross-compiling on Linux: `bash build.sh`.
 ## v1 limits
 
 - Stock 15 races only. Custom levels log `unmapped ... vanilla music`.
-- One file per folder, no per-song orders, no volume slider yet.
+- One file per folder, no per-song orders.
+- Custom music follows the game's music volume slider + fade-in.
 - Stream files ignore the party-mode speed multiplier.

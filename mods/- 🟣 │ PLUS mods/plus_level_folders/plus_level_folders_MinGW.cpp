@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01w
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01x
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,8 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01w"
-#define PLF_LOGNAME "plus_level_folders.log"
+#define PLF_VERSION "v01x"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
 #define PLAY_MUSIC_ADDR  0x46A310
@@ -108,7 +107,7 @@ static int mci_open = 0;
 /* mciGetErrorStringA: turns numeric MCI errors into readable text. */
 typedef int (__stdcall *MCI_GetErrStr_t)(unsigned, char*, unsigned);
 static MCI_GetErrStr_t pMciErrStr = NULL;
-/* PlaySoundA (winmm): bulletproof .wav loop, no codecs, no drivers. */
+/* PlaySoundA (winmm): last-resort .wav loop (no volume control). */
 typedef int (__stdcall *SND_PlaySound_t)(const char*, void*, unsigned);
 static SND_PlaySound_t pPlaySound = NULL;
 static int snd_open = 0;
@@ -167,7 +166,7 @@ static char  g_logBuf[512];
 static void mlog(const char* msg) {
     DWORD written = 0;
     size_t n;
-    /* Console only: no log file is ever created (v01w). */
+    /* Console only: no log file is ever created. */
     HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!hc || hc == INVALID_HANDLE_VALUE) return;
     n = nc_strlen(msg);
@@ -216,8 +215,8 @@ static const char* board_to_folder(const char* board) {
 }
 
 static int probe_folder(const char* folder, char* outPath) {
-    /* music.wav first: PlaySound loop is the only path with no codecs,
-       no drivers, no BASS. Then ogg/mp3 via MCI, then mo3 via BASS. */
+    /* music.wav first: own waveOut output (volume-aware).
+       Then ogg/mp3 via MCI, then mo3 via BASS. */
     static const char* files[] = {"music.wav", "music.ogg", "music.mp3", "music.mo3"};
     static const int kinds[] = {4, 1, 1, 2};
     int i;
@@ -1052,7 +1051,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01w pid=";
+    const char* pre = "ATTACH v01x pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1093,7 +1092,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01w (HB+) Started ===");
+    mlog("=== Level Folders v01x (HB+) Started ===");
 
     btn.id = PLF_TOGGLE_ID;
     btn.displayText = "Level Folders Music";
