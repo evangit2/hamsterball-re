@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01r
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01s
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01r"
+#define PLF_VERSION "v01s"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -86,6 +86,13 @@ typedef int (__stdcall *BASS_ChannelGetAttr_t)(DWORD, DWORD*, DWORD*, int*);
 static BASS_ChannelGetAttr_t pChanGetAttr = NULL;
 typedef DWORD (__stdcall *BASS_GetVol_t)(void);
 static BASS_GetVol_t pGetVol = NULL;
+typedef DWORD (__stdcall *BASS_ChanGetDev_t)(DWORD);
+typedef int (__stdcall *BASS_SetDev_t)(DWORD);
+typedef DWORD (__stdcall *BASS_GetDev_t)(void);
+static BASS_ChanGetDev_t pChanGetDev = NULL;
+static BASS_SetDev_t pSetDev = NULL;
+static BASS_GetDev_t pGetDev = NULL;
+static int g_musicDev = -1;
 /* Volume model: global BASS volume (user's music setting) x channel fade.
  * Matches vanilla music behavior exactly. */
 static int g_volG = 100, g_volC = 100, g_volBoth = 100;
@@ -544,14 +551,34 @@ static void mci_apply_vol(void) {
     }
 }
 
-/* Combined volume (global x channel): refresh caches, push to outputs. */
+/* Combined volume (global x channel): refresh caches, push to outputs.
+ * The global is read on the game's own BASS device: threads default to a
+ * different device whose volume is always 100 (that cost us v01s). */
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
-    if (pGetVol) { gv = pGetVol(); if (gv > 100) gv = 100; }
     if (pChanGetAttr && ch) {
         if (pChanGetAttr(ch, &freq, &cv, &pan)) { if (cv > 100) cv = 100; }
         else if (!g_volLogged) { g_volLogged = 1; mlog("VOL query failed"); }
+        if (pChanGetDev) {
+            DWORD d = pChanGetDev(ch);
+            if (d >= 1 && d <= 8 && (int)d != g_musicDev) {
+                g_musicDev = (int)d;
+                plf_fmt(g_logBuf, sizeof(g_logBuf), "VOLDEV %d", g_musicDev);
+                mlog(g_logBuf);
+            }
+        }
+    }
+    if (pGetVol) {
+        if (pSetDev && pGetDev && g_musicDev >= 1) {
+            DWORD back = pGetDev();
+            pSetDev((DWORD)g_musicDev);
+            gv = pGetVol();
+            pSetDev(back);
+        } else {
+            gv = pGetVol();
+        }
+        if (gv > 100) gv = 100;
     }
     if ((int)gv == g_volG && (int)cv == g_volC) return;
     g_volG = (int)gv;
@@ -1034,6 +1061,24 @@ static void resolve_bass(void) {
         if (!pGetVol && hReal) pGetVol = (BASS_GetVol_t)GetProcAddress(hReal, "_BASS_GetVolume@0");
         if (!pGetVol && hBass) pGetVol = (BASS_GetVol_t)GetProcAddress(hBass, "_BASS_GetVolume@0");
     }
+    if (!pChanGetDev) {
+        if (hBass) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hBass, "BASS_ChannelGetDevice");
+        if (!pChanGetDev && hReal) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hReal, "BASS_ChannelGetDevice");
+        if (!pChanGetDev && hReal) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hReal, "_BASS_ChannelGetDevice@4");
+        if (!pChanGetDev && hBass) pChanGetDev = (BASS_ChanGetDev_t)GetProcAddress(hBass, "_BASS_ChannelGetDevice@4");
+    }
+    if (!pSetDev) {
+        if (hBass) pSetDev = (BASS_SetDev_t)GetProcAddress(hBass, "BASS_SetDevice");
+        if (!pSetDev && hReal) pSetDev = (BASS_SetDev_t)GetProcAddress(hReal, "BASS_SetDevice");
+        if (!pSetDev && hReal) pSetDev = (BASS_SetDev_t)GetProcAddress(hReal, "_BASS_SetDevice@4");
+        if (!pSetDev && hBass) pSetDev = (BASS_SetDev_t)GetProcAddress(hBass, "_BASS_SetDevice@4");
+    }
+    if (!pGetDev) {
+        if (hBass) pGetDev = (BASS_GetDev_t)GetProcAddress(hBass, "BASS_GetDevice");
+        if (!pGetDev && hReal) pGetDev = (BASS_GetDev_t)GetProcAddress(hReal, "BASS_GetDevice");
+        if (!pGetDev && hReal) pGetDev = (BASS_GetDev_t)GetProcAddress(hReal, "_BASS_GetDevice@0");
+        if (!pGetDev && hBass) pGetDev = (BASS_GetDev_t)GetProcAddress(hBass, "_BASS_GetDevice@0");
+    }
     if (!pMusicLoad && hReal)
         pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hReal, "_BASS_MusicLoad@24");
     if (!pMusicLoad && hBass)
@@ -1072,6 +1117,7 @@ static void resolve_bass(void) {
         else mlog("SND missing, wav disabled");
         mlog(pChanGetAttr ? "VOLREAD on" : "VOLREAD off");
         mlog(pGetVol ? "VOLGREAD on" : "VOLGREAD off");
+        mlog((pChanGetDev && pSetDev && pGetDev) ? "VOLDEVREAD on" : "VOLDEVREAD off");
     }
 }
 
@@ -1119,7 +1165,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01r pid=";
+    const char* pre = "ATTACH v01s pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1176,7 +1222,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01r (HB+) Started ===");
+    mlog("=== Level Folders v01s (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
