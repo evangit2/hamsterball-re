@@ -1,4 +1,4 @@
-# Level Folders (HB+ v2.1) v01o — by BookwormKevin
+# Level Folders (HB+ v2.1) v01p — by BookwormKevin
 
 Per-level music folders named like the base MESHWORLD file. Drop an audio
 file in a level's folder and the game plays it instead of the `.mo3` track.

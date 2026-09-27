@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01o
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01p
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01o"
+#define PLF_VERSION "v01p"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -308,8 +308,9 @@ static void sync_music_vol(DWORD gameH) {
     DWORD freq = 0, vol = 0;
     int pan = 0;
     char buf[64];
+    // NOTE: gameH is a BASS channel id (small int), NOT a pointer — never
+    // IsBadReadPtr it (that silently killed volume sync: ids always fail).
     if (!pChanGetAttr || !gameH) return;
-    if (IsBadReadPtr((void*)gameH, 4)) return;
     if (!pChanGetAttr(gameH, &freq, &vol, &pan)) {
         static int volLogged = 0;
         if (!volLogged) { volLogged = 1; plf_log("VOL query failed"); }

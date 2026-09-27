@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01o
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01p
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01o"
+#define PLF_VERSION "v01p"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -366,8 +366,9 @@ static int g_volLogged = 0;
 static void sync_music_vol(DWORD gameH) {
     DWORD freq = 0, vol = 0;
     int pan = 0;
+    /* NOTE: gameH is a BASS channel id (small int), NOT a pointer — never
+       IsBadReadPtr it (that silently killed volume sync: ids always fail). */
     if (!pChanGetAttr || !gameH) return;
-    if (IsBadReadPtr((void*)gameH, 4)) return;
     if (!pChanGetAttr(gameH, &freq, &vol, &pan)) {
         if (!g_volLogged) { g_volLogged = 1; mlog("VOL query failed"); }
         return;
@@ -914,7 +915,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01o pid=";
+    const char* pre = "ATTACH v01p pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -971,7 +972,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01o (HB+) Started ===");
+    mlog("=== Level Folders v01p (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
