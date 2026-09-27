@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01d
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01e
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -12,8 +12,9 @@
 #include "nocrt.h"
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
+#include <tlhelp32.h>
 
-#define PLF_VERSION "v01d"
+#define PLF_VERSION "v01e"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -196,6 +197,43 @@ static int mod_enabled(void) {
         hb.ptr = g_storedApi;
         return hb.GetButtonState(PLF_TOGGLE_ID) ? 1 : 0;
     }
+}
+
+/* List every loaded module with "bass" in its name (name + full path).
+ * Answers once and for all WHERE the audio backend lives on this machine. */
+static int contains_bass(const char* s) {
+    char w[5];
+    int i = 0;
+    if (!s) return 0;
+    while (*s) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (i < 4) w[i++] = c;
+        else { w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = c; }
+        if (i == 4 && w[0] == 'b' && w[1] == 'a' && w[2] == 's' && w[3] == 's')
+            return 1;
+        s++;
+    }
+    return 0;
+}
+
+static void log_bass_modules(void) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    MODULEENTRY32 me;
+    int shown = 0;
+    if (snap == INVALID_HANDLE_VALUE) { mlog("MOD snapshot failed"); return; }
+    me.dwSize = sizeof(me);
+    if (!Module32First(snap, &me)) { CloseHandle(snap); return; }
+    do {
+        if (contains_bass(me.szModule)) {
+            nc_snprintf(g_logBuf, sizeof(g_logBuf), "MOD %s <= %s",
+                        me.szModule, me.szExePath);
+            mlog(g_logBuf);
+            if (++shown >= 8) break;
+        }
+    } while (Module32Next(snap, &me));
+    if (!shown) mlog("MOD no bass-named module loaded");
+    CloseHandle(snap);
 }
 
 static void resolve_bass(void);
@@ -457,7 +495,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01d pid=";
+    const char* pre = "ATTACH v01e pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -514,7 +552,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01d (HB+) Started ===");
+    mlog("=== Level Folders v01e (HB+) Started ===");
     nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -528,6 +566,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.CreateToggleButton(btn, thisptr);
 
     resolve_bass();
+    log_bass_modules();
     if (!pMusicLoad || !pMusicPlayEx) mlog("BASS music fns missing, mo3 disabled");
     if (!pStreamCreate || !pChannelPlay) mlog("BASS stream fns missing, ogg/mp3 disabled");
     else mlog("BASS streams ready (ogg/mp3 on)");
@@ -537,6 +576,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
 }
 
 static void __thiscall level_start_impl(void*) {
+    mlog("onLevelStart fired");
     const char* board = current_board();
     const char* folder;
     char path[MAX_PATH];

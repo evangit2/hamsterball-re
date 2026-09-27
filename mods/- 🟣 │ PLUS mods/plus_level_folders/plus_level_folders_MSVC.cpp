@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01d
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01e
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -26,10 +26,11 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "HamsterballAPI.h"
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01d"
+#define PLF_VERSION "v01e"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -245,6 +246,37 @@ public:
     void install_hook();
     const char* current_board();
 
+    void log_bass_modules() {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        MODULEENTRY32 me;
+        char buf[512];
+        int shown = 0;
+        if (snap == INVALID_HANDLE_VALUE) { plf_log("MOD snapshot failed"); return; }
+        memset(&me, 0, sizeof(me));
+        me.dwSize = sizeof(me);
+        if (!Module32First(snap, &me)) { CloseHandle(snap); return; }
+        do {
+            // case-insensitive "bass" substring scan on the module name
+            const char* s = me.szModule;
+            char w[4]; int n = 0; bool hit = false;
+            while (*s) {
+                char c = *s;
+                if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                if (n < 4) w[n++] = c;
+                else { w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = c; }
+                if (n == 4 && w[0] == 'b' && w[1] == 'a' && w[2] == 's' && w[3] == 's') { hit = true; break; }
+                s++;
+            }
+            if (hit) {
+                snprintf(buf, sizeof(buf), "MOD %s <= %s", me.szModule, me.szExePath);
+                plf_log(buf);
+                if (++shown >= 8) break;
+            }
+        } while (Module32Next(snap, &me));
+        if (!shown) plf_log("MOD no bass-named module loaded");
+        CloseHandle(snap);
+    }
+
     void log_bass_state(const char* when) {
         char buf[160];
         HMODULE hB = GetModuleHandleA("bass.dll");
@@ -273,6 +305,7 @@ public:
         api->CreateToggleButton(btn, this);
 
         resolve_bass();
+        log_bass_modules();
         log_bass_state("init");
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
         if (!pStreamCreate || !pChannelPlay) plf_log("BASS stream fns missing, ogg/mp3 disabled");
@@ -283,6 +316,7 @@ public:
     }
 
     void onLevelStart() override {
+        plf_log("onLevelStart fired");
         const char* board = current_board();
         const char* folder;
         char buf[256], path[MAX_PATH];
