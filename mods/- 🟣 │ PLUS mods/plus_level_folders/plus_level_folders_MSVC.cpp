@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01n
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01o
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01n"
+#define PLF_VERSION "v01o"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -656,7 +656,10 @@ public:
             strncpy(g_armedPath, path, MAX_PATH - 1);
             strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
             strncpy(g_armedBoard, board, sizeof(g_armedBoard) - 1);
-            g_armedSong[0] = '\0'; // first substituted song adopts the slot
+            // Candidate song: the most recent PlayMusic seeds the slot, so a
+            // later jingle/menu song disarms instead of hijacking it. An empty
+            // candidate falls back to first-played adoption (below).
+            strncpy(g_armedSong, g_lastTrack, sizeof(g_armedSong) - 1);
             g_armedKind = kind;
             snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
                      kind == 2 ? "mo3" : kind == 4 ? "wav" : "stream");
@@ -664,10 +667,11 @@ public:
             snprintf(buf, sizeof(buf), "ARM path=%s", g_armedPath);
             plf_log(buf);
             // Race song fires before onLevelStart: replay the saved
-            // PlayMusic now, but only if it fired for THIS board (else it
-            // belongs to the old scene and must not hijack the new one).
-            if (g_lastChanObj && g_lastTrack[0] && g_lastBoard[0] &&
-                strcmp(g_lastBoard, board) == 0) {
+            // PlayMusic now. Blocked only when it provably belongs to
+            // another board; an unknown board means transition, i.e. the
+            // incoming race's song.
+            if (g_lastChanObj && g_lastTrack[0] &&
+                (!g_lastBoard[0] || strcmp(g_lastBoard, board) == 0)) {
                 plf_log("late-arm recovery");
                 music_play_handler(g_lastChanObj, g_lastTrack);
             }

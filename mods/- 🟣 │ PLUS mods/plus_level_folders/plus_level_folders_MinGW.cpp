@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01n
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01o
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01n"
+#define PLF_VERSION "v01o"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -914,7 +914,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01n pid=";
+    const char* pre = "ATTACH v01o pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -971,7 +971,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01n (HB+) Started ===");
+    mlog("=== Level Folders v01o (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -1034,7 +1034,10 @@ static void __thiscall level_start_impl(void*) {
         nc_strncpy(g_armedPath, path, MAX_PATH - 1);
         nc_strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
         nc_strncpy(g_armedBoard, board, sizeof(g_armedBoard) - 1);
-        g_armedSong[0] = '\0'; /* first substituted song adopts the slot */
+        /* Candidate song: the most recent PlayMusic seeds the slot, so a
+           later jingle/menu song disarms instead of hijacking it. An empty
+           candidate falls back to first-played adoption (below). */
+        nc_strncpy(g_armedSong, g_lastTrack, sizeof(g_armedSong) - 1);
         g_armedKind = kind;
         plf_fmt(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
                     board, folder,
@@ -1043,10 +1046,10 @@ static void __thiscall level_start_impl(void*) {
         plf_fmt(g_logBuf, sizeof(g_logBuf), "ARM path=%s", g_armedPath);
         mlog(g_logBuf);
         /* Race song fires before onLevelStart: replay the saved PlayMusic
-           now, but only if it fired for THIS board (else it belongs to
-           the old scene and must not hijack the new one). */
-        if (g_lastChanObj && g_lastTrack[0] && g_lastBoard[0] &&
-            nc_strcmp(g_lastBoard, board) == 0) {
+           now. Blocked only when it provably belongs to another board; an
+           unknown board means transition, i.e. the incoming race's song. */
+        if (g_lastChanObj && g_lastTrack[0] &&
+            (!g_lastBoard[0] || nc_strcmp(g_lastBoard, board) == 0)) {
             mlog("late-arm recovery");
             music_play_handler(g_lastChanObj, g_lastTrack);
         }
