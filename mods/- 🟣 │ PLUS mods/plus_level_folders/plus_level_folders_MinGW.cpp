@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01v
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01w
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01v"
+#define PLF_VERSION "v01w"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -152,7 +152,6 @@ static const board_map_t kBoards[] = {
 
 static char  g_dllDir[MAX_PATH] = "";
 static char  g_exeDir[MAX_PATH] = "";
-static char  g_logPath[MAX_PATH] = "";
 static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
 static char  g_armedBoard[64] = "";
@@ -166,30 +165,14 @@ static BYTE* g_cave = NULL;
 static char  g_logBuf[512];
 
 static void mlog(const char* msg) {
-    HANDLE h;
     DWORD written = 0;
     size_t n;
-    /* Console first (loader console, needs ShowConsole=1 in ModConfig.ini). */
-    {
-        HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (hc && hc != INVALID_HANDLE_VALUE) {
-            n = nc_strlen(msg);
-            if (WriteFile(hc, msg, (DWORD)n, &written, NULL)) {
-                WriteFile(hc, "\r\n", 2, &written, NULL);
-                return;
-            }
-        }
-    }
-    /* File fallback when no console is attached. */
-    if (!g_logPath[0]) return;
-    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-    SetFilePointer(h, 0, NULL, FILE_END);
+    /* Console only: no log file is ever created (v01w). */
+    HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!hc || hc == INVALID_HANDLE_VALUE) return;
     n = nc_strlen(msg);
-    WriteFile(h, msg, (DWORD)n, &written, NULL);
-    WriteFile(h, "\r\n", 2, &written, NULL);
-    CloseHandle(h);
+    if (!WriteFile(hc, msg, (DWORD)n, &written, NULL)) return;
+    WriteFile(hc, "\r\n", 2, &written, NULL);
 }
 
 static void split_dir(char* path) {
@@ -207,19 +190,10 @@ static int file_exists(const char* path) {
     return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY));
 }
 
-static int writable(const char* path) {
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    CloseHandle(h);
-    return 1;
-}
-
 static void buildPaths(void) {
     MEMORY_BASIC_INFORMATION mbi;
     char dllPath[MAX_PATH];
     char exePath[MAX_PATH];
-    char tmpDir[MAX_PATH];
     if (VirtualQuery((void*)buildPaths, &mbi, sizeof(mbi)) > 0) {
         HMODULE hMod = (HMODULE)mbi.AllocationBase;
         if (hMod && GetModuleFileNameA(hMod, dllPath, MAX_PATH) > 0) {
@@ -230,18 +204,6 @@ static void buildPaths(void) {
     if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
         nc_strncpy(g_exeDir, exePath, MAX_PATH - 1);
         split_dir(g_exeDir);
-    }
-    plf_fmt(g_logPath, MAX_PATH, "%s%s", g_dllDir, PLF_LOGNAME);
-    g_logPath[MAX_PATH - 1] = '\0';
-    if (!writable(g_logPath)) {
-        plf_fmt(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
-        g_logPath[MAX_PATH - 1] = '\0';
-    }
-    if (!writable(g_logPath)) {
-        tmpDir[0] = '\0';
-        GetTempPathA(MAX_PATH, tmpDir);
-        plf_fmt(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
-        g_logPath[MAX_PATH - 1] = '\0';
     }
 }
 
@@ -555,7 +517,7 @@ static void mci_apply_vol(void) {
 
 /* Combined volume (global x channel): refresh caches, push to outputs.
  * The global is read on the game's own BASS device: threads default to a
- * different device whose volume is always 100 (that cost us v01v). */
+ * different device whose volume is always 100 (that cost us v01r). */
 static void sync_vol_all(DWORD ch) {
     DWORD gv = 100, cv = 100, freq = 0;
     int pan = 0;
@@ -1083,36 +1045,14 @@ static const char* current_board(void) {
 }
 
 /* Attach probe — stack-only, kernel32-only. Proves the loader mapped this
- * DLL even if Initialize never runs. Called from DllMain (nocrt.cpp). */
-static void split_dir_local(char* path) {
-    char* last = NULL;
-    char* p = path;
-    while (*p) {
-        if (*p == '\\' || *p == '/') last = p;
-        p++;
-    }
-    if (last) *(last + 1) = '\0';
-}
-
-static void probe_write(const char* path, const char* line, DWORD len) {
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    DWORD written = 0;
-    if (h == INVALID_HANDLE_VALUE) return;
-    SetFilePointer(h, 0, NULL, FILE_END);
-    WriteFile(h, line, len, &written, NULL);
-    CloseHandle(h);
-}
-
+ * DLL even if Initialize never runs. Called from DllMain (nocrt.cpp).
+ * Console only: no file is ever created. */
 extern "C" void mod_attach_probe(void) {
-    HMODULE hMod = NULL;
-    char dir[MAX_PATH];
-    char path[MAX_PATH];
     char line[64];
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01v pid=";
+    const char* pre = "ATTACH v01w pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -1123,28 +1063,12 @@ extern "C" void mod_attach_probe(void) {
     }
     line[n++] = '\r'; line[n++] = '\n';
 
-    /* Console first (kernel32-only, like the file probe below). */
+    /* Console only (kernel32-only). No file is ever created. */
     {
         HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
         if (hc && hc != INVALID_HANDLE_VALUE) {
             DWORD w = 0;
             WriteFile(hc, line, n, &w, NULL);
-        }
-    }
-
-    if (GetModuleHandleExA(0x00000006, (LPCSTR)mod_attach_probe, &hMod)) {
-        if (GetModuleFileNameA(hMod, dir, MAX_PATH) > 0) {
-            DWORD k = 0;
-            split_dir_local(dir);
-            while (dir[k] && k < MAX_PATH - 24) { path[k] = dir[k]; k++; }
-            path[k] = '\0';
-            {
-                const char* fn = PLF_LOGNAME;
-                while (*fn && k < MAX_PATH - 1) path[k++] = *fn++;
-                path[k] = '\0';
-                probe_write(path, line, n);
-                return;
-            }
         }
     }
 }
@@ -1169,9 +1093,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01v (HB+) Started ===");
-    plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
-    mlog(g_logBuf);
+    mlog("=== Level Folders v01w (HB+) Started ===");
 
     btn.id = PLF_TOGGLE_ID;
     btn.displayText = "Level Folders Music";

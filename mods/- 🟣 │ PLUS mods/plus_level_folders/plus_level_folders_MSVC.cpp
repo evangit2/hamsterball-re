@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01v"
+#define PLF_VERSION "v01w"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -120,7 +120,6 @@ static const BoardMap kBoards[] = {
 
 // Armed state for the current level. kind: 0 = none, 1 = stream, 2 = mo3.
 static char  g_exeDir[MAX_PATH] = "";
-static char  g_logPath[MAX_PATH] = "";
 static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
 static int   g_armedKind = 0;
@@ -132,27 +131,12 @@ static bool  g_hookInstalled = false;
 static BYTE* g_cave = NULL;
 
 static void plf_log(const char* msg) {
-    HANDLE h;
     DWORD written = 0;
-    // Console first (loader console, needs ShowConsole=1 in ModConfig.ini).
-    {
-        HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (hc && hc != INVALID_HANDLE_VALUE) {
-            if (WriteFile(hc, msg, (DWORD)strlen(msg), &written, NULL)) {
-                WriteFile(hc, "\r\n", 2, &written, NULL);
-                return;
-            }
-        }
-    }
-    // File fallback when no console is attached.
-    if (!g_logPath[0]) return;
-    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-    SetFilePointer(h, 0, NULL, FILE_END);
-    WriteFile(h, msg, (DWORD)strlen(msg), &written, NULL);
-    WriteFile(h, "\r\n", 2, &written, NULL);
-    CloseHandle(h);
+    // Console only: no log file is ever created (v01w).
+    HANDLE hc = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!hc || hc == INVALID_HANDLE_VALUE) return;
+    if (!WriteFile(hc, msg, (DWORD)strlen(msg), &written, NULL)) return;
+    WriteFile(hc, "\r\n", 2, &written, NULL);
 }
 
 static void split_dir(char* path) {
@@ -166,38 +150,11 @@ static int file_exists(const char* path) {
     return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY));
 }
 
-static int writable(const char* path) {
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    CloseHandle(h);
-    return 1;
-}
-
 static void build_log_path(void) {
-    char dllPath[MAX_PATH], exePath[MAX_PATH], tmpDir[MAX_PATH];
-    char dllDir[MAX_PATH] = "";
+    char exePath[MAX_PATH];
     if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
         strncpy(g_exeDir, exePath, MAX_PATH - 1);
         split_dir(g_exeDir);
-    }
-    // Log next to this DLL when writable, else exe dir, else %TEMP%.
-    {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery((void*)build_log_path, &mbi, sizeof(mbi)) > 0) {
-            HMODULE hMod = (HMODULE)mbi.AllocationBase;
-            if (hMod && GetModuleFileNameA(hMod, dllPath, MAX_PATH) > 0) {
-                strncpy(dllDir, dllPath, MAX_PATH - 1);
-                split_dir(dllDir);
-            }
-        }
-    }
-    snprintf(g_logPath, MAX_PATH, "%s%s", dllDir, PLF_LOGNAME);
-    if (!writable(g_logPath)) snprintf(g_logPath, MAX_PATH, "%s%s", g_exeDir, PLF_LOGNAME);
-    if (!writable(g_logPath)) {
-        tmpDir[0] = '\0';
-        GetTempPathA(MAX_PATH, tmpDir);
-        snprintf(g_logPath, MAX_PATH, "%s%s", tmpDir, PLF_LOGNAME);
     }
 }
 
@@ -804,8 +761,6 @@ public:
         api = modApi;
         build_log_path();
         snprintf(buf, sizeof(buf), "=== Level Folders %s (HB+) Started ===", PLF_VERSION);
-        plf_log(buf);
-        snprintf(buf, sizeof(buf), "log=%s", g_logPath);
         plf_log(buf);
 
         CustomButton btn(PLF_TOGGLE_ID, "Level Folders Music");
