@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01l
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01m
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01l"
+#define PLF_VERSION "v01m"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -60,6 +60,11 @@ static MCI_GetErrStr_t pMciErrStr = NULL;
 typedef int (__stdcall *SND_PlaySound_t)(const char*, void*, unsigned);
 static SND_PlaySound_t pPlaySound = NULL;
 static int snd_open = 0;
+// BASS_ChannelGetAttributes: read the game's music volume so custom
+// output can mirror it.
+typedef int (__stdcall *BASS_ChannelGetAttr_t)(DWORD, DWORD*, DWORD*, int*);
+static BASS_ChannelGetAttr_t pChanGetAttr = NULL;
+static int g_musicVol = 100;
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -105,6 +110,7 @@ static char  g_logPath[MAX_PATH] = "";
 static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
 static int   g_armedKind = 0;
+static char  g_armedBoard[64] = "";
 static DWORD g_customMusic = 0;   // active custom handle, 0 = none
 static int   g_customKind = 0;    // kind of g_customMusic (1/2)
 static bool  g_hookInstalled = false;
@@ -262,23 +268,49 @@ static void mci_yield() {
     plf_log("MCI stopped");
 }
 
-static int mci_try_open(const char* path, int with_type) {
+static int mci_try_open(const char* path, const char* type) {
     char cmd[MAX_PATH + 64], buf[256];
     unsigned err;
-    if (with_type)
-        snprintf(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias PLFBGM", path);
-    else
-        snprintf(cmd, sizeof(cmd), "open \"%s\" alias PLFBGM", path);
+    snprintf(cmd, sizeof(cmd), "open \"%s\" type %s alias PLFBGM", path, type);
     plf_log("MCI open attempt...");
     err = pMciSend ? (unsigned)pMciSend(cmd, NULL, 0, NULL) : 1;
     if (err) {
-        snprintf(buf, sizeof(buf), "MCI FAIL open%s err=%u (%s)",
-                 with_type ? "" : "-auto", err, mci_err_text(err));
+        snprintf(buf, sizeof(buf), "MCI FAIL open-%s err=%u (%s)",
+                 type, err, mci_err_text(err));
         plf_log(buf);
     } else {
         plf_log("MCI open ok");
     }
     return err ? 0 : 1;
+}
+
+// Mirror the game's music volume onto open MCI output (MCI 0-1000).
+static void mci_apply_vol() {
+    char cmd[64];
+    int v;
+    if (!mci_open) return;
+    v = g_musicVol * 10;
+    if (v < 0) v = 0;
+    if (v > 1000) v = 1000;
+    snprintf(cmd, sizeof(cmd), "setaudio PLFBGM volume to %d", v);
+    mci_cmd(cmd);
+}
+
+// Read the game's music-channel volume; on change, mirror to MCI.
+static void sync_music_vol(DWORD gameH) {
+    DWORD freq = 0, vol = 0;
+    int pan = 0;
+    char buf[64];
+    if (!pChanGetAttr || !gameH) return;
+    if (IsBadReadPtr((void*)gameH, 4)) return;
+    if (!pChanGetAttr(gameH, &freq, &vol, &pan)) return;
+    if (vol > 100) vol = 100;
+    if ((int)vol != g_musicVol) {
+        g_musicVol = (int)vol;
+        snprintf(buf, sizeof(buf), "VOL %d", g_musicVol);
+        plf_log(buf);
+        mci_apply_vol();
+    }
 }
 
 // PlaySound .wav loop: SND_FILENAME|SND_ASYNC|SND_LOOP. The game handle
@@ -297,14 +329,14 @@ static int snd_play(const char* path) {
     return 1;
 }
 
-static int mci_play(const char* path) {
+static int mci_play(const char* path, const char* type) {
     char buf[128];
     unsigned err;
     mci_yield();
-    // Single explicit-mpegvideo attempt only: the auto-device retry
-    // re-enters the same broken driver and crashed v01l.
-    if (!mci_try_open(path, 1)) return 0;
-    mci_cmd("setaudio PLFBGM volume to 1000");
+    // Single explicit-type attempt only: retrying through another device
+    // re-enters a broken driver and crashed v01k.
+    if (!mci_try_open(path, type)) return 0;
+    mci_apply_vol();
     err = mci_cmd("play PLFBGM repeat");
     if (err) {
         snprintf(buf, sizeof(buf), "MCI FAIL play err=%u (%s)",
@@ -393,8 +425,15 @@ public:
         RESOLVE(pMusicFree, "BASS_MusicFree");
         RESOLVE(pStreamFree, "BASS_StreamFree");
         RESOLVE(pChanAttr, "BASS_ChannelSetAttributes");
+        RESOLVE(pChanGetAttr, "BASS_ChannelGetAttributes");
         RESOLVE(pErrorGetCode, "BASS_ErrorGetCode");
 #undef RESOLVE
+        if (!pChanGetAttr) {
+            if (hReal) pChanGetAttr =
+                (BASS_ChannelGetAttr_t)GetProcAddress(hReal, "_BASS_ChannelGetAttributes@16");
+            if (!pChanGetAttr && hBass) pChanGetAttr =
+                (BASS_ChannelGetAttr_t)GetProcAddress(hBass, "_BASS_ChannelGetAttributes@16");
+        }
         // winmm for MCI mp3/ogg (dynamic, no link dependency).
         if (!pMusicLoad) pMusicLoad = (BASS_MusicLoad_t)(hReal ? GetProcAddress(hReal, "_BASS_MusicLoad@24") : NULL);
         if (!pMusicLoad && hBass) pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
@@ -551,6 +590,7 @@ public:
             g_armedKind = 0;
             g_armedPath[0] = '\0';
             g_armedFolder[0] = '\0';
+            g_armedBoard[0] = '\0';
             return;
         }
         kind = probe_folder(folder, path);
@@ -559,9 +599,12 @@ public:
             plf_log(buf);
             g_armedKind = 0;
             g_armedPath[0] = '\0';
+            g_armedFolder[0] = '\0';
+            g_armedBoard[0] = '\0';
         } else {
             strncpy(g_armedPath, path, MAX_PATH - 1);
             strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
+            strncpy(g_armedBoard, board, sizeof(g_armedBoard) - 1);
             g_armedKind = kind;
             snprintf(buf, sizeof(buf), "LEVEL [%s] armed Levels\\%s\\ (%s)", board, folder,
                      kind == 2 ? "mo3" : kind == 4 ? "wav" : "stream");
@@ -584,6 +627,7 @@ public:
         g_armedKind = 0;
         g_armedPath[0] = '\0';
         g_armedFolder[0] = '\0';
+        g_armedBoard[0] = '\0';
         plf_log("SCENE end (arming cleared, custom keeps playing)");
     }
 
@@ -638,6 +682,22 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         g_lastTrack[k] = '\0';
     }
 
+    // Scene changed since arming (e.g. quit to menu): stale arming must
+    // not hijack the new scene's music.
+    if (g_armedKind && g_mod) {
+        const char* cb = g_mod->current_board();
+        if (!cb || !g_armedBoard[0] || strcmp(cb, g_armedBoard) != 0) {
+            yield_custom(name);
+            g_armedKind = 0;
+            g_armedPath[0] = '\0';
+            g_armedFolder[0] = '\0';
+            g_armedBoard[0] = '\0';
+            snprintf(buf, sizeof(buf), "DISARM (%s) scene changed -> original", name);
+            plf_log(buf);
+            return 0;
+        }
+    }
+
     // Disabled -> vanilla. Still yield any custom first (same as a switch).
     if (g_mod && !g_mod->enabled()) {
         yield_custom(name);
@@ -662,16 +722,21 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
 
     gameH = *(DWORD*)(channelObj + 8); // HMUSIC of Music.mo3
     if (pChannelStop && gameH) pChannelStop(gameH);
+    sync_music_vol(gameH);
 
     if (g_armedKind == 4) {
-        // .wav via PlaySound loop: no codecs, no drivers, no BASS.
-        if (!snd_play(g_armedPath)) {
+        // .wav: MCI waveaudio first (volume-aware), PlaySound fallback.
+        if (mci_play(g_armedPath, "waveaudio")) {
+            nh = 1;
+            g_customKind = 3;
+        } else if (snd_play(g_armedPath)) {
+            nh = 1;
+            g_customKind = 4;
+        } else {
             snprintf(buf, sizeof(buf), "YIELD (%s) wav failed -> original", name);
             plf_log(buf);
             return 0;
         }
-        nh = 1;
-        g_customKind = 4;
     } else if (g_armedKind == 2) {
         if (!pMusicLoad || !pMusicPlayEx) return 0;
         nh = pMusicLoad(0, g_armedPath, 0, 0, 4, 0);
@@ -697,7 +762,7 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
             plf_log(buf);
             return 0;
         }
-        if (!mci_play(g_armedPath)) {
+        if (!mci_play(g_armedPath, "mpegvideo")) {
             snprintf(buf, sizeof(buf), "YIELD (%s) mci failed -> original", name);
             plf_log(buf);
             return 0;
