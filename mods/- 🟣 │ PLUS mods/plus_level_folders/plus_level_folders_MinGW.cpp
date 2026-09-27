@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01k
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01l
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01k"
+#define PLF_VERSION "v01l"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -89,6 +89,10 @@ static int mci_open = 0;
 /* mciGetErrorStringA: turns numeric MCI errors into readable text. */
 typedef int (__stdcall *MCI_GetErrStr_t)(unsigned, char*, unsigned);
 static MCI_GetErrStr_t pMciErrStr = NULL;
+/* PlaySoundA (winmm): bulletproof .wav loop, no codecs, no drivers. */
+typedef int (__stdcall *SND_PlaySound_t)(const char*, void*, unsigned);
+static SND_PlaySound_t pPlaySound = NULL;
+static int snd_open = 0;
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -132,7 +136,7 @@ static char  g_exeDir[MAX_PATH] = "";
 static char  g_logPath[MAX_PATH] = "";
 static char  g_armedPath[MAX_PATH] = "";
 static char  g_armedFolder[64] = "";
-static int   g_armedKind = 0;      /* 0 none, 1 stream, 2 mo3 */
+static int   g_armedKind = 0;      /* 0 none, 1 stream, 2 mo3, 4 wav */
 static DWORD g_customMusic = 0;
 static int   g_customKind = 0;
 static void* g_storedApi = NULL;
@@ -229,10 +233,12 @@ static const char* board_to_folder(const char* board) {
 }
 
 static int probe_folder(const char* folder, char* outPath) {
-    static const char* files[] = {"music.ogg", "music.mp3", "music.mo3"};
-    static const int kinds[] = {1, 1, 2};
+    /* music.wav first: PlaySound loop is the only path with no codecs,
+       no drivers, no BASS. Then ogg/mp3 via MCI, then mo3 via BASS. */
+    static const char* files[] = {"music.wav", "music.ogg", "music.mp3", "music.mo3"};
+    static const int kinds[] = {4, 1, 1, 2};
     int i;
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         plf_fmt(outPath, MAX_PATH, "%sLevels\\%s\\%s", g_exeDir, folder, files[i]);
         outPath[MAX_PATH - 1] = '\0';
         if (file_exists(outPath)) return kinds[i];
@@ -241,7 +247,16 @@ static int probe_folder(const char* folder, char* outPath) {
 }
 
 static void yield_custom(const char* why) {
-    if (!g_customMusic && !mci_open) return;
+    if (!g_customMusic && !mci_open && !snd_open) return;
+    if (g_customKind == 4) {
+        if (pPlaySound) pPlaySound(NULL, NULL, 0);
+        snd_open = 0;
+        g_customMusic = 0;
+        g_customKind = 0;
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD %s (wav stopped)", why);
+        mlog(g_logBuf);
+        return;
+    }
     if (g_customKind == 3) {
         if (pMciSend) {
             pMciSend("stop PLFBGM", NULL, 0, NULL);
@@ -312,20 +327,40 @@ static int mci_try_open(const char* path, int with_type) {
         plf_fmt(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias PLFBGM", path);
     else
         plf_fmt(cmd, sizeof(cmd), "open \"%s\" alias PLFBGM", path);
+    mlog("MCI open attempt...");
     err = pMciSend ? (unsigned)pMciSend(cmd, NULL, 0, NULL) : 1;
     if (err) {
         plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI FAIL open%s err=%u (%s)",
                 with_type ? "" : "-auto", err, mci_err_text(err));
         mlog(g_logBuf);
+    } else {
+        mlog("MCI open ok");
     }
     return err ? 0 : 1;
+}
+
+/* PlaySound .wav loop: SND_FILENAME|SND_ASYNC|SND_LOOP. The game handle
+ * is stopped first so outputs never mix. Stop = PlaySound(NULL). */
+static int snd_play(const char* path) {
+    int rc;
+    if (pPlaySound) pPlaySound(NULL, NULL, 0);
+    snd_open = 0;
+    if (!pPlaySound) return 0;
+    rc = pPlaySound(path, NULL, 0x20001 | 0x8 | 0x2);
+    if (!rc) {
+        mlog("SND FAIL playsound");
+        return 0;
+    }
+    snd_open = 1;
+    return 1;
 }
 
 static int mci_play(const char* path) {
     unsigned err;
     mci_yield();
-    /* Explicit mpegvideo first, then let MCI pick by extension. */
-    if (!mci_try_open(path, 1) && !mci_try_open(path, 0)) return 0;
+    /* Single explicit-mpegvideo attempt only: the auto-device retry
+       re-enters the same broken driver and crashed v01l. */
+    if (!mci_try_open(path, 1)) return 0;
     mci_cmd("setaudio PLFBGM volume to 1000");
     err = mci_cmd("play PLFBGM repeat");
     if (err) {
@@ -474,7 +509,17 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
     gameH = *(DWORD*)(channelObj + 8);
     if (pChannelStop && gameH) pChannelStop(gameH);
 
-    if (g_armedKind == 2) {
+    if (g_armedKind == 4) {
+        /* .wav via PlaySound loop: no codecs, no drivers, no BASS. */
+        if (!snd_play(g_armedPath)) {
+            plf_fmt(g_logBuf, sizeof(g_logBuf),
+                    "YIELD (%s) wav failed -> original", name);
+            mlog(g_logBuf);
+            return 0;
+        }
+        nh = 1;
+        g_customKind = 4;
+    } else if (g_armedKind == 2) {
         if (!pMusicLoad || !pMusicPlayEx) return 0;
         nh = pMusicLoad(0, g_armedPath, 0, 0, 4, 0);
         if (!nh) {
@@ -683,11 +728,15 @@ static void resolve_bass(void) {
                     (MCI_SendString_t)GetProcAddress(hw, "mciSendStringA");
                 pMciErrStr =
                     (MCI_GetErrStr_t)GetProcAddress(hw, "mciGetErrorStringA");
+                pPlaySound =
+                    (SND_PlaySound_t)GetProcAddress(hw, "PlaySoundA");
             }
         }
         log_bass_state("init");
         if (pMciSend) mlog("MCI ready (mp3/ogg on)");
         else mlog("MCI missing, mp3/ogg disabled");
+        if (pPlaySound) mlog("SND ready (wav on)");
+        else mlog("SND missing, wav disabled");
     }
 }
 
@@ -735,7 +784,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01k pid=";
+    const char* pre = "ATTACH v01l pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -792,7 +841,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01k (HB+) Started ===");
+    mlog("=== Level Folders v01l (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -852,7 +901,8 @@ static void __thiscall level_start_impl(void*) {
         nc_strncpy(g_armedFolder, folder, sizeof(g_armedFolder) - 1);
         g_armedKind = kind;
         plf_fmt(g_logBuf, sizeof(g_logBuf), "LEVEL [%s] armed Levels\\%s\\ (%s)",
-                    board, folder, kind == 2 ? "mo3" : "stream");
+                    board, folder,
+                    kind == 2 ? "mo3" : kind == 4 ? "wav" : "stream");
         mlog(g_logBuf);
         plf_fmt(g_logBuf, sizeof(g_logBuf), "ARM path=%s", g_armedPath);
         mlog(g_logBuf);
