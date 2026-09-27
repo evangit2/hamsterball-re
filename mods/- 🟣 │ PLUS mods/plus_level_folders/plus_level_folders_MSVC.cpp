@@ -1,4 +1,4 @@
-// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01b
+// plus_level_folders_MSVC.cpp — Level Folders (HB+ v2.1, MSVC) v01c
 //
 // Per-level music folders named like the base MESHWORLD file:
 //   Levels/Level1/music.ogg   (Warm-Up = Level1, Beginner = LevelCascade, ...)
@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PLF_VERSION "v01b"
+#define PLF_VERSION "v01c"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -212,22 +212,33 @@ public:
 
     void resolve_bass() {
         HMODULE hBass = GetModuleHandleA("bass.dll");
+        HMODULE hReal = NULL;
         if (!hBass) hBass = GetModuleHandleA("BASS.dll");
-        if (!hBass) return;
-        pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "BASS_MusicLoad");
-        pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "BASS_MusicPlayEx");
-        pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hBass, "BASS_StreamCreateFile");
-        pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "BASS_ChannelPlay");
-        pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "BASS_ChannelStop");
-        pMusicFree = (BASS_MusicFree_t)GetProcAddress(hBass, "BASS_MusicFree");
-        pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "BASS_StreamFree");
-        pChanAttr = (BASS_ChannelSetAttr_t)GetProcAddress(hBass, "BASS_ChannelSetAttributes");
-        pErrorGetCode = (BASS_ErrorGetCode_t)GetProcAddress(hBass, "BASS_ErrorGetCode");
-        if (!pMusicLoad) pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
-        if (!pMusicPlayEx) pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "_BASS_MusicPlayEx@16");
-        if (!pChannelPlay) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "_BASS_ChannelPlay@8");
-        if (!pChannelStop) pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "_BASS_ChannelStop@4");
-        if (!pStreamFree) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "_BASS_StreamFree@4");
+        // The HB+ proxy only forwards a subset: stream fns often live
+        // in bass_real.dll only. Try the proxy first, then bass_real.
+        hReal = GetModuleHandleA("bass_real.dll");
+        if (!hReal) hReal = GetModuleHandleA("BASS_REAL.dll");
+#define RESOLVE(var, name) \
+        var = (decltype(var))GetProcAddress(hBass ? hBass : NULL, name); \
+        if (!var && hReal) var = (decltype(var))GetProcAddress(hReal, name)
+        RESOLVE(pMusicLoad, "BASS_MusicLoad");
+        RESOLVE(pMusicPlayEx, "BASS_MusicPlayEx");
+        RESOLVE(pStreamCreate, "BASS_StreamCreateFile");
+        RESOLVE(pChannelPlay, "BASS_ChannelPlay");
+        RESOLVE(pChannelStop, "BASS_ChannelStop");
+        RESOLVE(pMusicFree, "BASS_MusicFree");
+        RESOLVE(pStreamFree, "BASS_StreamFree");
+        RESOLVE(pChanAttr, "BASS_ChannelSetAttributes");
+        RESOLVE(pErrorGetCode, "BASS_ErrorGetCode");
+#undef RESOLVE
+        if (!pMusicLoad) pMusicLoad = (BASS_MusicLoad_t)(hReal ? GetProcAddress(hReal, "_BASS_MusicLoad@24") : NULL);
+        if (!pMusicLoad && hBass) pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
+        if (!pMusicPlayEx) pMusicPlayEx = (BASS_MusicPlayEx_t)(hReal ? GetProcAddress(hReal, "_BASS_MusicPlayEx@16") : NULL);
+        if (!pMusicPlayEx && hBass) pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "_BASS_MusicPlayEx@16");
+        if (!pChannelPlay && hReal) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hReal, "_BASS_ChannelPlay@8");
+        if (!pChannelPlay && hBass) pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "_BASS_ChannelPlay@8");
+        if (!pChannelStop && hReal) pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hReal, "_BASS_ChannelStop@4");
+        if (!pStreamFree && hReal) pStreamFree = (BASS_StreamFree_t)GetProcAddress(hReal, "_BASS_StreamFree@4");
     }
 
     void install_hook();
@@ -251,6 +262,7 @@ public:
         resolve_bass();
         if (!pMusicLoad || !pMusicPlayEx) plf_log("BASS music fns missing, mo3 disabled");
         if (!pStreamCreate || !pChannelPlay) plf_log("BASS stream fns missing, ogg/mp3 disabled");
+        else plf_log("BASS streams ready (ogg/mp3 on)");
         if ((!pMusicLoad || !pMusicPlayEx) && (!pStreamCreate || !pChannelPlay))
             plf_log("no BASS playback fns, mod inert");
         install_hook();

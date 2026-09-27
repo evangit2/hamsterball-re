@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01b
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01c
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -13,7 +13,7 @@
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
 
-#define PLF_VERSION "v01b"
+#define PLF_VERSION "v01c"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -349,27 +349,41 @@ static void install_hook(void) {
 
 static void resolve_bass(void) {
     HMODULE hBass = GetModuleHandleA("bass.dll");
+    HMODULE hReal = NULL;
     if (!hBass) hBass = GetModuleHandleA("BASS.dll");
-    if (!hBass) return;
-    pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "BASS_MusicLoad");
-    pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "BASS_MusicPlayEx");
-    pStreamCreate = (BASS_StreamCreateFile_t)GetProcAddress(hBass, "BASS_StreamCreateFile");
-    pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "BASS_ChannelPlay");
-    pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "BASS_ChannelStop");
-    pMusicFree = (BASS_MusicFree_t)GetProcAddress(hBass, "BASS_MusicFree");
-    pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "BASS_StreamFree");
-    pChanAttr = (BASS_ChannelSetAttr_t)GetProcAddress(hBass, "BASS_ChannelSetAttributes");
-    pErrorGetCode = (BASS_ErrorGetCode_t)GetProcAddress(hBass, "BASS_ErrorGetCode");
-    if (!pMusicLoad)
+    /* The HB+ proxy only forwards a subset: stream fns often live
+       in bass_real.dll only. Try the proxy first, then bass_real. */
+    hReal = GetModuleHandleA("bass_real.dll");
+    if (!hReal) hReal = GetModuleHandleA("BASS_REAL.dll");
+#define PLF_RESOLVE(var, type, name) \
+    var = (type)GetProcAddress(hBass ? hBass : NULL, name); \
+    if (!var && hReal) var = (type)GetProcAddress(hReal, name)
+    PLF_RESOLVE(pMusicLoad, BASS_MusicLoad_t, "BASS_MusicLoad");
+    PLF_RESOLVE(pMusicPlayEx, BASS_MusicPlayEx_t, "BASS_MusicPlayEx");
+    PLF_RESOLVE(pStreamCreate, BASS_StreamCreateFile_t, "BASS_StreamCreateFile");
+    PLF_RESOLVE(pChannelPlay, BASS_ChannelPlay_t, "BASS_ChannelPlay");
+    PLF_RESOLVE(pChannelStop, BASS_ChannelStop_t, "BASS_ChannelStop");
+    PLF_RESOLVE(pMusicFree, BASS_MusicFree_t, "BASS_MusicFree");
+    PLF_RESOLVE(pStreamFree, BASS_StreamFree_t, "BASS_StreamFree");
+    PLF_RESOLVE(pChanAttr, BASS_ChannelSetAttr_t, "BASS_ChannelSetAttributes");
+    PLF_RESOLVE(pErrorGetCode, BASS_ErrorGetCode_t, "BASS_ErrorGetCode");
+#undef PLF_RESOLVE
+    if (!pMusicLoad && hReal)
+        pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hReal, "_BASS_MusicLoad@24");
+    if (!pMusicLoad && hBass)
         pMusicLoad = (BASS_MusicLoad_t)GetProcAddress(hBass, "_BASS_MusicLoad@24");
-    if (!pMusicPlayEx)
+    if (!pMusicPlayEx && hReal)
+        pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hReal, "_BASS_MusicPlayEx@16");
+    if (!pMusicPlayEx && hBass)
         pMusicPlayEx = (BASS_MusicPlayEx_t)GetProcAddress(hBass, "_BASS_MusicPlayEx@16");
-    if (!pChannelPlay)
+    if (!pChannelPlay && hReal)
+        pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hReal, "_BASS_ChannelPlay@8");
+    if (!pChannelPlay && hBass)
         pChannelPlay = (BASS_ChannelPlay_t)GetProcAddress(hBass, "_BASS_ChannelPlay@8");
-    if (!pChannelStop)
-        pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hBass, "_BASS_ChannelStop@4");
-    if (!pStreamFree)
-        pStreamFree = (BASS_StreamFree_t)GetProcAddress(hBass, "_BASS_StreamFree@4");
+    if (!pChannelStop && hReal)
+        pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hReal, "_BASS_ChannelStop@4");
+    if (!pStreamFree && hReal)
+        pStreamFree = (BASS_StreamFree_t)GetProcAddress(hReal, "_BASS_StreamFree@4");
 }
 
 static const char* current_board(void) {
@@ -416,7 +430,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01b pid=";
+    const char* pre = "ATTACH v01c pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -473,7 +487,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01b (HB+) Started ===");
+    mlog("=== Level Folders v01c (HB+) Started ===");
     nc_snprintf(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
@@ -489,6 +503,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     resolve_bass();
     if (!pMusicLoad || !pMusicPlayEx) mlog("BASS music fns missing, mo3 disabled");
     if (!pStreamCreate || !pChannelPlay) mlog("BASS stream fns missing, ogg/mp3 disabled");
+    else mlog("BASS streams ready (ogg/mp3 on)");
     if ((!pMusicLoad || !pMusicPlayEx) && (!pStreamCreate || !pChannelPlay))
         mlog("no BASS playback fns, mod inert");
     install_hook();
