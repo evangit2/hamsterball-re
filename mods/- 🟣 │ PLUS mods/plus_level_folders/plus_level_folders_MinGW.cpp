@@ -1,4 +1,4 @@
-/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01i
+/* plus_level_folders_MinGW.cpp — Level Folders (HB+ v2.1, MinGW) v01j
  *
  * Same behavior as plus_level_folders_MSVC.cpp (see its header comment).
  * MinGW differences: no CRT (nocrt.h), manual 17-entry HB+ vtable,
@@ -59,7 +59,7 @@ static int plf_fmt(char* buf, size_t size, const char* fmt, ...) {
     return r;
 }
 
-#define PLF_VERSION "v01i"
+#define PLF_VERSION "v01j"
 #define PLF_LOGNAME "plus_level_folders.log"
 #define PLF_TOGGLE_ID "PLF_ENABLED"
 
@@ -80,6 +80,12 @@ typedef DWORD (__stdcall *BASS_StreamCreateFile20_t)(int, void*, DWORD, DWORD, D
 typedef DWORD (__stdcall *BASS_StreamCreateFile28_t)(int, void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 typedef int (__stdcall *BASS_ChannelPlay_t)(DWORD, int);
 typedef int (__stdcall *BASS_ChannelResume_t)(DWORD);
+/* System MCI (winmm) for mp3/ogg: era BASS builds have no usable stream
+ * play fn, and their stream calls proved crash-prone. Resolved dynamically
+ * so no link dependency is added. */
+typedef DWORD (__stdcall *MCI_SendString_t)(const char*, char*, unsigned, void*);
+static MCI_SendString_t pMciSend = NULL;
+static int mci_open = 0;
 typedef int (__stdcall *BASS_ChannelStop_t)(DWORD);
 typedef int (__stdcall *BASS_MusicFree_t)(DWORD);
 typedef int (__stdcall *BASS_StreamFree_t)(DWORD);
@@ -232,8 +238,20 @@ static int probe_folder(const char* folder, char* outPath) {
 }
 
 static void yield_custom(const char* why) {
-    if (!g_customMusic) return;
-    if (pChannelStop) pChannelStop(g_customMusic);
+    if (!g_customMusic && !mci_open) return;
+    if (g_customKind == 3) {
+        if (pMciSend) {
+            pMciSend("stop PLFBGM", NULL, 0, NULL);
+            pMciSend("close PLFBGM", NULL, 0, NULL);
+        }
+        mci_open = 0;
+        g_customMusic = 0;
+        g_customKind = 0;
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "YIELD %s (mci stopped)", why);
+        mlog(g_logBuf);
+        return;
+    }
+    if (pChannelStop && g_customMusic) pChannelStop(g_customMusic);
     if (g_customKind == 2) { if (pMusicFree) pMusicFree(g_customMusic); }
     else { if (pStreamFree) pStreamFree(g_customMusic); }
     g_customMusic = 0;
@@ -256,22 +274,43 @@ static int streams_ready(void) {
             (pChannelPlay || pChannelResume)) ? 1 : 0;
 }
 
-/* Play a stream handle: ChannelPlay when present, else ChannelResume
- * (some era builds export Resume but not Play). Logs the result. */
-static int chan_play(DWORD h) {
-    int rc;
-    if (pChannelPlay) {
-        rc = pChannelPlay(h, 0);
-        if (rc) return rc;
-    }
-    if (pChannelResume) {
-        rc = pChannelResume(h);
-        plf_fmt(g_logBuf, sizeof(g_logBuf), "resume rc=%d err=%d", rc,
-                pErrorGetCode ? pErrorGetCode() : -1);
+/* MCI playback for mp3/ogg via system winmm (no BASS stream calls:
+ * era BASS builds export Resume but not Play, and their stream ABI
+ * proved crash-prone). */
+static unsigned mci_cmd(const char* cmd) {
+    if (!pMciSend) return 1;
+    return (unsigned)pMciSend(cmd, NULL, 0, NULL);
+}
+
+static void mci_yield(void) {
+    if (!mci_open) return;
+    mci_cmd("stop PLFBGM");
+    mci_cmd("close PLFBGM");
+    mci_open = 0;
+    mlog("MCI stopped");
+}
+
+static int mci_play(const char* path) {
+    char cmd[MAX_PATH + 64];
+    unsigned err;
+    mci_yield();
+    plf_fmt(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias PLFBGM", path);
+    err = pMciSend ? (unsigned)pMciSend(cmd, NULL, 0, NULL) : 1;
+    if (err) {
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI FAIL open err=%u", err);
         mlog(g_logBuf);
-        return rc;
+        return 0;
     }
-    return 0;
+    mci_cmd("setaudio PLFBGM volume to 1000");
+    err = mci_cmd("play PLFBGM repeat");
+    if (err) {
+        plf_fmt(g_logBuf, sizeof(g_logBuf), "MCI FAIL play err=%u", err);
+        mlog(g_logBuf);
+        mci_cmd("close PLFBGM");
+        return 0;
+    }
+    mci_open = 1;
+    return 1;
 }
 
 /* Last PlayMusic triple, for late-arm recovery (race song fires before
@@ -427,32 +466,22 @@ static int __cdecl music_play_handler(DWORD channelObj, const char* trackName) {
         }
         g_customKind = 2;
     } else {
-        if (!streams_ready()) {
-            resolve_bass(); /* last chance: handles may exist now */
-            log_bass_state("play");
-            if (!streams_ready()) {
-                plf_fmt(g_logBuf, sizeof(g_logBuf),
-                        "YIELD (%s) no stream fns -> original", name);
-                mlog(g_logBuf);
-                return 0;
-            }
-        }
-        if (pStreamCreate20) nh = pStreamCreate20(0, g_armedPath, 0, 0, 0);
-        else nh = pStreamCreate28(0, g_armedPath, 0, 0, 0, 0, 0);
-        if (!nh) {
-            int err = pErrorGetCode ? pErrorGetCode() : -1;
-            plf_fmt(g_logBuf, sizeof(g_logBuf), "FAIL stream err=%d (%s)", err, name);
+        /* mp3/ogg via system MCI (winmm): no BASS stream calls at all.
+         * The game's own handle is stopped first so outputs never mix. */
+        if (!pMciSend) {
+            plf_fmt(g_logBuf, sizeof(g_logBuf),
+                    "YIELD (%s) no mci -> original", name);
             mlog(g_logBuf);
             return 0;
         }
-        if (!chan_play(nh)) {
-            int err = pErrorGetCode ? pErrorGetCode() : -1;
-            if (pStreamFree) pStreamFree(nh);
-            plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY FAIL stream err=%d (%s)", err, name);
+        if (!mci_play(g_armedPath)) {
+            plf_fmt(g_logBuf, sizeof(g_logBuf),
+                    "YIELD (%s) mci failed -> original", name);
             mlog(g_logBuf);
             return 0;
         }
-        g_customKind = 1;
+        nh = 1;
+        g_customKind = 3;
     }
     g_customMusic = nh;
     plf_fmt(g_logBuf, sizeof(g_logBuf), "PLAY custom (%s) folder=%s", name,
@@ -617,7 +646,19 @@ static void resolve_bass(void) {
         pChannelStop = (BASS_ChannelStop_t)GetProcAddress(hReal, "_BASS_ChannelStop@4");
     if (!pStreamFree && hReal)
         pStreamFree = (BASS_StreamFree_t)GetProcAddress(hReal, "_BASS_StreamFree@4");
-    if (!g_bassLogged) { g_bassLogged = 1; log_bass_state("init"); }
+    if (!g_bassLogged) {
+        g_bassLogged = 1;
+        /* winmm for MCI mp3/ogg (dynamic, no link dependency). */
+        if (!pMciSend) {
+            HMODULE hw = GetModuleHandleA("winmm.dll");
+            if (!hw) hw = LoadLibraryA("winmm.dll");
+            if (hw) pMciSend =
+                (MCI_SendString_t)GetProcAddress(hw, "mciSendStringA");
+        }
+        log_bass_state("init");
+        if (pMciSend) mlog("MCI ready (mp3/ogg on)");
+        else mlog("MCI missing, mp3/ogg disabled");
+    }
 }
 
 static const char* current_board(void) {
@@ -664,7 +705,7 @@ extern "C" void mod_attach_probe(void) {
     DWORD pid = GetCurrentProcessId();
     char digits[12];
     int nd = 0, i, n = 0;
-    const char* pre = "ATTACH v01i pid=";
+    const char* pre = "ATTACH v01j pid=";
 
     while (pre[n]) { line[n] = pre[n]; n++; }
     if (pid == 0) { line[n++] = '0'; }
@@ -721,7 +762,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     hb.ptr = modApi;
 
     buildPaths();
-    mlog("=== Level Folders v01i (HB+) Started ===");
+    mlog("=== Level Folders v01j (HB+) Started ===");
     plf_fmt(g_logBuf, sizeof(g_logBuf), "log=%s", g_logPath);
     mlog(g_logBuf);
 
