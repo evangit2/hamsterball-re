@@ -35,6 +35,8 @@ static bool       g_enabled    = true;
 static bool       g_rom_ready  = false;
 static int32_t    g_mario_id   = -1;
 static uint8_t*   g_rom        = nullptr;
+static bool       g_lazy_inited   = false;
+static bool       g_surfaces_loaded = false;
 static uint32_t   g_tick       = 0;
 
 /* Mario texture atlas: SM64_TEXTURE_WIDTH x SM64_TEXTURE_HEIGHT RGBA */
@@ -54,7 +56,10 @@ static struct SM64Surface g_test_floor[2] = {
     { 0, 0, 0, { {-FLOOR_HALF,0,-FLOOR_HALF}, {FLOOR_HALF,0,FLOOR_HALF},  {FLOOR_HALF,0,-FLOOR_HALF} } },
 };
 
+static bool g_have_console = false;
+
 static void con(const char* fmt, ...) {
+    if (!g_have_console) return;
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -71,6 +76,7 @@ static void MarioMod_EnsureConsole(void) {
     if (wired) return;
     wired = true;
     if (GetConsoleWindow() != NULL) {
+        g_have_console = true;
         freopen("CONOUT$", "w", stdout);
         setvbuf(stdout, NULL, _IONBF, 0);
     }
@@ -112,11 +118,11 @@ static void MarioMod_LoadRom(void) {
     if (got != (size_t)size) { free(g_rom); g_rom = nullptr; con("[Mario] ROM short read"); return; }
 
     sm64_global_init(g_rom, g_mario_texture);
+    con("[Mario] GLOBAL_INIT_OK");
     float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
-    con("[Mario] INIT rom=8388608 floor_check=%d (want 0)", (int)fh);
-    /* NOTE: floor surfaces are loaded on first ball tick (see below), so
-     * this first check runs pre-load and is expected to miss. The per-spawn
-     * check after static_surfaces_load is the real one. */
+    con("[Mario] INIT rom=8388608 floor_pre=%d (expect miss, surfaces load at spawn)", (int)fh);
+    /* NOTE: floor surfaces load at first spawn (see below); the real
+     * floor check prints after static_surfaces_load. */
     g_rom_ready = true;
 }
 
@@ -137,8 +143,9 @@ public:
         btn.defaultState = true;
         modApi->CreateToggleButton(btn, this);
 
-        con("[Mario] INIT mod=v01 arrows=move space=A X=B Z=camera-fixed");
-        MarioMod_LoadRom();
+        con("[Mario] INIT mod=v01b arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
+        /* ROM + global_init deferred to first ball tick: if the game dies
+         * before any level loads, our engine code never ran. */
     }
 
     void onButtonToggle(const char* buttonId, bool newState) override {
@@ -152,17 +159,30 @@ public:
         if (g_mario_id >= 0) {
             sm64_mario_delete(g_mario_id);
             g_mario_id = -1;
+            g_surfaces_loaded = false;
             con("[Mario] level end, mario deleted");
         }
     }
 
     void onBallUpdate(Ball* ball) override {
-        if (!g_enabled || !g_rom_ready || !g_api || !ball) return;
+        if (!g_enabled || !g_api || !ball) return;
         if (ball->playerID != 0) return;
 
+        if (!g_lazy_inited) {
+            g_lazy_inited = true;
+            con("[Mario] FIRST_TICK: loading ROM now");
+            MarioMod_LoadRom();
+            if (!g_rom_ready) { con("[Mario] ROM load failed, mod inert"); return; }
+        }
+        if (!g_rom_ready) return;
+
         if (g_mario_id < 0) {
-            sm64_static_surfaces_load(g_test_floor, 2);
+            if (!g_surfaces_loaded) {
+                sm64_static_surfaces_load(g_test_floor, 2);
+                g_surfaces_loaded = true;
+            }
             float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
+            con("[Mario] SURF_OK floor=%d (want 0)", (int)fh);
             g_mario_id = sm64_mario_create(ball->pos_x, ball->pos_y + 50.0f, ball->pos_z);
             con("[Mario] SPAWN id=%d floor_check=%d (want 0)", (int)g_mario_id, (int)fh);
             if (g_mario_id < 0) return;

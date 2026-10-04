@@ -28,9 +28,9 @@ i686-w64-mingw32-g++ -c -O2 -DSM64_LIB_EXPORT -I"$STAGE" -Ilibsm64 -fpermissive 
   MarioMoveset.cpp -o "$STAGE/wrapper.o"
 
 i686-w64-mingw32-g++ -shared -o plus_mario_moveset.dll \
-  "$STAGE/wrapper.o" $OBJS \
+  "$STAGE/wrapper.o" $OBJS plus_mario_moveset.def \
   -O2 -mwindows -static-libgcc -static-libstdc++ \
-  -Wl,--enable-stdcall-fixup -fpermissive
+  -Wl,--enable-stdcall-fixup -Wl,--exclude-all-symbols -fpermissive
 
 i686-w64-mingw32-objdump -p plus_mario_moveset.dll > "$STAGE/exports.txt"
 if grep -q CreateModInstance "$STAGE/exports.txt"; then

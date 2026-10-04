@@ -1,0 +1,3 @@
+LIBRARY plus_mario_moveset
+EXPORTS
+    CreateModInstance
