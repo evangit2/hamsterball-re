@@ -35,7 +35,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <PreprocessorDefinitions>GBI_FLOATS;VERSION_US;NO_SEGMENTED_MEMORY;SM64_LIB_EXPORT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir);libsm64;libsm64\decomp\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);compat;libsm64;libsm64\decomp\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <ForcedIncludeFiles>msvc_compat.h</ForcedIncludeFiles>
       <WarningLevel>Level3</WarningLevel>
     </ClCompile>
