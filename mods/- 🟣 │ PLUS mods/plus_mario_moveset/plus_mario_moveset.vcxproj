@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <OutDir>$(SolutionDir)$(Configuration)\</OutDir>
+    <IntDir>$(Configuration)\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <OutDir>$(SolutionDir)$(Configuration)\</OutDir>
+    <IntDir>$(Configuration)\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>GBI_FLOATS;VERSION_US;NO_SEGMENTED_MEMORY;SM64_LIB_EXPORT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>libsm64;libsm64\decomp\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>msvc_compat.h</ForcedIncludeFiles>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <ModuleDefinitionFile></ModuleDefinitionFile>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="libsm64/debug_print.c" />
+    <ClCompile Include="libsm64/fake_interaction.c" />
+    <ClCompile Include="libsm64/gfx_adapter.c" />
+    <ClCompile Include="libsm64/libsm64.c" />
+    <ClCompile Include="libsm64/load_anim_data.c" />
+    <ClCompile Include="libsm64/load_audio_data.c" />
+    <ClCompile Include="libsm64/load_surfaces.c" />
+    <ClCompile Include="libsm64/load_tex_data.c" />
+    <ClCompile Include="libsm64/obj_pool.c" />
+    <ClCompile Include="libsm64/play_sound.c" />
+    <ClCompile Include="libsm64/decomp/global_state.c" />
+    <ClCompile Include="libsm64/decomp/memory.c" />
+    <ClCompile Include="libsm64/decomp/engine/geo_layout.c" />
+    <ClCompile Include="libsm64/decomp/engine/graph_node.c" />
+    <ClCompile Include="libsm64/decomp/engine/graph_node_manager.c" />
+    <ClCompile Include="libsm64/decomp/engine/guMtxF2L.c" />
+    <ClCompile Include="libsm64/decomp/engine/math_util.c" />
+    <ClCompile Include="libsm64/decomp/engine/surface_collision.c" />
+    <ClCompile Include="libsm64/decomp/game/behavior_actions.c" />
+    <ClCompile Include="libsm64/decomp/game/interaction.c" />
+    <ClCompile Include="libsm64/decomp/game/mario.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_airborne.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_automatic.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_cutscene.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_moving.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_object.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_stationary.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_actions_submerged.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_misc.c" />
+    <ClCompile Include="libsm64/decomp/game/mario_step.c" />
+    <ClCompile Include="libsm64/decomp/game/object_stuff.c" />
+    <ClCompile Include="libsm64/decomp/game/platform_displacement.c" />
+    <ClCompile Include="libsm64/decomp/game/rendering_graph_node.c" />
+    <ClCompile Include="libsm64/decomp/game/sound_init.c" />
+    <ClCompile Include="libsm64/decomp/pc/alBnkfNew.c" />
+    <ClCompile Include="libsm64/decomp/pc/mixer.c" />
+    <ClCompile Include="libsm64/decomp/pc/ultra_reimplementation.c" />
+    <ClCompile Include="libsm64/decomp/mario/geo.inc.c" />
+    <ClCompile Include="libsm64/decomp/mario/model.inc.c" />
+    <ClCompile Include="libsm64/decomp/tools/convUtils.c" />
+    <ClCompile Include="libsm64/decomp/tools/libmio0.c" />
+    <ClCompile Include="libsm64/decomp/tools/n64graphics.c" />
+    <ClCompile Include="libsm64/decomp/tools/utils.c" />
+    <ClCompile Include="libsm64/decomp/audio/data.c" />
+    <ClCompile Include="libsm64/decomp/audio/effects.c" />
+    <ClCompile Include="libsm64/decomp/audio/external.c" />
+    <ClCompile Include="libsm64/decomp/audio/globals_start.c" />
+    <ClCompile Include="libsm64/decomp/audio/heap.c" />
+    <ClCompile Include="libsm64/decomp/audio/load.c" />
+    <ClCompile Include="libsm64/decomp/audio/load_dat.c" />
+    <ClCompile Include="libsm64/decomp/audio/load_sh.c" />
+    <ClCompile Include="libsm64/decomp/audio/playback.c" />
+    <ClCompile Include="libsm64/decomp/audio/port_eu.c" />
+    <ClCompile Include="libsm64/decomp/audio/port_sh.c" />
+    <ClCompile Include="libsm64/decomp/audio/seqplayer.c" />
+    <ClCompile Include="libsm64/decomp/audio/shindou_debug_prints.c" />
+    <ClCompile Include="libsm64/decomp/audio/synthesis.c" />
+    <ClCompile Include="libsm64/decomp/audio/synthesis_sh.c" />
+    <ClCompile Include="MarioMoveset.cpp" />
+    <ClInclude Include="HamsterballAPI.h" />
+    <ClInclude Include="msvc_compat.h" />
+    <ClInclude Include="libsm64\libsm64.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

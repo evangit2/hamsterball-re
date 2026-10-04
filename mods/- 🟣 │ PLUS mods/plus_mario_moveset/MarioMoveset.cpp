@@ -1,0 +1,212 @@
+/*
+ * MarioMoveset.cpp — libsm64 Mario moveset for Hamsterball Plus (HB+ v2.1)
+ *
+ * v01: proof-of-life. Statically links libsm64, loads a user-supplied
+ * SM64 US ROM (baserom.us.z64 next to this DLL) at init, creates one Mario
+ * on first player-ball tick over a flat test floor, ticks him from arrow
+ * keys + Space/X/Z, drives ball P1 position from Mario state, prints state
+ * to the loader console (ShowConsole=1).
+ *
+ * No level collision feed yet (v02), no Mario rendering yet (v03).
+ * Mario runs over an infinite-feeling 10000x10000 test floor at y=0 while
+ * the real level geometry is ignored.
+ *
+ * Author: BookwormKevin / Hamsterbot
+ */
+#include "HamsterballAPI.h"
+#include "libsm64/libsm64.h"
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+/* DirectInput keycodes */
+#define DIK_SPACE 0x39
+#define DIK_X     0x2D
+#define DIK_Z     0x2C
+#define DIK_UP    0xC8
+#define DIK_LEFT  0xCB
+#define DIK_RIGHT 0xCD
+#define DIK_DOWN  0xD0
+
+/* ═══════════════ libsm64 state (static, never on the class) ═══════════════ */
+
+static IModAPI*   g_api        = nullptr;
+static bool       g_enabled    = true;
+static bool       g_rom_ready  = false;
+static int32_t    g_mario_id   = -1;
+static uint8_t*   g_rom        = nullptr;
+static uint32_t   g_tick       = 0;
+
+/* Mario texture atlas: SM64_TEXTURE_WIDTH x SM64_TEXTURE_HEIGHT RGBA */
+static uint8_t g_mario_texture[SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4];
+
+/* Geometry scratch buffers (tick requires them; contents used in v03) */
+#define MARIO_MAX_TRIS SM64_GEO_MAX_TRIANGLES
+static float g_geo_pos[MARIO_MAX_TRIS * 9];
+static float g_geo_nrm[MARIO_MAX_TRIS * 9];
+static float g_geo_col[MARIO_MAX_TRIS * 9];
+static float g_geo_uv[MARIO_MAX_TRIS * 6];
+
+/* Flat test floor: 10000x10000 at y=0, upward winding (+Y normal) */
+#define FLOOR_HALF 5000
+static struct SM64Surface g_test_floor[2] = {
+    { 0, 0, 0, { {-FLOOR_HALF,0,-FLOOR_HALF}, {-FLOOR_HALF,0,FLOOR_HALF}, {FLOOR_HALF,0,FLOOR_HALF} } },
+    { 0, 0, 0, { {-FLOOR_HALF,0,-FLOOR_HALF}, {FLOOR_HALF,0,FLOOR_HALF},  {FLOOR_HALF,0,-FLOOR_HALF} } },
+};
+
+static void con(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    printf("%s\n", buf);
+    fflush(stdout);
+}
+
+static void MarioMod_EnsureConsole(void) {
+    /* With -mwindows, msvcrt stdout is not wired to the loader's console.
+     * Re-wire once if a console exists. Guarded: no console => no-op. */
+    static bool wired = false;
+    if (wired) return;
+    wired = true;
+    if (GetConsoleWindow() != NULL) {
+        freopen("CONOUT$", "w", stdout);
+        setvbuf(stdout, NULL, _IONBF, 0);
+    }
+}
+
+static void MarioMod_DllDir(char* out, size_t outLen) {
+    HMODULE hm = NULL;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCSTR)&MarioMod_DllDir, &hm);
+    GetModuleFileNameA(hm, out, (DWORD)outLen);
+    char* slash = strrchr(out, '\\');
+    if (slash) slash[1] = '\0';
+}
+
+static void MarioMod_LoadRom(void) {
+    char dir[MAX_PATH] = {0};
+    char path[MAX_PATH * 2] = {0};
+    MarioMod_DllDir(dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%sbaserom.us.z64", dir);
+
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        con("[Mario] ROM NOT FOUND: %s -- drop your SM64 US ROM there as baserom.us.z64", path);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size != 8388608) {
+        con("[Mario] ROM wrong size: %ld bytes (want 8388608). Not a clean US ROM?", size);
+        fclose(f);
+        return;
+    }
+    g_rom = (uint8_t*)malloc((size_t)size);
+    if (!g_rom) { fclose(f); con("[Mario] ROM malloc failed"); return; }
+    size_t got = fread(g_rom, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) { free(g_rom); g_rom = nullptr; con("[Mario] ROM short read"); return; }
+
+    sm64_global_init(g_rom, g_mario_texture);
+    float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
+    con("[Mario] INIT rom=8388608 floor_check=%d (want 0)", (int)fh);
+    /* NOTE: floor surfaces are loaded on first ball tick (see below), so
+     * this first check runs pre-load and is expected to miss. The per-spawn
+     * check after static_surfaces_load is the real one. */
+    g_rom_ready = true;
+}
+
+/* ═══════════════ mod class (no new virtuals: vtable stays at 17) ═══════════════ */
+
+class MarioMoveset : public HamsterballAPI {
+public:
+    const char* GetModName() override    { return "Mario Moveset"; }
+    const char* GetAuthorName() override { return "BookwormKevin"; }
+    const char* GetContributors() override { return "Hamsterbot"; }
+    int GetApiVersion() override        { return HAMSTERBALL_API_VERSION; }
+
+    void Initialize(IModAPI* modApi) override {
+        g_api = modApi;
+        MarioMod_EnsureConsole();
+
+        CustomButton btn("MARIO_MOVES", "Mario Moveset");
+        btn.defaultState = true;
+        modApi->CreateToggleButton(btn, this);
+
+        con("[Mario] INIT mod=v01 arrows=move space=A X=B Z=camera-fixed");
+        MarioMod_LoadRom();
+    }
+
+    void onButtonToggle(const char* buttonId, bool newState) override {
+        if (strcmp(buttonId, "MARIO_MOVES") == 0) {
+            g_enabled = newState;
+            con("[Mario] %s", g_enabled ? "ENABLED" : "DISABLED");
+        }
+    }
+
+    void onSceneEnd() override {
+        if (g_mario_id >= 0) {
+            sm64_mario_delete(g_mario_id);
+            g_mario_id = -1;
+            con("[Mario] level end, mario deleted");
+        }
+    }
+
+    void onBallUpdate(Ball* ball) override {
+        if (!g_enabled || !g_rom_ready || !g_api || !ball) return;
+        if (ball->playerID != 0) return;
+
+        if (g_mario_id < 0) {
+            sm64_static_surfaces_load(g_test_floor, 2);
+            float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
+            g_mario_id = sm64_mario_create(ball->pos_x, ball->pos_y + 50.0f, ball->pos_z);
+            con("[Mario] SPAWN id=%d floor_check=%d (want 0)", (int)g_mario_id, (int)fh);
+            if (g_mario_id < 0) return;
+        }
+
+        struct SM64MarioInputs in;
+        float sx = (g_api->IsKeyDown(DIK_RIGHT) ? 1.0f : 0.0f) -
+                   (g_api->IsKeyDown(DIK_LEFT)  ? 1.0f : 0.0f);
+        float sy = (g_api->IsKeyDown(DIK_UP)   ? 1.0f : 0.0f) -
+                   (g_api->IsKeyDown(DIK_DOWN) ? 1.0f : 0.0f);
+        in.camLookX = 0.0f;
+        in.camLookZ = 1.0f;
+        in.stickX = sx;
+        in.stickY = sy;
+        in.buttonA = g_api->IsKeyDown(DIK_SPACE) ? 1 : 0;
+        in.buttonB = g_api->IsKeyDown(DIK_X) ? 1 : 0;
+        in.buttonZ = g_api->IsKeyDown(DIK_Z) ? 1 : 0;
+
+        struct SM64MarioState st;
+        struct SM64MarioGeometryBuffers geo;
+        geo.position = g_geo_pos;
+        geo.normal = g_geo_nrm;
+        geo.color = g_geo_col;
+        geo.uv = g_geo_uv;
+        geo.numTrianglesUsed = 0;
+
+        sm64_mario_tick(g_mario_id, &in, &st, &geo);
+
+        ball->pos_x = st.position[0];
+        ball->pos_y = st.position[1];
+        ball->pos_z = st.position[2];
+        ball->prev_pos_x = st.position[0];
+        ball->prev_pos_y = st.position[1];
+        ball->prev_pos_z = st.position[2];
+
+        if ((++g_tick % 60) == 0) {
+            con("[Mario] t=%u pos=%d,%d,%d act=0x%X anim=%d vy=%d tris=%u",
+                g_tick, (int)st.position[0], (int)st.position[1], (int)st.position[2],
+                (unsigned)st.action, (int)st.animID, (int)st.velocity[1],
+                (unsigned)geo.numTrianglesUsed);
+        }
+    }
+};
+
+extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
+    return new MarioMoveset();
+}
