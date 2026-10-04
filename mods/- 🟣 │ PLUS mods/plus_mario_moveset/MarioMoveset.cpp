@@ -17,6 +17,8 @@
 #include "libsm64/libsm64.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 
 /* DirectInput keycodes */
