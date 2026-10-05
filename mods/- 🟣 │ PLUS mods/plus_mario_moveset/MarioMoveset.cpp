@@ -15,6 +15,7 @@
  */
 #include "HamsterballAPI.h"
 #include "libsm64/libsm64.h"
+#include "mw_geo.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,7 +156,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v01h lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v02a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -192,9 +193,39 @@ public:
         }
         if (!g_rom_ready) return;
 
+        /* 30Hz tick (SM64 runs 30fps; ball updates run ~60Hz) */
+        {
+            static unsigned mw_frame = 0;
+            if ((mw_frame++ & 1) != 0) return;
+        }
+
         if (g_mario_id < 0) {
             if (!g_surfaces_loaded) {
-                sm64_static_surfaces_load(g_test_floor, 2);
+                const char* lvl = NULL;
+                Scene* sc = g_api->GetScene();
+                if (sc && sc->name) lvl = mw_file_for_scene(sc->name);
+                if (lvl) {
+                    char dir[MAX_PATH] = {0};
+                    struct SM64Surface* tris = NULL;
+                    int ng = 0, ns = 0;
+                    int nt;
+                    MarioMod_DllDir(dir, sizeof(dir));
+                    con("[Mario] LEVEL scene=%s file=%s", sc->name, lvl);
+                    nt = mw_load_level(dir, lvl, &tris, &ng, &ns);
+                    if (nt > 0 && tris) {
+                        sm64_static_surfaces_load(tris, (uint32_t)nt);
+                        free(tris);
+                        con("[Mario] SURF level=%d geoms=%d skipped=%d", nt, ng, ns);
+                    } else {
+                        if (tris) free(tris);
+                        sm64_static_surfaces_load(g_test_floor, 2);
+                        con("[Mario] SURF fallback test floor (parse failed)");
+                    }
+                } else {
+                    sm64_static_surfaces_load(g_test_floor, 2);
+                    con("[Mario] SURF fallback test floor (scene=%s)",
+                        (sc && sc->name) ? sc->name : "(null)");
+                }
                 g_surfaces_loaded = true;
             }
             float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
