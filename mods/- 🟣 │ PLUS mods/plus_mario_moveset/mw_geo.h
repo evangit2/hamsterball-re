@@ -75,23 +75,13 @@ static void mw_skip_mat(mw_ctx* c) {
     if (mw_ri(c)) mw_rs(c);
 }
 
-/* returns 1 if geom should load as solid */
+/* returns 1 if geom should load as solid.
+ * E: are triggers/killplanes: NEVER solid (Mario falls through, ball dies
+ * fairly below, checkpoint-respawns, Mario resyncs to it). */
 static int mw_geom_solid(const char* name) {
     if (strstr(name, "(NOCOLLIDE)")) return 0;
     if (name[0] == 'T' && name[1] == ':') return 0; /* decals: phantom floors */
-    if (name[0] == 'E' && name[1] == ':') {
-        /* triggers are phantom, EXCEPT boundary walls (Mario must stay in) */
-        const char* lim = "E:LIMIT";
-        int k = 0, ok = 1;
-        while (lim[k]) {
-            char a = name[k], b = lim[k];
-            if (a >= 'a' && a <= 'z') a -= 32;
-            if (b >= 'a' && b <= 'z') b -= 32;
-            if (a != b) { ok = 0; break; }
-            k++;
-        }
-        return ok ? 1 : 0;
-    }
+    if (name[0] == 'E' && name[1] == ':') return 0; /* triggers/killplanes */
     return 1;
 }
 

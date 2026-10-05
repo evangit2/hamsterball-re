@@ -87,6 +87,7 @@ typedef long (__stdcall *d3d_gtr_fn)(void* dev, unsigned state, float* m);
 #define D3DTSS_COLORARG2 3u
 
 static float g_ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+static float g_mf[3] = { 0, 0, 0 }; /* Mario feet (render scale pivot) */
 static float g_pass_vm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 static int g_pass_vm_ok = 0;
 
@@ -317,14 +318,14 @@ static void mario_draw(unsigned ntris) {
     gtr = (d3d_gtr_fn)v[38];
     vs = (d3d_vs_fn)v[76];
     up = (d3d_up_fn)v[72];
-    /* interleave XYZ | normal | packed diffuse (from Mario material colors) | UV */
+    /* interleave XYZ (half-scale about feet) | normal | packed diffuse | UV */
     for (t = 0; t < ntris; t++) {
         for (i = 0; i < 3; i++) {
             float* d = &g_draw[(size_t)(t * 3 + i) * 9];
             unsigned rr, gg, bb;
-            d[0] = g_geo_pos[(size_t)(t * 9) + i * 3 + 0];
-            d[1] = g_geo_pos[(size_t)(t * 9) + i * 3 + 1];
-            d[2] = g_geo_pos[(size_t)(t * 9) + i * 3 + 2];
+            d[0] = g_mf[0] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 0] - g_mf[0]) * 0.5f;
+            d[1] = g_mf[1] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 1] - g_mf[1]) * 0.5f;
+            d[2] = g_mf[2] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 2] - g_mf[2]) * 0.5f;
             d[3] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 0];
             d[4] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 1];
             d[5] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 2];
@@ -420,7 +421,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v04b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v05a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -519,10 +520,12 @@ public:
         }
         if (!g_rom_ready) return;
 
-        /* 30Hz tick (SM64 runs 30fps; ball updates run ~60Hz) */
+        /* 33ms tick (SM64 runs 30Hz; wall-clock gate, framerate-independent) */
         {
-            static unsigned mw_frame = 0;
-            if ((mw_frame++ & 1) != 0) return;
+            static unsigned mw_last = 0;
+            unsigned now = GetTickCount();
+            if (mw_last && now - mw_last < 33) return;
+            mw_last = now;
         }
         if (g_tick_dead) return; /* fault already logged: stay out of the way */
 
@@ -628,7 +631,15 @@ public:
             con("[Mario] TICK1_OK pos=(%d,%d,%d) act=0x%X",
                 (int)st.position[0], (int)st.position[1], (int)st.position[2],
                 (unsigned)st.action);
+        /* never sleep: sleep/wake actions freeze on this toolchain, idle instead */
+        if (!g_tick_dead &&
+            (st.action == 0x0C4002DA || st.action == 0x0C4002DB ||
+             st.action == 0x0C4002DC || st.action == 0x0C4002DD)) {
+            sm64_set_mario_action(g_mario_id, 0x0C400201);
+            con("[Mario] NOSLEEP act was 0x%X", (unsigned)st.action);
+        }
         g_last_tris = geo.numTrianglesUsed;
+        g_mf[0] = st.position[0]; g_mf[1] = st.position[1]; g_mf[2] = st.position[2];
 
         if (g_drive_ball) {
             char* b = (char*)ball;
@@ -655,6 +666,9 @@ public:
             *(float*)(b + BALL_OFF_ACCX) = 0.0f;
             *(float*)(b + BALL_OFF_ACCY) = 0.0f;
             *(float*)(b + BALL_OFF_ACCZ) = 0.0f;
+            *(float*)(b + 0x17C) = 0.0f;
+            *(float*)(b + 0x180) = 0.0f;
+            *(float*)(b + 0x184) = 0.0f;
         } else {
             mario_ride_remove(ball);
         }
