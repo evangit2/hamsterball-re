@@ -173,21 +173,25 @@ SM64_LIB_FN int32_t sm64_mario_create( float x, float y, float z )
 {
     int32_t marioIndex = obj_pool_alloc_index( &s_mario_instance_pool, sizeof( struct MarioInstance ));
     struct MarioInstance *newInstance = s_mario_instance_pool.objects[marioIndex];
+    printf("[Mario] CREATE pool=%d\n", (int)marioIndex); fflush(stdout);
 
     newInstance->globalState = global_state_create();
     global_state_bind( newInstance->globalState );
+    printf("[Mario] CREATE state-ok\n"); fflush(stdout);
 
     if( !s_init_one_mario )
     {
         s_init_one_mario = true;
         s_mario_geo_pool = alloc_only_pool_init();
         s_mario_graph_node = process_geo_layout( s_mario_geo_pool, mario_geo_ptr );
+        printf("[Mario] CREATE geo-ok\n"); fflush(stdout);
     }
 
     gCurrSaveFileNum = 1;
     gMarioObject = hack_allocate_mario();
     gCurrentArea = allocate_area();
     gCurrentObject = gMarioObject;
+    printf("[Mario] CREATE area-ok\n"); fflush(stdout);
 
     gMarioSpawnInfoVal.startPos[0] = x;
     gMarioSpawnInfoVal.startPos[1] = y;
@@ -205,8 +209,11 @@ SM64_LIB_FN int32_t sm64_mario_create( float x, float y, float z )
     gMarioSpawnInfoVal.next = NULL;
 
     init_mario_from_save_file();
+    printf("[Mario] CREATE save-ok\n"); fflush(stdout);
 
-    if( init_mario() < 0 )
+    int init_rc = init_mario();
+    printf("[Mario] CREATE init_rc=%d\n", init_rc); fflush(stdout);
+    if( init_rc < 0 )
     {
         sm64_mario_delete( marioIndex );
         return -1;
@@ -214,6 +221,7 @@ SM64_LIB_FN int32_t sm64_mario_create( float x, float y, float z )
 
     set_mario_action( gMarioState, ACT_SPAWN_SPIN_AIRBORNE, 0);
     find_floor( x, y, z, &gMarioState->floor );
+    printf("[Mario] CREATE ok\n"); fflush(stdout);
 
     return marioIndex;
 }
