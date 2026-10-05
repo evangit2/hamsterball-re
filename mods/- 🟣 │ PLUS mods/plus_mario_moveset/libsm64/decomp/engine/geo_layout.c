@@ -1,5 +1,6 @@
 #include "../include/sm64.h"
 
+#include <stdio.h> // TEMP-DIAG v01f (revert with GEO trace)
 #include "geo_layout.h"
 #include "math_util.h"
 #include "../memory.h"
@@ -790,6 +791,8 @@ struct GraphNode *process_geo_layout(struct AllocOnlyPool *pool, void *segptr) {
     gGeoLayoutStack[1] = 0;
 
     while (gGeoLayoutCommand != NULL) {
+        // TEMP-DIAG v01f: trace layout commands (revert after MSVC crash bisected)
+        { static int geo_n = 0; if (geo_n < 300) { printf("[Mario] GEO+%d cmd=%02X\n", geo_n, gGeoLayoutCommand[0x00]); fflush(stdout); } geo_n++; }
         GeoLayoutJumpTable[gGeoLayoutCommand[0x00]]();
     }
 
