@@ -305,7 +305,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03c lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -424,14 +424,31 @@ public:
 #ifdef _MSC_VER
         __try {
 #endif
-        sm64_mario_tick(g_mario_id, &in, &st, &geo);
+        sm64_mario_tick_phys(g_mario_id, &in, &st);
 #ifdef _MSC_VER
         } __except (EXCEPTION_EXECUTE_HANDLER) {
-            con("[Mario] TICK FAULT code=0x%X: ticking disabled (render keeps last frame)",
+            con("[Mario] PHYS FAULT code=0x%X: ticking disabled",
                 (unsigned)GetExceptionCode());
             g_tick_dead = true;
         }
+        if (!g_tick_dead) __try {
+#else
+        if (!g_tick_dead) {
 #endif
+        sm64_mario_tick_geo(g_mario_id, &geo, &st);
+#ifdef _MSC_VER
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            con("[Mario] GEO FAULT code=0x%X: ticking disabled",
+                (unsigned)GetExceptionCode());
+            g_tick_dead = true;
+        }
+#else
+        }
+#endif
+        if (g_tick == 0 && !g_tick_dead)
+            con("[Mario] TICK1_OK pos=(%d,%d,%d) act=0x%X",
+                (int)st.position[0], (int)st.position[1], (int)st.position[2],
+                (unsigned)st.action);
         g_last_tris = geo.numTrianglesUsed;
 
         if (g_drive_ball) {

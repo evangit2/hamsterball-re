@@ -231,7 +231,7 @@ SM64_LIB_FN int32_t sm64_mario_create( float x, float y, float z )
     return marioIndex;
 }
 
-SM64_LIB_FN void sm64_mario_tick( int32_t marioId, const struct SM64MarioInputs *inputs, struct SM64MarioState *outState, struct SM64MarioGeometryBuffers *outBuffers )
+SM64_LIB_FN void sm64_mario_tick_phys( int32_t marioId, const struct SM64MarioInputs *inputs, struct SM64MarioState *outState )
 {
     if( marioId >= s_mario_instance_pool.size || s_mario_instance_pool.objects[marioId] == NULL )
     {
@@ -259,26 +259,44 @@ SM64_LIB_FN void sm64_mario_tick( int32_t marioId, const struct SM64MarioInputs 
     bhv_mario_update();
     update_mario_platform(); // TODO platform grabbed here and used next tick could be a use-after-free
 
-    gfx_adapter_bind_output_buffers( outBuffers );
-
-    geo_process_root_hack_single_node( s_mario_graph_node );
-
-    gAreaUpdateCounter++;
-
     outState->health = gMarioState->health;
     vec3f_copy( outState->position, gMarioState->pos );
     vec3f_copy( outState->velocity, gMarioState->vel );
     outState->faceAngle = (float)gMarioState->faceAngle[1] / 32768.0f * 3.14159f;
     outState->forwardVelocity = gMarioState->forwardVel;
     outState->action = gMarioState->action;
+}
 
-    struct AnimInfo animInfo = gMarioState->marioObj->header.gfx.animInfo;
+SM64_LIB_FN void sm64_mario_tick_geo( int32_t marioId, struct SM64MarioGeometryBuffers *outBuffers, struct SM64MarioState *outState )
+{
+    struct AnimInfo animInfo;
+    if( marioId >= s_mario_instance_pool.size || s_mario_instance_pool.objects[marioId] == NULL )
+    {
+        DEBUG_PRINT("Tried to tick non-existant Mario with ID: %u", marioId);
+        return;
+    }
+
+    global_state_bind( ((struct MarioInstance *)s_mario_instance_pool.objects[ marioId ])->globalState );
+
+    gfx_adapter_bind_output_buffers( outBuffers );
+
+    geo_process_root_hack_single_node( s_mario_graph_node );
+
+    gAreaUpdateCounter++;
+
+    animInfo = gMarioState->marioObj->header.gfx.animInfo;
     outState->animID = animInfo.animID;
     outState->animFrame = animInfo.animFrame;
 
     outState->flags = gMarioState->flags;
     outState->particleFlags = gMarioState->particleFlags;
     outState->invincTimer = gMarioState->invincTimer;
+}
+
+SM64_LIB_FN void sm64_mario_tick( int32_t marioId, const struct SM64MarioInputs *inputs, struct SM64MarioState *outState, struct SM64MarioGeometryBuffers *outBuffers )
+{
+    sm64_mario_tick_phys( marioId, inputs, outState );
+    sm64_mario_tick_geo( marioId, outBuffers, outState );
 }
 
 SM64_LIB_FN void sm64_mario_delete( int32_t marioId )
