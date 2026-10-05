@@ -22,6 +22,8 @@
 #include <stdarg.h>
 #include <string.h>
 
+static void con(const char* fmt, ...); /* defined below, used by render code */
+
 /* DirectInput keycodes */
 #define DIK_LSHIFT  0x2A
 #define DIK_LCTRL   0x1D
@@ -45,6 +47,95 @@ static uint32_t   g_tick       = 0;
 
 /* Mario texture atlas: SM64_TEXTURE_WIDTH x SM64_TEXTURE_HEIGHT RGBA */
 static uint8_t g_mario_texture[SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4];
+
+/* ═══════════════ v03 D3D8 render (manual device vtable, no d3d8.h) ═══════════════
+ * Device slots are standard frozen D3D8 (SetRenderState=50/Get=51 verified
+ * against the binary by other mods; RS numbers verified: LIGHTING=137,
+ * ZENABLE=7, CULLMODE=22). State entry values are saved + restored. */
+
+#define D3D_FVF_MARIO   0x112u   /* XYZ | NORMAL | TEX1 */
+#define D3DPT_TRIANGLELIST 4u
+#define D3DRS_LIGHTING  137u
+#define D3DRS_ZENABLE   7u
+#define D3DRS_CULLMODE  22u
+#define D3DCULL_NONE    1u
+#define D3DFMT_A8R8G8B8 21u
+#define D3DPOOL_MANAGED 1u
+#define D3DTSS_COLOROP  1u
+#define D3DTSS_COLORARG1 2u
+#define D3DTSS_COLORARG2 3u
+#define D3DTOP_MODULATE 4u
+#define D3DTA_DIFFUSE   0u
+#define D3DTA_TEXTURE   2u
+
+typedef long (__stdcall *d3d_rs_fn)(void* dev, unsigned state, unsigned val);
+typedef long (__stdcall *d3d_grs_fn)(void* dev, unsigned state, unsigned* val);
+typedef long (__stdcall *d3d_tex_fn)(void* dev, unsigned stage, void* tex);
+typedef long (__stdcall *d3d_tss_fn)(void* dev, unsigned stage, unsigned type, unsigned val);
+typedef long (__stdcall *d3d_vs_fn)(void* dev, unsigned fvf);
+typedef long (__stdcall *d3d_up_fn)(void* dev, unsigned prim, unsigned count, const void* data, unsigned stride);
+typedef long (__stdcall *d3d_ct_fn)(void* dev, unsigned w, unsigned h, unsigned lv, unsigned use, unsigned fmt, unsigned pool, void** out);
+typedef long (__stdcall *d3d_lock_fn)(void* tex, unsigned lv, void* locked, const void* rect, unsigned flags);
+typedef long (__stdcall *d3d_unlock_fn)(void* tex, unsigned lv);
+
+typedef struct { int pitch; void* bits; } d3d_locked_t;
+
+static void* g_mario_devtex = NULL;
+static int    g_mario_tex_ok = 0;
+static unsigned g_draw_count = 0;
+static unsigned g_last_tris = 0;
+
+/* interleaved XYZ|N|UV, max tris per tick */
+#define MARIO_DRAW_TRIS SM64_GEO_MAX_TRIANGLES
+static float g_draw[MARIO_DRAW_TRIS * 3 * 8];
+
+static void* mario_rdev(void) {
+    void* app;
+    void* gfx;
+    void* rdev;
+    if (!g_api) return NULL;
+    app = g_api->GetApp();
+    if (!app) return NULL;
+    gfx = *(void**)((char*)app + 0x174);
+    if (!gfx) return NULL;
+    rdev = *(void**)((char*)gfx + 0x154);
+    return rdev;
+}
+
+static void mario_upload_tex(void* rdev) {
+    void** v;
+    d3d_ct_fn ct;
+    d3d_lock_fn lk;
+    d3d_unlock_fn ul;
+    void* tex = NULL;
+    d3d_locked_t lr;
+    int y;
+    if (g_mario_tex_ok) return;
+    g_mario_tex_ok = 1; /* once: never retry a failed upload */
+    if (!rdev || IsBadReadPtr(*(void**)rdev, 4)) return;
+    v = *(void***)rdev;
+    ct = (d3d_ct_fn)v[20];
+    if (ct(rdev, SM64_TEXTURE_WIDTH, SM64_TEXTURE_HEIGHT, 1, 0,
+           D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex) != 0 || !tex) return;
+    lk = (d3d_lock_fn)(*(void***)tex)[15];
+    if (lk(tex, 0, &lr, NULL, 0) != 0 || !lr.bits) return;
+    /* RGBA (libsm64) -> A8R8G8B8, row by row (pitch may exceed width) */
+    for (y = 0; y < SM64_TEXTURE_HEIGHT; y++) {
+        unsigned char* src = &g_mario_texture[(size_t)y * SM64_TEXTURE_WIDTH * 4];
+        unsigned char* dst = (unsigned char*)lr.bits + (size_t)y * (size_t)lr.pitch;
+        int x;
+        for (x = 0; x < SM64_TEXTURE_WIDTH; x++) {
+            dst[x * 4 + 0] = src[x * 4 + 2]; /* B */
+            dst[x * 4 + 1] = src[x * 4 + 1]; /* G */
+            dst[x * 4 + 2] = src[x * 4 + 0]; /* R */
+            dst[x * 4 + 3] = src[x * 4 + 3]; /* A */
+        }
+    }
+    ul = (d3d_unlock_fn)(*(void***)tex)[16];
+    ul(tex, 0);
+    g_mario_devtex = tex;
+    con("[Mario] TEX uploaded %dx%d", SM64_TEXTURE_WIDTH, SM64_TEXTURE_HEIGHT);
+}
 
 /* Geometry scratch buffers (tick requires them; contents used in v03) */
 #define MARIO_MAX_TRIS SM64_GEO_MAX_TRIANGLES
@@ -130,6 +221,63 @@ static void MarioMod_LoadRom(void) {
     g_rom_ready = true;
 }
 
+static void mario_draw(unsigned ntris) {
+    void* rdev;
+    void** v;
+    d3d_rs_fn rs;
+    d3d_grs_fn grs;
+    d3d_tex_fn st;
+    d3d_tss_fn tss;
+    d3d_vs_fn vs;
+    d3d_up_fn up;
+    unsigned save_light = 1, save_z = 0, save_cull = 0;
+    unsigned i, t;
+    if (ntris == 0 || ntris > MARIO_DRAW_TRIS) return;
+    rdev = mario_rdev();
+    if (!rdev || IsBadReadPtr(*(void**)rdev, 4)) return;
+    mario_upload_tex(rdev);
+    v = *(void***)rdev;
+    rs = (d3d_rs_fn)v[50];
+    grs = (d3d_grs_fn)v[51];
+    st = (d3d_tex_fn)v[61];
+    tss = (d3d_tss_fn)v[63];
+    vs = (d3d_vs_fn)v[76];
+    up = (d3d_up_fn)v[72];
+    /* interleave XYZ | normal | UV from last tick */
+    for (t = 0; t < ntris; t++) {
+        for (i = 0; i < 3; i++) {
+            float* d = &g_draw[(size_t)(t * 3 + i) * 8];
+            d[0] = g_geo_pos[(size_t)(t * 9) + i * 3 + 0];
+            d[1] = g_geo_pos[(size_t)(t * 9) + i * 3 + 1];
+            d[2] = g_geo_pos[(size_t)(t * 9) + i * 3 + 2];
+            d[3] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 0];
+            d[4] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 1];
+            d[5] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 2];
+            d[6] = g_geo_uv[(size_t)(t * 6) + i * 2 + 0];
+            d[7] = g_geo_uv[(size_t)(t * 6) + i * 2 + 1];
+        }
+    }
+    /* save entry state, draw fullbright textured, restore */
+    grs(rdev, D3DRS_LIGHTING, &save_light);
+    grs(rdev, D3DRS_ZENABLE, &save_z);
+    grs(rdev, D3DRS_CULLMODE, &save_cull);
+    rs(rdev, D3DRS_LIGHTING, 0);
+    rs(rdev, D3DRS_ZENABLE, 1);
+    rs(rdev, D3DRS_CULLMODE, D3DCULL_NONE);
+    tss(rdev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    tss(rdev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    tss(rdev, 0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    vs(rdev, D3D_FVF_MARIO);
+    st(rdev, 0, g_mario_devtex);
+    up(rdev, D3DPT_TRIANGLELIST, ntris, g_draw, 32);
+    st(rdev, 0, NULL);
+    rs(rdev, D3DRS_CULLMODE, save_cull);
+    rs(rdev, D3DRS_ZENABLE, save_z);
+    rs(rdev, D3DRS_LIGHTING, save_light);
+    if ((++g_draw_count % 600) == 0)
+        con("[Mario] draws=%u tris=%u", g_draw_count, ntris);
+}
+
 /* ═══════════════ mod class (no new virtuals: vtable stays at 17) ═══════════════ */
 
 class MarioMoveset : public HamsterballAPI {
@@ -156,7 +304,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v02a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -176,9 +324,21 @@ public:
         if (g_mario_id >= 0) {
             sm64_mario_delete(g_mario_id);
             g_mario_id = -1;
+            g_last_tris = 0;
             g_surfaces_loaded = false;
             con("[Mario] level end, mario deleted");
         }
+    }
+
+    void onRenderApply(void* this_ptr, float* viewMatrix) override {
+        Scene* sc;
+        (void)this_ptr; (void)viewMatrix;
+        if (!g_enabled || g_mario_id < 0 || g_last_tris == 0) return;
+        if (!g_api) return;
+        sc = g_api->GetScene();
+        if (!sc) return;
+        if (*(unsigned char*)((char*)sc + 0x874)) return; /* paused: stages dead */
+        mario_draw(g_last_tris);
     }
 
     void onBallUpdate(Ball* ball) override {
@@ -257,6 +417,7 @@ public:
         geo.numTrianglesUsed = 0;
 
         sm64_mario_tick(g_mario_id, &in, &st, &geo);
+        g_last_tris = geo.numTrianglesUsed;
 
         if (g_drive_ball) {
             ball->pos_x = st.position[0];

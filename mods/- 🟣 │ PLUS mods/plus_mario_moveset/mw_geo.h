@@ -188,9 +188,20 @@ static int mw_load_level(const char* dllDir, const char* levelFile,
 static const char* mw_file_for_scene(const char* sceneName) {
     int i;
     if (!sceneName) return NULL;
+    /* Scene names look like "Board (Warm-Up)": substring match the race. */
     for (i = 0; mw_race_files[i][0]; i++) {
-        if (mw_strcasecmp(sceneName, mw_race_files[i][0]) == 0)
-            return mw_race_files[i][1];
+        const char* hay = sceneName;
+        const char* ndl = mw_race_files[i][0];
+        size_t nl = strlen(ndl);
+        for (; *hay; hay++) {
+            size_t k = 0;
+            while (k < nl && hay[k] &&
+                   (hay[k] == ndl[k] ||
+                    (hay[k] >= 'A' && hay[k] <= 'Z' ? hay[k] + 32 : hay[k]) ==
+                    (ndl[k] >= 'A' && ndl[k] <= 'Z' ? ndl[k] + 32 : ndl[k])))
+                k++;
+            if (k == nl) return mw_race_files[i][1];
+        }
     }
     return NULL;
 }
