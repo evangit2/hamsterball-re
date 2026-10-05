@@ -53,7 +53,7 @@ static uint8_t g_mario_texture[SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4];
  * against the binary by other mods; RS numbers verified: LIGHTING=137,
  * ZENABLE=7, CULLMODE=22). State entry values are saved + restored. */
 
-#define D3D_FVF_MARIO   0x112u   /* XYZ | NORMAL | TEX1 */
+#define D3D_FVF_MARIO   0x152u   /* XYZ | NORMAL | DIFFUSE | TEX1 (uv unused) */
 #define D3DPT_TRIANGLELIST 4u
 #define D3DRS_LIGHTING  137u
 #define D3DRS_ZENABLE   7u
@@ -63,10 +63,8 @@ static uint8_t g_mario_texture[SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4];
 #define D3DPOOL_MANAGED 1u
 #define D3DTSS_COLOROP  1u
 #define D3DTSS_COLORARG1 2u
-#define D3DTSS_COLORARG2 3u
-#define D3DTOP_MODULATE 4u
+#define D3DTOP_SELECTARG1 2u
 #define D3DTA_DIFFUSE   0u
-#define D3DTA_TEXTURE   2u
 
 typedef long (__stdcall *d3d_rs_fn)(void* dev, unsigned state, unsigned val);
 typedef long (__stdcall *d3d_grs_fn)(void* dev, unsigned state, unsigned* val);
@@ -85,11 +83,13 @@ static int    g_mario_tex_ok = 0;
 static unsigned g_draw_count = 0;
 static unsigned g_last_tris = 0;
 static const char* g_draw_phase = "none";
+static long g_rc_ct = -999, g_rc_lock = -999, g_rc_up = -999, g_rc_vs = -999, g_rc_st = -999;
+static int g_rc_logged = 0;
 static bool g_tick_dead = false;
 
-/* interleaved XYZ|N|UV, max tris per tick */
+/* interleaved XYZ|N|DIFFUSE|UV, max tris per tick (stride 36) */
 #define MARIO_DRAW_TRIS SM64_GEO_MAX_TRIANGLES
-static float g_draw[MARIO_DRAW_TRIS * 3 * 8];
+static float g_draw[MARIO_DRAW_TRIS * 3 * 9];
 
 static void* mario_rdev(void) {
     void* app;
@@ -117,10 +117,12 @@ static void mario_upload_tex(void* rdev) {
     if (!rdev || IsBadReadPtr(*(void**)rdev, 4)) return;
     v = *(void***)rdev;
     ct = (d3d_ct_fn)v[20];
-    if (ct(rdev, SM64_TEXTURE_WIDTH, SM64_TEXTURE_HEIGHT, 1, 0,
-           D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex) != 0 || !tex) return;
+    g_rc_ct = ct(rdev, SM64_TEXTURE_WIDTH, SM64_TEXTURE_HEIGHT, 1, 0,
+           D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex);
+    if (g_rc_ct != 0 || !tex) return;
     lk = (d3d_lock_fn)(*(void***)tex)[15];
-    if (lk(tex, 0, &lr, NULL, 0) != 0 || !lr.bits) return;
+    g_rc_lock = lk(tex, 0, &lr, NULL, 0);
+    if (g_rc_lock != 0 || !lr.bits) return;
     /* RGBA (libsm64) -> A8R8G8B8, row by row (pitch may exceed width) */
     for (y = 0; y < SM64_TEXTURE_HEIGHT; y++) {
         unsigned char* src = &g_mario_texture[(size_t)y * SM64_TEXTURE_WIDTH * 4];
@@ -239,7 +241,19 @@ static void mario_draw(unsigned ntris) {
     rdev = mario_rdev();
     if (!rdev || IsBadReadPtr(*(void**)rdev, 4)) return;
     g_draw_phase = "upload";
+#ifdef _MSC_VER
+    __try {
+#endif
     mario_upload_tex(rdev);
+#ifdef _MSC_VER
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (!g_rc_logged) {
+            g_rc_logged = 2;
+            con("[Mario] UPLOAD FAULT code=0x%X: continuing untextured (vertex colors)",
+                (unsigned)GetExceptionCode());
+        }
+    }
+#endif
     v = *(void***)rdev;
     rs = (d3d_rs_fn)v[50];
     grs = (d3d_grs_fn)v[51];
@@ -247,18 +261,24 @@ static void mario_draw(unsigned ntris) {
     tss = (d3d_tss_fn)v[63];
     vs = (d3d_vs_fn)v[76];
     up = (d3d_up_fn)v[72];
-    /* interleave XYZ | normal | UV from last tick */
+    /* interleave XYZ | normal | packed diffuse (from Mario material colors) | UV */
     for (t = 0; t < ntris; t++) {
         for (i = 0; i < 3; i++) {
-            float* d = &g_draw[(size_t)(t * 3 + i) * 8];
+            float* d = &g_draw[(size_t)(t * 3 + i) * 9];
+            unsigned rr, gg, bb;
             d[0] = g_geo_pos[(size_t)(t * 9) + i * 3 + 0];
             d[1] = g_geo_pos[(size_t)(t * 9) + i * 3 + 1];
             d[2] = g_geo_pos[(size_t)(t * 9) + i * 3 + 2];
             d[3] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 0];
             d[4] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 1];
             d[5] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 2];
-            d[6] = g_geo_uv[(size_t)(t * 6) + i * 2 + 0];
-            d[7] = g_geo_uv[(size_t)(t * 6) + i * 2 + 1];
+            rr = (unsigned)(g_geo_col[(size_t)(t * 9) + i * 3 + 0] * 255.0f);
+            gg = (unsigned)(g_geo_col[(size_t)(t * 9) + i * 3 + 1] * 255.0f);
+            bb = (unsigned)(g_geo_col[(size_t)(t * 9) + i * 3 + 2] * 255.0f);
+            if (rr > 255) rr = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
+            *(unsigned*)&d[6] = 0xFF000000u | (rr << 16) | (gg << 8) | bb;
+            d[7] = g_geo_uv[(size_t)(t * 6) + i * 2 + 0];
+            d[8] = g_geo_uv[(size_t)(t * 6) + i * 2 + 1];
         }
     }
     /* save entry state, draw fullbright textured, restore */
@@ -270,13 +290,21 @@ static void mario_draw(unsigned ntris) {
     rs(rdev, D3DRS_LIGHTING, 0);
     rs(rdev, D3DRS_ZENABLE, 1);
     rs(rdev, D3DRS_CULLMODE, D3DCULL_NONE);
-    tss(rdev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-    tss(rdev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-    tss(rdev, 0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    tss(rdev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    tss(rdev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
     vs(rdev, D3D_FVF_MARIO);
-    st(rdev, 0, g_mario_devtex);
+    g_rc_vs = 0;
+    st(rdev, 0, NULL);
     g_draw_phase = "draw";
-    up(rdev, D3DPT_TRIANGLELIST, ntris, g_draw, 32);
+    g_rc_up = up(rdev, D3DPT_TRIANGLELIST, ntris, g_draw, 36);
+    if (!g_rc_logged) {
+        unsigned char* px = g_mario_texture;
+        g_rc_logged = 1;
+        con("[Mario] RC ct=%d lock=%d vs=%d up=%d tex=%s px0=%02X%02X%02X%02X dif0=0x%08X uv0=%.3f,%.3f",
+            (int)g_rc_ct, (int)g_rc_lock, (int)g_rc_vs, (int)g_rc_up,
+            g_mario_devtex ? "set" : "NULL", px[0], px[1], px[2], px[3],
+            *(unsigned*)&g_draw[6], g_draw[7], g_draw[8]);
+    }
     g_draw_phase = "restore";
     st(rdev, 0, NULL);
     rs(rdev, D3DRS_CULLMODE, save_cull);
@@ -312,7 +340,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03e lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03f lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
