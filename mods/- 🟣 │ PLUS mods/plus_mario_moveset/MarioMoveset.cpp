@@ -427,7 +427,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v05b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v05c lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -677,7 +677,7 @@ public:
             /* resync: game respawned the anchor (death) far from Mario ->
              * recreate Mario at the anchor instead of leaving him behind */
             dx = ball->pos_x - st.position[0];
-            dy = ball->pos_y - (st.position[1] + 10.0f);
+            dy = ball->pos_y - (st.position[1] + 120.0f);
             dz = ball->pos_z - st.position[2];
             if (dx * dx + dy * dy + dz * dz > 1000000.0f) {
                 sm64_mario_delete(g_mario_id);
@@ -687,9 +687,10 @@ public:
                 con("[Mario] RESPAWN id=%d at ball", (int)g_mario_id);
                 return;
             }
-            /* glue anchor to Mario's feet; kill self-motion */
+            /* glue anchor ABOVE Mario (clears ground trigger volumes that
+             * keep killing it); kill self-motion */
             ball->pos_x = st.position[0];
-            ball->pos_y = st.position[1] + 10.0f;
+            ball->pos_y = st.position[1] + 120.0f;
             ball->pos_z = st.position[2];
             ball->prev_pos_x = ball->pos_x;
             ball->prev_pos_y = ball->pos_y;
