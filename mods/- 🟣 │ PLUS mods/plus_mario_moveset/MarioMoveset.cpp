@@ -22,9 +22,9 @@
 #include <string.h>
 
 /* DirectInput keycodes */
-#define DIK_SPACE 0x39
-#define DIK_X     0x2D
-#define DIK_Z     0x2C
+#define DIK_LSHIFT  0x2A
+#define DIK_LCTRL   0x1D
+#define DIK_X       0x2D
 #define DIK_UP    0xC8
 #define DIK_LEFT  0xCB
 #define DIK_RIGHT 0xCD
@@ -150,7 +150,12 @@ public:
         drive.defaultState = false;
         modApi->CreateToggleButton(drive, this);
 
-        con("[Mario] INIT mod=v01g arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
+        /* Remappable controls (Space is the pause key: never bind it). */
+        modApi->RegisterCustomControl("MARIO_A", CustomControl(DIK_LSHIFT));
+        modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
+        modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
+
+        con("[Mario] INIT mod=v01h lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -208,9 +213,9 @@ public:
         in.camLookZ = 1.0f;
         in.stickX = sx;
         in.stickY = sy;
-        in.buttonA = g_api->IsKeyDown(DIK_SPACE) ? 1 : 0;
-        in.buttonB = g_api->IsKeyDown(DIK_X) ? 1 : 0;
-        in.buttonZ = g_api->IsKeyDown(DIK_Z) ? 1 : 0;
+        in.buttonA = g_api->IsKeyDown(g_api->GetCustomControlKey("MARIO_A").dikCode) ? 1 : 0;
+        in.buttonB = g_api->IsKeyDown(g_api->GetCustomControlKey("MARIO_B").dikCode) ? 1 : 0;
+        in.buttonZ = g_api->IsKeyDown(g_api->GetCustomControlKey("MARIO_Z").dikCode) ? 1 : 0;
 
         struct SM64MarioState st;
         struct SM64MarioGeometryBuffers geo;
