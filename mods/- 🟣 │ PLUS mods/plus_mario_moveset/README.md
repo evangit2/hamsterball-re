@@ -16,7 +16,7 @@
  3. `ModConfig.ini`: `ShowConsole=1` — all diagnostics go to the loader console
 
  ## Keys (camera fixed)
- - Arrows = run, `Space` = A (jump), `X` = B, `Z` = Z-trigger
+ - Arrows = run, LeftShift = A (jump), LeftCtrl = B, X = Z-trigger (all remappable)
  - Options menu: Mario Moveset toggle
 
  ## Expected console (paste ALL of it back on failure, untrimmed)
