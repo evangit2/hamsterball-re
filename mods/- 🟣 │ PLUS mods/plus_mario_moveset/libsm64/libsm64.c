@@ -183,6 +183,11 @@ SM64_LIB_FN int32_t sm64_mario_create( float x, float y, float z )
     {
         s_init_one_mario = true;
         s_mario_geo_pool = alloc_only_pool_init();
+        printf("[Mario] CREATE poolptr=%p geoptr=%p firstwords=%08X %08X\n",
+            (void*)s_mario_geo_pool, mario_geo_ptr,
+            mario_geo_ptr ? ((unsigned*)mario_geo_ptr)[0] : 0,
+            mario_geo_ptr ? ((unsigned*)mario_geo_ptr)[1] : 0);
+        fflush(stdout);
         s_mario_graph_node = process_geo_layout( s_mario_geo_pool, mario_geo_ptr );
         printf("[Mario] CREATE geo-ok\n"); fflush(stdout);
     }

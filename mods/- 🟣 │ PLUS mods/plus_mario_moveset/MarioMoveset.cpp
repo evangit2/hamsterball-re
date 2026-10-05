@@ -150,7 +150,7 @@ public:
         drive.defaultState = false;
         modApi->CreateToggleButton(drive, this);
 
-        con("[Mario] INIT mod=v01d arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v01e arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
