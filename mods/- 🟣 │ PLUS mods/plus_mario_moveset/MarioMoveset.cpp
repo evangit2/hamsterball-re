@@ -94,8 +94,12 @@ static float g_mf[3] = { 0, 0, 0 }; /* Mario feet (render scale pivot) */
 #define MARIO_OUT_SCALE   0.5f
 static float g_glued[3] = { 0, 0, 0 };
 static int g_glued_init = 0;
+static int g_plane_2x = 0;       /* safety-plane Y in sim (2x) units */
+static float g_spawn_full[3] = { 0, 0, 0 }; /* level spawn (full-scale) */
+static int g_plane_rest = 0;     /* ticks resting on the safety plane */
 static unsigned g_tick_max = 0;
 static unsigned g_tick_t0 = 0;
+static int sim_n = 0; /* catch-up ticks owed this call */
 static float g_pass_vm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 static int g_pass_vm_ok = 0;
 
@@ -429,7 +433,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v05d lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v05e lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -452,6 +456,8 @@ public:
             sm64_mario_delete(g_mario_id);
             g_mario_id = -1;
             g_last_tris = 0;
+            g_glued_init = 0;
+            g_plane_rest = 0;
             g_tick_dead = false;
             g_surfaces_loaded = false;
             con("[Mario] level end, mario deleted");
@@ -528,14 +534,19 @@ public:
         }
         if (!g_rom_ready) return;
 
-        /* 33ms tick (SM64 runs 30Hz; wall-clock gate, framerate-independent) */
+        /* 30Hz sim on any framerate: catch-up ticks (max 3/call) */
         {
             static unsigned mw_last = 0;
             static unsigned rate_n = 0, rate_t0 = 0;
             unsigned now = GetTickCount();
-            if (mw_last && now - mw_last < 33) return;
             if (!rate_t0) rate_t0 = now;
-            mw_last = now;
+            if (!mw_last) mw_last = now;
+            sim_n = 0;
+            while (now - mw_last >= 33 && sim_n < 3) {
+                mw_last += 33;
+                sim_n++;
+            }
+            if (sim_n == 0) return;
             if (++rate_n >= 300) {
                 con("[Mario] RATE 300 ticks in %ums (%uHz x1000) tickmax=%ums", now - rate_t0,
                     300000u / (now - rate_t0 ? now - rate_t0 : 1), g_tick_max);
@@ -544,15 +555,21 @@ public:
         }
         if (g_tick_dead) return; /* fault already logged: stay out of the way */
 
-        /* watchdog: did the GAME move the anchor since we glued it? */
-        if (g_drive_ball && g_glued_init) {
+        /* watchdog: did the GAME move the anchor since we glued it?
+         * A separation means checkpoint respawn: bring Mario to the ball. */
+        if (g_drive_ball && g_glued_init && g_mario_id >= 0) {
             float wx = ball->pos_x - g_glued[0];
             float wy = ball->pos_y - g_glued[1];
             float wz = ball->pos_z - g_glued[2];
             if (wx * wx + wy * wy + wz * wz > 2500.0f) {
-                con("[Mario] BALLMOVED d=(%d,%d,%d)",
+                con("[Mario] BALLMOVED d=(%d,%d,%d): checkpoint follow",
                     (int)wx, (int)wy, (int)wz);
-                g_glued_init = 0; /* log once per glue */
+                sm64_mario_delete(g_mario_id);
+                g_mario_id = sm64_mario_create(ball->pos_x * MARIO_WORLD_SCALE,
+                                              ball->pos_y * MARIO_WORLD_SCALE + 100.0f,
+                                              ball->pos_z * MARIO_WORLD_SCALE);
+                con("[Mario] RESPAWN id=%d at ball", (int)g_mario_id);
+                return;
             }
         }
 
@@ -564,21 +581,25 @@ public:
                 if (lvl) {
                     char dir[MAX_PATH] = {0};
                     struct SM64Surface* tris = NULL;
-                    int ng = 0, ns = 0, nd = 0;
+                    int ng = 0, ns = 0, nd = 0, pl = 0;
                     int nt;
                     MarioMod_DllDir(dir, sizeof(dir));
                     con("[Mario] LEVEL scene=%s file=%s", sc->name, lvl);
-                    nt = mw_load_level(dir, lvl, &tris, &ng, &ns, &nd);
+                    nt = mw_load_level(dir, lvl, &tris, &ng, &ns, &nd, &pl);
                     if (nt > 0 && tris) {
                         sm64_static_surfaces_load(tris, (uint32_t)nt);
                         free(tris);
-                        con("[Mario] SURF level=%d geoms=%d skipped=%d degen=%d", nt, ng, ns, nd);
+                        g_plane_2x = pl;
+                        con("[Mario] SURF level=%d geoms=%d skipped=%d degen=%d plane2x=%d",
+                            nt, ng, ns, nd, pl);
                     } else {
                         if (tris) free(tris);
+                        g_plane_2x = 0;
                         sm64_static_surfaces_load(g_test_floor, 2);
                         con("[Mario] SURF fallback test floor (parse failed)");
                     }
                 } else {
+                    g_plane_2x = 0;
                     sm64_static_surfaces_load(g_test_floor, 2);
                     con("[Mario] SURF fallback test floor (scene=%s)",
                         (sc && sc->name) ? sc->name : "(null)");
@@ -590,6 +611,8 @@ public:
             g_mario_id = sm64_mario_create(ball->pos_x * MARIO_WORLD_SCALE,
                                            ball->pos_y * MARIO_WORLD_SCALE + 100.0f,
                                            ball->pos_z * MARIO_WORLD_SCALE);
+            g_spawn_full[0] = ball->pos_x; g_spawn_full[1] = ball->pos_y; g_spawn_full[2] = ball->pos_z;
+            g_plane_rest = 0;
             con("[Mario] SPAWN id=%d floor_check=%d (want 0)", (int)g_mario_id, (int)fh);
             if (g_mario_id < 0) return;
         }
@@ -631,7 +654,8 @@ public:
         geo.uv = g_geo_uv;
         geo.numTrianglesUsed = 0;
 
-        if (g_tick == 0)
+        for (int sim_i = 0; sim_i < sim_n && !g_tick_dead; sim_i++) {
+        if (g_tick == 0 && sim_i == 0)
             con("[Mario] TICK1 mario=(%d,%d,%d)", (int)st.position[0], (int)st.position[1], (int)st.position[2]);
 #ifdef _MSC_VER
         __try {
@@ -666,6 +690,7 @@ public:
 #else
         }
 #endif
+        } /* end catch-up sim loop */
         if (g_tick == 0 && !g_tick_dead)
             con("[Mario] TICK1_OK pos=(%d,%d,%d) act=0x%X",
                 (int)st.position[0], (int)st.position[1], (int)st.position[2],
@@ -678,6 +703,21 @@ public:
             con("[Mario] NOSLEEP act was 0x%X", (unsigned)st.action);
         }
         g_last_tris = geo.numTrianglesUsed;
+        /* safety-plane rescue: resting on the net ~3s -> back to spawn */
+        if (g_plane_2x && st.position[1] < (float)g_plane_2x * MARIO_OUT_SCALE + 80.0f)
+            g_plane_rest++;
+        else
+            g_plane_rest = 0;
+        if (g_plane_rest > 90) {
+            g_plane_rest = 0;
+            con("[Mario] PLANERESCUE from y=%d", (int)st.position[1]);
+            sm64_mario_delete(g_mario_id);
+            g_mario_id = sm64_mario_create(g_spawn_full[0] * MARIO_WORLD_SCALE,
+                                          g_spawn_full[1] * MARIO_WORLD_SCALE + 100.0f,
+                                          g_spawn_full[2] * MARIO_WORLD_SCALE);
+            con("[Mario] RESPAWN id=%d at spawn", (int)g_mario_id);
+            return;
+        }
         {
             unsigned dt = GetTickCount() - g_tick_t0;
             if (dt > g_tick_max) g_tick_max = dt;
@@ -686,21 +726,7 @@ public:
 
         if (g_drive_ball) {
             char* b = (char*)ball;
-            float dx, dy, dz;
             mario_ride_apply(ball);
-            /* resync: game respawned the anchor (death) far from Mario ->
-             * recreate Mario at the anchor instead of leaving him behind */
-            dx = ball->pos_x - st.position[0];
-            dy = ball->pos_y - (st.position[1] + 120.0f);
-            dz = ball->pos_z - st.position[2];
-            if (dx * dx + dy * dy + dz * dz > 1000000.0f) {
-                sm64_mario_delete(g_mario_id);
-                g_mario_id = sm64_mario_create(ball->pos_x * MARIO_WORLD_SCALE,
-                                              ball->pos_y * MARIO_WORLD_SCALE + 100.0f,
-                                              ball->pos_z * MARIO_WORLD_SCALE);
-                con("[Mario] RESPAWN id=%d at ball", (int)g_mario_id);
-                return;
-            }
             /* glue anchor ABOVE Mario (clears ground trigger volumes that
              * keep killing it); kill self-motion */
             ball->pos_x = st.position[0];

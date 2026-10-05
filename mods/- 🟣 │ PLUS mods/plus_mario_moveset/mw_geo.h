@@ -49,6 +49,7 @@ typedef struct {
     struct SM64Surface* tris;
     int ntris; int captris;
     int ngeoms; int nskipped; int ndegen;
+    float minY; /* lowest solid vert (raw units) */
 } mw_ctx;
 
 static int mw_ri(mw_ctx* c) { int v = 0; fread(&v, 4, 1, c->f); return v; }
@@ -110,6 +111,9 @@ static void mw_emit_tri(mw_ctx* c, int a, int b, int d) {
     if (len < 0.5f) { c->ndegen++; return; } /* zero-area: normal math explodes */
     s = &c->tris[c->ntris++];
     s->type = 0; s->force = 0; s->terrain = 0;
+    if (ay < c->minY) c->minY = ay;
+    if (by < c->minY) c->minY = by;
+    if (dy < c->minY) c->minY = dy;
     /* world-scale 2x: full-size Mario in a doubled world = relatively half-size */
     s->vertices[0][0] = (int)(c->vx[a] * 2.0f); s->vertices[0][1] = (int)(c->vy[a] * 2.0f); s->vertices[0][2] = (int)(c->vz[a] * 2.0f);
     s->vertices[1][0] = (int)(c->vx[b] * 2.0f); s->vertices[1][1] = (int)(c->vy[b] * 2.0f); s->vertices[1][2] = (int)(c->vz[b] * 2.0f);
@@ -155,11 +159,12 @@ static void mw_node(mw_ctx* c) {
  * Returns surface count (tris malloc'd, caller frees). Logs via printf. */
 static int mw_load_level(const char* dllDir, const char* levelFile,
                          struct SM64Surface** outTris, int* outGeoms, int* outSkipped,
-                         int* outDegen) {
+                         int* outDegen, int* outPlane2x) {
     mw_ctx c;
     char path[1024];
     int i, rpc, sc, vc;
     memset(&c, 0, sizeof(c));
+    c.minY = 1e30f;
     snprintf(path, sizeof(path), "%s../Levels/%s.MESHWORLD", dllDir, levelFile);
     c.f = fopen(path, "rb");
     if (!c.f) { printf("[Mario] MW file not found: %s\n", path); fflush(stdout); return -1; }
@@ -201,6 +206,30 @@ static int mw_load_level(const char* dllDir, const char* levelFile,
     mw_node(&c);
     fclose(c.f);
     free(c.vx); free(c.vy); free(c.vz);
+    /* safety plane: giant upward quad below the lowest solid geometry,
+     * so Mario lands instead of falling forever over voids. */
+    if (c.minY < 1e29f && c.tris) {
+        struct SM64Surface* s;
+        int py = (int)(c.minY * 2.0f) - 600;
+        float M = 50000.0f;
+        if (c.ntris + 2 >= c.captris) {
+            c.captris += 2;
+            c.tris = (struct SM64Surface*)realloc(c.tris, (size_t)c.captris * sizeof(struct SM64Surface));
+        }
+        if (c.tris) {
+            s = &c.tris[c.ntris++];
+            s->type = 0; s->force = 0; s->terrain = 0;
+            s->vertices[0][0] = (int)-M; s->vertices[0][1] = py; s->vertices[0][2] = (int)-M;
+            s->vertices[1][0] = (int)-M; s->vertices[1][1] = py; s->vertices[1][2] = (int)M;
+            s->vertices[2][0] = (int)M;  s->vertices[2][1] = py; s->vertices[2][2] = (int)M;
+            s = &c.tris[c.ntris++];
+            s->type = 0; s->force = 0; s->terrain = 0;
+            s->vertices[0][0] = (int)-M; s->vertices[0][1] = py; s->vertices[0][2] = (int)-M;
+            s->vertices[1][0] = (int)M;  s->vertices[1][1] = py; s->vertices[1][2] = (int)M;
+            s->vertices[2][0] = (int)M;  s->vertices[2][1] = py; s->vertices[2][2] = (int)-M;
+            *outPlane2x = py;
+        }
+    }
     *outTris = c.tris;
     *outGeoms = c.ngeoms; *outSkipped = c.nskipped; *outDegen = c.ndegen;
     return c.ntris;
