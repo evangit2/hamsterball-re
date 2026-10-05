@@ -305,7 +305,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03c lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03d lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -340,7 +340,21 @@ public:
         sc = g_api->GetScene();
         if (!sc) return;
         if (*(unsigned char*)((char*)sc + 0x874)) return; /* paused: stages dead */
+#ifdef _MSC_VER
+        __try {
+#endif
         mario_draw(g_last_tris);
+#ifdef _MSC_VER
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                con("[Mario] DRAW FAULT code=0x%X: render disabled",
+                    (unsigned)GetExceptionCode());
+            }
+            g_last_tris = 0; /* stop drawing, keep ticking */
+        }
+#endif
     }
 
     void onBallUpdate(Ball* ball) override {
@@ -460,7 +474,7 @@ public:
             ball->prev_pos_z = st.position[2];
         }
 
-        if ((++g_tick % 60) == 0) {
+        if ((++g_tick % 10) == 0 || g_tick < 5) {
             con("[Mario] t=%u mario=%d,%d,%d ball=%d,%d,%d act=0x%X anim=%d vy=%d tris=%u drive=%d",
                 g_tick, (int)st.position[0], (int)st.position[1], (int)st.position[2],
                 (int)ball->pos_x, (int)ball->pos_y, (int)ball->pos_z,
