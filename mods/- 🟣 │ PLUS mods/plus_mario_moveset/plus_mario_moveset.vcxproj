@@ -108,6 +108,7 @@
   <ItemGroup>
     <ClInclude Include="HamsterballAPI.h" />
     <ClInclude Include="msvc_compat.h" />
+    <ClInclude Include="mw_geo.h" />
     <ClInclude Include="libsm64\libsm64.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
