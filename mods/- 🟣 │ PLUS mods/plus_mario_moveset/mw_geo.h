@@ -48,7 +48,7 @@ typedef struct {
     int nverts;
     struct SM64Surface* tris;
     int ntris; int captris;
-    int ngeoms; int nskipped;
+    int ngeoms; int nskipped; int ndegen;
 } mw_ctx;
 
 static int mw_ri(mw_ctx* c) { int v = 0; fread(&v, 4, 1, c->f); return v; }
@@ -84,11 +84,27 @@ static int mw_geom_solid(const char* name) {
 
 static void mw_emit_tri(mw_ctx* c, int a, int b, int d) {
     struct SM64Surface* s;
+    float ax, ay, az, bx, by, bz, dx, dy, dz;
+    float ux, uy, uz, vx, vy, vz, nx, ny, nz, len;
     if (c->ntris >= c->captris) {
         c->captris = c->captris ? c->captris * 2 : 4096;
         c->tris = (struct SM64Surface*)realloc(c->tris, (size_t)c->captris * sizeof(struct SM64Surface));
         if (!c->tris) return;
     }
+    /* degenerate / garbage guard: skip zero-area and out-of-range tris */
+    ax = c->vx[a]; ay = c->vy[a]; az = c->vz[a];
+    bx = c->vx[b]; by = c->vy[b]; bz = c->vz[b];
+    dx = c->vx[d]; dy = c->vy[d]; dz = c->vz[d];
+    if (ax > 100000 || ax < -100000 || ay > 100000 || ay < -100000 ||
+        az > 100000 || az < -100000 || bx > 100000 || bx < -100000 ||
+        by > 100000 || by < -100000 || bz > 100000 || bz < -100000 ||
+        dx > 100000 || dx < -100000 || dy > 100000 || dy < -100000 ||
+        dz > 100000 || dz < -100000) { c->ndegen++; return; }
+    ux = bx - ax; uy = by - ay; uz = bz - az;
+    vx = dx - ax; vy = dy - ay; vz = dz - az;
+    nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+    len = nx * nx + ny * ny + nz * nz;
+    if (len < 0.5f) { c->ndegen++; return; } /* zero-area: normal math explodes */
     s = &c->tris[c->ntris++];
     s->type = 0; s->force = 0; s->terrain = 0;
     s->vertices[0][0] = (int)c->vx[a]; s->vertices[0][1] = (int)c->vy[a]; s->vertices[0][2] = (int)c->vz[a];
@@ -134,7 +150,8 @@ static void mw_node(mw_ctx* c) {
 /* Parses Levels/<file>.MESHWORLD relative to game root (dllDir\..).
  * Returns surface count (tris malloc'd, caller frees). Logs via printf. */
 static int mw_load_level(const char* dllDir, const char* levelFile,
-                         struct SM64Surface** outTris, int* outGeoms, int* outSkipped) {
+                         struct SM64Surface** outTris, int* outGeoms, int* outSkipped,
+                         int* outDegen) {
     mw_ctx c;
     char path[1024];
     int i, rpc, sc, vc;
@@ -181,7 +198,7 @@ static int mw_load_level(const char* dllDir, const char* levelFile,
     fclose(c.f);
     free(c.vx); free(c.vy); free(c.vz);
     *outTris = c.tris;
-    *outGeoms = c.ngeoms; *outSkipped = c.nskipped;
+    *outGeoms = c.ngeoms; *outSkipped = c.nskipped; *outDegen = c.ndegen;
     return c.ntris;
 }
 

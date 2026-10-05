@@ -84,6 +84,7 @@ static void* g_mario_devtex = NULL;
 static int    g_mario_tex_ok = 0;
 static unsigned g_draw_count = 0;
 static unsigned g_last_tris = 0;
+static bool g_tick_dead = false;
 
 /* interleaved XYZ|N|UV, max tris per tick */
 #define MARIO_DRAW_TRIS SM64_GEO_MAX_TRIANGLES
@@ -304,7 +305,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -325,6 +326,7 @@ public:
             sm64_mario_delete(g_mario_id);
             g_mario_id = -1;
             g_last_tris = 0;
+            g_tick_dead = false;
             g_surfaces_loaded = false;
             con("[Mario] level end, mario deleted");
         }
@@ -358,6 +360,7 @@ public:
             static unsigned mw_frame = 0;
             if ((mw_frame++ & 1) != 0) return;
         }
+        if (g_tick_dead) return; /* fault already logged: stay out of the way */
 
         if (g_mario_id < 0) {
             if (!g_surfaces_loaded) {
@@ -367,15 +370,15 @@ public:
                 if (lvl) {
                     char dir[MAX_PATH] = {0};
                     struct SM64Surface* tris = NULL;
-                    int ng = 0, ns = 0;
+                    int ng = 0, ns = 0, nd = 0;
                     int nt;
                     MarioMod_DllDir(dir, sizeof(dir));
                     con("[Mario] LEVEL scene=%s file=%s", sc->name, lvl);
-                    nt = mw_load_level(dir, lvl, &tris, &ng, &ns);
+                    nt = mw_load_level(dir, lvl, &tris, &ng, &ns, &nd);
                     if (nt > 0 && tris) {
                         sm64_static_surfaces_load(tris, (uint32_t)nt);
                         free(tris);
-                        con("[Mario] SURF level=%d geoms=%d skipped=%d", nt, ng, ns);
+                        con("[Mario] SURF level=%d geoms=%d skipped=%d degen=%d", nt, ng, ns, nd);
                     } else {
                         if (tris) free(tris);
                         sm64_static_surfaces_load(g_test_floor, 2);
@@ -416,7 +419,19 @@ public:
         geo.uv = g_geo_uv;
         geo.numTrianglesUsed = 0;
 
+        if (g_tick == 0)
+            con("[Mario] TICK1 mario=(%d,%d,%d)", (int)st.position[0], (int)st.position[1], (int)st.position[2]);
+#ifdef _MSC_VER
+        __try {
+#endif
         sm64_mario_tick(g_mario_id, &in, &st, &geo);
+#ifdef _MSC_VER
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            con("[Mario] TICK FAULT code=0x%X: ticking disabled (render keeps last frame)",
+                (unsigned)GetExceptionCode());
+            g_tick_dead = true;
+        }
+#endif
         g_last_tris = geo.numTrianglesUsed;
 
         if (g_drive_ball) {
