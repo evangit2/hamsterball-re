@@ -39,6 +39,7 @@ static int32_t    g_mario_id   = -1;
 static uint8_t*   g_rom        = nullptr;
 static bool       g_lazy_inited   = false;
 static bool       g_surfaces_loaded = false;
+static bool       g_drive_ball  = false;
 static uint32_t   g_tick       = 0;
 
 /* Mario texture atlas: SM64_TEXTURE_WIDTH x SM64_TEXTURE_HEIGHT RGBA */
@@ -145,7 +146,11 @@ public:
         btn.defaultState = true;
         modApi->CreateToggleButton(btn, this);
 
-        con("[Mario] INIT mod=v01b arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
+        CustomButton drive("MARIO_DRIVE", "Mario Drives Ball");
+        drive.defaultState = false;
+        modApi->CreateToggleButton(drive, this);
+
+        con("[Mario] INIT mod=v01c arrows=move space=A X=B Z=camera-fixed (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -154,6 +159,10 @@ public:
         if (strcmp(buttonId, "MARIO_MOVES") == 0) {
             g_enabled = newState;
             con("[Mario] %s", g_enabled ? "ENABLED" : "DISABLED");
+        }
+        if (strcmp(buttonId, "MARIO_DRIVE") == 0) {
+            g_drive_ball = newState;
+            con("[Mario] DRIVE %s", g_drive_ball ? "ON" : "OFF");
         }
     }
 
@@ -213,18 +222,21 @@ public:
 
         sm64_mario_tick(g_mario_id, &in, &st, &geo);
 
-        ball->pos_x = st.position[0];
-        ball->pos_y = st.position[1];
-        ball->pos_z = st.position[2];
-        ball->prev_pos_x = st.position[0];
-        ball->prev_pos_y = st.position[1];
-        ball->prev_pos_z = st.position[2];
+        if (g_drive_ball) {
+            ball->pos_x = st.position[0];
+            ball->pos_y = st.position[1];
+            ball->pos_z = st.position[2];
+            ball->prev_pos_x = st.position[0];
+            ball->prev_pos_y = st.position[1];
+            ball->prev_pos_z = st.position[2];
+        }
 
         if ((++g_tick % 60) == 0) {
-            con("[Mario] t=%u pos=%d,%d,%d act=0x%X anim=%d vy=%d tris=%u",
+            con("[Mario] t=%u mario=%d,%d,%d ball=%d,%d,%d act=0x%X anim=%d vy=%d tris=%u drive=%d",
                 g_tick, (int)st.position[0], (int)st.position[1], (int)st.position[2],
+                (int)ball->pos_x, (int)ball->pos_y, (int)ball->pos_z,
                 (unsigned)st.action, (int)st.animID, (int)st.velocity[1],
-                (unsigned)geo.numTrianglesUsed);
+                (unsigned)geo.numTrianglesUsed, g_drive_ball ? 1 : 0);
         }
     }
 };
