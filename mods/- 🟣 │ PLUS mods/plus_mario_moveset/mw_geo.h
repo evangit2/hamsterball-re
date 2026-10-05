@@ -110,9 +110,10 @@ static void mw_emit_tri(mw_ctx* c, int a, int b, int d) {
     if (len < 0.5f) { c->ndegen++; return; } /* zero-area: normal math explodes */
     s = &c->tris[c->ntris++];
     s->type = 0; s->force = 0; s->terrain = 0;
-    s->vertices[0][0] = (int)c->vx[a]; s->vertices[0][1] = (int)c->vy[a]; s->vertices[0][2] = (int)c->vz[a];
-    s->vertices[1][0] = (int)c->vx[b]; s->vertices[1][1] = (int)c->vy[b]; s->vertices[1][2] = (int)c->vz[b];
-    s->vertices[2][0] = (int)c->vx[d]; s->vertices[2][1] = (int)c->vy[d]; s->vertices[2][2] = (int)c->vz[d];
+    /* world-scale 2x: full-size Mario in a doubled world = relatively half-size */
+    s->vertices[0][0] = (int)(c->vx[a] * 2.0f); s->vertices[0][1] = (int)(c->vy[a] * 2.0f); s->vertices[0][2] = (int)(c->vz[a] * 2.0f);
+    s->vertices[1][0] = (int)(c->vx[b] * 2.0f); s->vertices[1][1] = (int)(c->vy[b] * 2.0f); s->vertices[1][2] = (int)(c->vz[b] * 2.0f);
+    s->vertices[2][0] = (int)(c->vx[d] * 2.0f); s->vertices[2][1] = (int)(c->vy[d] * 2.0f); s->vertices[2][2] = (int)(c->vz[d] * 2.0f);
 }
 
 static void mw_node(mw_ctx* c) {

@@ -88,6 +88,12 @@ typedef long (__stdcall *d3d_gtr_fn)(void* dev, unsigned state, float* m);
 
 static float g_ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 static float g_mf[3] = { 0, 0, 0 }; /* Mario feet (render scale pivot) */
+/* world scale: collision feeds at 2x, Mario simulates full-size in a doubled
+ * world (relatively half-size), outputs scale back to 1x. Exact for ints. */
+#define MARIO_WORLD_SCALE 2.0f
+#define MARIO_OUT_SCALE   0.5f
+static float g_glued[3] = { 0, 0, 0 };
+static int g_glued_init = 0;
 static float g_pass_vm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 static int g_pass_vm_ok = 0;
 
@@ -318,14 +324,14 @@ static void mario_draw(unsigned ntris) {
     gtr = (d3d_gtr_fn)v[38];
     vs = (d3d_vs_fn)v[76];
     up = (d3d_up_fn)v[72];
-    /* interleave XYZ (half-scale about feet) | normal | packed diffuse | UV */
+    /* interleave XYZ (sim runs 2x, scale out to 1x) | normal | diffuse | UV */
     for (t = 0; t < ntris; t++) {
         for (i = 0; i < 3; i++) {
             float* d = &g_draw[(size_t)(t * 3 + i) * 9];
             unsigned rr, gg, bb;
-            d[0] = g_mf[0] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 0] - g_mf[0]) * 0.5f;
-            d[1] = g_mf[1] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 1] - g_mf[1]) * 0.5f;
-            d[2] = g_mf[2] + (g_geo_pos[(size_t)(t * 9) + i * 3 + 2] - g_mf[2]) * 0.5f;
+            d[0] = g_geo_pos[(size_t)(t * 9) + i * 3 + 0] * MARIO_OUT_SCALE;
+            d[1] = g_geo_pos[(size_t)(t * 9) + i * 3 + 1] * MARIO_OUT_SCALE;
+            d[2] = g_geo_pos[(size_t)(t * 9) + i * 3 + 2] * MARIO_OUT_SCALE;
             d[3] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 0];
             d[4] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 1];
             d[5] = g_geo_nrm[(size_t)(t * 9) + i * 3 + 2];
@@ -421,7 +427,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v05a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v05b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -529,6 +535,18 @@ public:
         }
         if (g_tick_dead) return; /* fault already logged: stay out of the way */
 
+        /* watchdog: did the GAME move the anchor since we glued it? */
+        if (g_drive_ball && g_glued_init) {
+            float wx = ball->pos_x - g_glued[0];
+            float wy = ball->pos_y - g_glued[1];
+            float wz = ball->pos_z - g_glued[2];
+            if (wx * wx + wy * wy + wz * wz > 2500.0f) {
+                con("[Mario] BALLMOVED d=(%d,%d,%d)",
+                    (int)wx, (int)wy, (int)wz);
+                g_glued_init = 0; /* log once per glue */
+            }
+        }
+
         if (g_mario_id < 0) {
             if (!g_surfaces_loaded) {
                 const char* lvl = NULL;
@@ -560,7 +578,9 @@ public:
             }
             float fh = sm64_surface_find_floor_height(0.0f, 100.0f, 0.0f);
             con("[Mario] SURF_OK floor=%d (want 0)", (int)fh);
-            g_mario_id = sm64_mario_create(ball->pos_x, ball->pos_y + 50.0f, ball->pos_z);
+            g_mario_id = sm64_mario_create(ball->pos_x * MARIO_WORLD_SCALE,
+                                           ball->pos_y * MARIO_WORLD_SCALE + 100.0f,
+                                           ball->pos_z * MARIO_WORLD_SCALE);
             con("[Mario] SPAWN id=%d floor_check=%d (want 0)", (int)g_mario_id, (int)fh);
             if (g_mario_id < 0) return;
         }
@@ -613,6 +633,15 @@ public:
                 (unsigned)GetExceptionCode());
             g_tick_dead = true;
         }
+        /* world-scale out: internal sim runs 2x, everything else is 1x */
+        if (!g_tick_dead) {
+            st.position[0] *= MARIO_OUT_SCALE;
+            st.position[1] *= MARIO_OUT_SCALE;
+            st.position[2] *= MARIO_OUT_SCALE;
+            st.velocity[0] *= MARIO_OUT_SCALE;
+            st.velocity[1] *= MARIO_OUT_SCALE;
+            st.velocity[2] *= MARIO_OUT_SCALE;
+        }
         if (!g_tick_dead) __try {
 #else
         if (!g_tick_dead) {
@@ -652,7 +681,9 @@ public:
             dz = ball->pos_z - st.position[2];
             if (dx * dx + dy * dy + dz * dz > 1000000.0f) {
                 sm64_mario_delete(g_mario_id);
-                g_mario_id = sm64_mario_create(ball->pos_x, ball->pos_y + 50.0f, ball->pos_z);
+                g_mario_id = sm64_mario_create(ball->pos_x * MARIO_WORLD_SCALE,
+                                              ball->pos_y * MARIO_WORLD_SCALE + 100.0f,
+                                              ball->pos_z * MARIO_WORLD_SCALE);
                 con("[Mario] RESPAWN id=%d at ball", (int)g_mario_id);
                 return;
             }
@@ -669,6 +700,8 @@ public:
             *(float*)(b + 0x17C) = 0.0f;
             *(float*)(b + 0x180) = 0.0f;
             *(float*)(b + 0x184) = 0.0f;
+            g_glued[0] = ball->pos_x; g_glued[1] = ball->pos_y; g_glued[2] = ball->pos_z;
+            g_glued_init = 1;
         } else {
             mario_ride_remove(ball);
         }
