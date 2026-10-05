@@ -94,6 +94,8 @@ static float g_mf[3] = { 0, 0, 0 }; /* Mario feet (render scale pivot) */
 #define MARIO_OUT_SCALE   0.5f
 static float g_glued[3] = { 0, 0, 0 };
 static int g_glued_init = 0;
+static unsigned g_tick_max = 0;
+static unsigned g_tick_t0 = 0;
 static float g_pass_vm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 static int g_pass_vm_ok = 0;
 
@@ -427,7 +429,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v05c lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v05d lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -529,9 +531,16 @@ public:
         /* 33ms tick (SM64 runs 30Hz; wall-clock gate, framerate-independent) */
         {
             static unsigned mw_last = 0;
+            static unsigned rate_n = 0, rate_t0 = 0;
             unsigned now = GetTickCount();
             if (mw_last && now - mw_last < 33) return;
+            if (!rate_t0) rate_t0 = now;
             mw_last = now;
+            if (++rate_n >= 300) {
+                con("[Mario] RATE 300 ticks in %ums (%uHz x1000) tickmax=%ums", now - rate_t0,
+                    300000u / (now - rate_t0 ? now - rate_t0 : 1), g_tick_max);
+                rate_n = 0; rate_t0 = now; g_tick_max = 0;
+            }
         }
         if (g_tick_dead) return; /* fault already logged: stay out of the way */
 
@@ -615,6 +624,7 @@ public:
 
         struct SM64MarioState st;
         struct SM64MarioGeometryBuffers geo;
+        g_tick_t0 = GetTickCount();
         geo.position = g_geo_pos;
         geo.normal = g_geo_nrm;
         geo.color = g_geo_col;
@@ -668,6 +678,10 @@ public:
             con("[Mario] NOSLEEP act was 0x%X", (unsigned)st.action);
         }
         g_last_tris = geo.numTrianglesUsed;
+        {
+            unsigned dt = GetTickCount() - g_tick_t0;
+            if (dt > g_tick_max) g_tick_max = dt;
+        }
         g_mf[0] = st.position[0]; g_mf[1] = st.position[1]; g_mf[2] = st.position[2];
 
         if (g_drive_ball) {
