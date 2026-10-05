@@ -75,6 +75,17 @@ typedef long (__stdcall *d3d_up_fn)(void* dev, unsigned prim, unsigned count, co
 typedef long (__stdcall *d3d_ct_fn)(void* dev, unsigned w, unsigned h, unsigned lv, unsigned use, unsigned fmt, unsigned pool, void** out);
 typedef long (__stdcall *d3d_lock_fn)(void* tex, unsigned lv, void* locked, const void* rect, unsigned flags);
 typedef long (__stdcall *d3d_unlock_fn)(void* tex, unsigned lv);
+typedef long (__stdcall *d3d_gtex_fn)(void* dev, unsigned stage, void** tex);
+typedef long (__stdcall *d3d_gtss_fn)(void* dev, unsigned stage, unsigned type, unsigned* val);
+typedef long (__stdcall *d3d_tr_fn)(void* dev, unsigned state, const float* m);
+typedef long (__stdcall *d3d_gtr_fn)(void* dev, unsigned state, float* m);
+
+#define D3DTS_VIEW 2u
+#define D3DTS_PROJECTION 3u
+#define D3DTS_WORLD 256u
+#define D3DTSS_COLORARG2 3u
+
+static float g_ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 
 typedef struct { int pitch; void* bits; } d3d_locked_t;
 
@@ -231,10 +242,17 @@ static void mario_draw(unsigned ntris) {
     d3d_rs_fn rs;
     d3d_grs_fn grs;
     d3d_tex_fn st;
+    d3d_gtex_fn gt;
     d3d_tss_fn tss;
+    d3d_gtss_fn gtss;
+    d3d_tr_fn str;
+    d3d_gtr_fn gtr;
     d3d_vs_fn vs;
     d3d_up_fn up;
     unsigned save_light = 1, save_z = 0, save_cull = 0;
+    unsigned save_top = 4, save_a1 = 2, save_a2 = 0;
+    void* save_tex = NULL;
+    float save_world[16], save_view[16], save_proj[16];
     unsigned i, t;
     if (ntris == 0 || ntris > MARIO_DRAW_TRIS) return;
     g_draw_phase = "rdev";
@@ -258,7 +276,11 @@ static void mario_draw(unsigned ntris) {
     rs = (d3d_rs_fn)v[50];
     grs = (d3d_grs_fn)v[51];
     st = (d3d_tex_fn)v[61];
+    gt = (d3d_gtex_fn)v[60];
     tss = (d3d_tss_fn)v[63];
+    gtss = (d3d_gtss_fn)v[62];
+    str = (d3d_tr_fn)v[37];
+    gtr = (d3d_gtr_fn)v[38];
     vs = (d3d_vs_fn)v[76];
     up = (d3d_up_fn)v[72];
     /* interleave XYZ | normal | packed diffuse (from Mario material colors) | UV */
@@ -286,12 +308,20 @@ static void mario_draw(unsigned ntris) {
     grs(rdev, D3DRS_LIGHTING, &save_light);
     grs(rdev, D3DRS_ZENABLE, &save_z);
     grs(rdev, D3DRS_CULLMODE, &save_cull);
+    gtss(rdev, 0, D3DTSS_COLOROP, &save_top);
+    gtss(rdev, 0, D3DTSS_COLORARG1, &save_a1);
+    gtss(rdev, 0, D3DTSS_COLORARG2, &save_a2);
+    gt(rdev, 0, &save_tex);
+    gtr(rdev, D3DTS_WORLD, save_world);
+    gtr(rdev, D3DTS_VIEW, save_view);
+    gtr(rdev, D3DTS_PROJECTION, save_proj);
     g_draw_phase = "state";
     rs(rdev, D3DRS_LIGHTING, 0);
     rs(rdev, D3DRS_ZENABLE, 1);
     rs(rdev, D3DRS_CULLMODE, D3DCULL_NONE);
     tss(rdev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     tss(rdev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    str(rdev, D3DTS_WORLD, g_ident); /* entity phase leaves a stale world matrix */
     vs(rdev, D3D_FVF_MARIO);
     g_rc_vs = 0;
     st(rdev, 0, NULL);
@@ -306,7 +336,13 @@ static void mario_draw(unsigned ntris) {
             *(unsigned*)&g_draw[6], g_draw[7], g_draw[8]);
     }
     g_draw_phase = "restore";
-    st(rdev, 0, NULL);
+    str(rdev, D3DTS_WORLD, save_world);
+    str(rdev, D3DTS_VIEW, save_view);
+    str(rdev, D3DTS_PROJECTION, save_proj);
+    st(rdev, 0, (void*)save_tex);
+    tss(rdev, 0, D3DTSS_COLOROP, save_top);
+    tss(rdev, 0, D3DTSS_COLORARG1, save_a1);
+    tss(rdev, 0, D3DTSS_COLORARG2, save_a2);
     rs(rdev, D3DRS_CULLMODE, save_cull);
     rs(rdev, D3DRS_ZENABLE, save_z);
     rs(rdev, D3DRS_LIGHTING, save_light);
@@ -340,7 +376,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03f lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03g lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -402,6 +438,9 @@ public:
                 rs2 = (d3d_rs_fn)vv[50];
                 st2 = (d3d_tex_fn)vv[61];
                 st2(rd2, 0, NULL);
+                ((d3d_tss_fn)vv[63])(rd2, 0, D3DTSS_COLOROP, 4u);
+                ((d3d_tss_fn)vv[63])(rd2, 0, D3DTSS_COLORARG1, 2u);
+                ((d3d_tr_fn)vv[37])(rd2, D3DTS_WORLD, g_ident);
                 rs2(rd2, D3DRS_LIGHTING, 1);
                 rs2(rd2, D3DRS_ZENABLE, 0);
             }
