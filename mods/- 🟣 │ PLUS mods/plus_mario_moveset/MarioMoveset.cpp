@@ -420,7 +420,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v04a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v04b lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -567,9 +567,9 @@ public:
                    (g_api->IsKeyDown(DIK_LEFT)  ? 1.0f : 0.0f);
         float sy = (g_api->IsKeyDown(DIK_UP)   ? 1.0f : 0.0f) -
                    (g_api->IsKeyDown(DIK_DOWN) ? 1.0f : 0.0f);
-        /* camera-relative: loader view matrix row2 = camera forward (XZ) */
+        /* camera-relative: negative row2 = camera forward (verified inverted) */
         if (g_pass_vm_ok) {
-            float fx = g_pass_vm[2], fz = g_pass_vm[10];
+            float fx = -g_pass_vm[2], fz = -g_pass_vm[10];
             float len = fx * fx + fz * fz;
             if (len > 0.0001f) {
                 len = sqrtf(len);
@@ -632,10 +632,22 @@ public:
 
         if (g_drive_ball) {
             char* b = (char*)ball;
+            float dx, dy, dz;
             mario_ride_apply(ball);
-            /* glue anchor to Mario's torso; kill self-motion */
+            /* resync: game respawned the anchor (death) far from Mario ->
+             * recreate Mario at the anchor instead of leaving him behind */
+            dx = ball->pos_x - st.position[0];
+            dy = ball->pos_y - (st.position[1] + 10.0f);
+            dz = ball->pos_z - st.position[2];
+            if (dx * dx + dy * dy + dz * dz > 1000000.0f) {
+                sm64_mario_delete(g_mario_id);
+                g_mario_id = sm64_mario_create(ball->pos_x, ball->pos_y + 50.0f, ball->pos_z);
+                con("[Mario] RESPAWN id=%d at ball", (int)g_mario_id);
+                return;
+            }
+            /* glue anchor to Mario's feet; kill self-motion */
             ball->pos_x = st.position[0];
-            ball->pos_y = st.position[1] + 80.0f;
+            ball->pos_y = st.position[1] + 10.0f;
             ball->pos_z = st.position[2];
             ball->prev_pos_x = ball->pos_x;
             ball->prev_pos_y = ball->pos_y;
