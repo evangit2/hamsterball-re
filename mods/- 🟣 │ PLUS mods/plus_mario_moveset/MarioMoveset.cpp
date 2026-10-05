@@ -84,6 +84,7 @@ static void* g_mario_devtex = NULL;
 static int    g_mario_tex_ok = 0;
 static unsigned g_draw_count = 0;
 static unsigned g_last_tris = 0;
+static const char* g_draw_phase = "none";
 static bool g_tick_dead = false;
 
 /* interleaved XYZ|N|UV, max tris per tick */
@@ -234,8 +235,10 @@ static void mario_draw(unsigned ntris) {
     unsigned save_light = 1, save_z = 0, save_cull = 0;
     unsigned i, t;
     if (ntris == 0 || ntris > MARIO_DRAW_TRIS) return;
+    g_draw_phase = "rdev";
     rdev = mario_rdev();
     if (!rdev || IsBadReadPtr(*(void**)rdev, 4)) return;
+    g_draw_phase = "upload";
     mario_upload_tex(rdev);
     v = *(void***)rdev;
     rs = (d3d_rs_fn)v[50];
@@ -259,9 +262,11 @@ static void mario_draw(unsigned ntris) {
         }
     }
     /* save entry state, draw fullbright textured, restore */
+    g_draw_phase = "save";
     grs(rdev, D3DRS_LIGHTING, &save_light);
     grs(rdev, D3DRS_ZENABLE, &save_z);
     grs(rdev, D3DRS_CULLMODE, &save_cull);
+    g_draw_phase = "state";
     rs(rdev, D3DRS_LIGHTING, 0);
     rs(rdev, D3DRS_ZENABLE, 1);
     rs(rdev, D3DRS_CULLMODE, D3DCULL_NONE);
@@ -270,7 +275,9 @@ static void mario_draw(unsigned ntris) {
     tss(rdev, 0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
     vs(rdev, D3D_FVF_MARIO);
     st(rdev, 0, g_mario_devtex);
+    g_draw_phase = "draw";
     up(rdev, D3DPT_TRIANGLELIST, ntris, g_draw, 32);
+    g_draw_phase = "restore";
     st(rdev, 0, NULL);
     rs(rdev, D3DRS_CULLMODE, save_cull);
     rs(rdev, D3DRS_ZENABLE, save_z);
@@ -305,7 +312,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03d lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03e lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -347,11 +354,32 @@ public:
 #ifdef _MSC_VER
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             static bool logged = false;
+            void* rd2;
+            void** vv;
+            d3d_rs_fn rs2;
+            d3d_tex_fn st2;
             if (!logged) {
                 logged = true;
-                con("[Mario] DRAW FAULT code=0x%X: render disabled",
-                    (unsigned)GetExceptionCode());
+                con("[Mario] DRAW FAULT code=0x%X phase=%s: render disabled",
+                    (unsigned)GetExceptionCode(), g_draw_phase);
             }
+            /* best-effort state restore: our SetVertexShader/Texture may have
+             * stuck and would corrupt all later game draws (ntdll crash). */
+#ifdef _MSC_VER
+            __try {
+#endif
+            rd2 = mario_rdev();
+            if (rd2 && !IsBadReadPtr(*(void**)rd2, 4)) {
+                vv = *(void***)rd2;
+                rs2 = (d3d_rs_fn)vv[50];
+                st2 = (d3d_tex_fn)vv[61];
+                st2(rd2, 0, NULL);
+                rs2(rd2, D3DRS_LIGHTING, 1);
+                rs2(rd2, D3DRS_ZENABLE, 0);
+            }
+#ifdef _MSC_VER
+            } __except (EXCEPTION_EXECUTE_HANDLER) { }
+#endif
             g_last_tris = 0; /* stop drawing, keep ticking */
         }
 #endif
