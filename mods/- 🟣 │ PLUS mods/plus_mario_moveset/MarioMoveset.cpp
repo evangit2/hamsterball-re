@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <math.h>
 
 static void con(const char* fmt, ...); /* defined below, used by render code */
 
@@ -99,6 +100,37 @@ static const char* g_draw_phase = "none";
 static long g_rc_ct = -999, g_rc_lock = -999, g_rc_up = -999, g_rc_vs = -999, g_rc_st = -999;
 static int g_rc_logged = 0;
 static bool g_tick_dead = false;
+
+/* ride mode: ball becomes an invisible camera anchor glued to Mario */
+#define BALL_OFF_RADIUS 0x284
+#define BALL_OFF_GRAV   0x2A4
+#define BALL_OFF_ACCX   0x170
+#define BALL_OFF_ACCY   0x174
+#define BALL_OFF_ACCZ   0x178
+static bool g_ride_active = false;
+static float g_saved_radius = 26.0f;
+static float g_saved_grav = 5.0f;
+
+static void mario_ride_apply(Ball* ball) {
+    char* b = (char*)ball;
+    if (g_ride_active) return;
+    g_saved_radius = *(float*)(b + BALL_OFF_RADIUS);
+    g_saved_grav = *(float*)(b + BALL_OFF_GRAV);
+    *(float*)(b + BALL_OFF_RADIUS) = 0.01f; /* invisible anchor */
+    *(float*)(b + BALL_OFF_GRAV) = 0.0f;    /* no self-motion */
+    g_ride_active = true;
+    con("[Mario] RIDE on (r=%.1f g=%.1f saved)", g_saved_radius, g_saved_grav);
+}
+
+static void mario_ride_remove(Ball* ball) {
+    char* b;
+    if (!g_ride_active || !ball) return;
+    b = (char*)ball;
+    *(float*)(b + BALL_OFF_RADIUS) = g_saved_radius;
+    *(float*)(b + BALL_OFF_GRAV) = g_saved_grav;
+    g_ride_active = false;
+    con("[Mario] RIDE off (restored)");
+}
 
 /* interleaved XYZ|N|DIFFUSE|UV, max tris per tick (stride 36) */
 #define MARIO_DRAW_TRIS SM64_GEO_MAX_TRIANGLES
@@ -380,7 +412,7 @@ public:
         modApi->CreateToggleButton(btn, this);
 
         CustomButton drive("MARIO_DRIVE", "Mario Drives Ball");
-        drive.defaultState = false;
+        drive.defaultState = true;
         modApi->CreateToggleButton(drive, this);
 
         /* Remappable controls (Space is the pause key: never bind it). */
@@ -388,7 +420,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03h lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v04a lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -406,6 +438,8 @@ public:
 
     void onSceneEnd() override {
         if (g_mario_id >= 0) {
+            Ball* pb = g_api ? g_api->GetPlayer() : NULL;
+            mario_ride_remove(pb);
             sm64_mario_delete(g_mario_id);
             g_mario_id = -1;
             g_last_tris = 0;
@@ -533,8 +567,23 @@ public:
                    (g_api->IsKeyDown(DIK_LEFT)  ? 1.0f : 0.0f);
         float sy = (g_api->IsKeyDown(DIK_UP)   ? 1.0f : 0.0f) -
                    (g_api->IsKeyDown(DIK_DOWN) ? 1.0f : 0.0f);
-        in.camLookX = 0.0f;
-        in.camLookZ = 1.0f;
+        /* camera-relative: loader view matrix row2 = camera forward (XZ) */
+        if (g_pass_vm_ok) {
+            float fx = g_pass_vm[2], fz = g_pass_vm[10];
+            float len = fx * fx + fz * fz;
+            if (len > 0.0001f) {
+                len = sqrtf(len);
+                in.camLookX = fx / len;
+                in.camLookZ = fz / len;
+            } else { in.camLookX = 0.0f; in.camLookZ = 1.0f; }
+            {
+                static int cam_logged = 0;
+                if (!cam_logged) {
+                    cam_logged = 1;
+                    con("[Mario] CAM fwd=%.2f,%.2f", in.camLookX, in.camLookZ);
+                }
+            }
+        } else { in.camLookX = 0.0f; in.camLookZ = 1.0f; }
         in.stickX = sx;
         in.stickY = sy;
         in.buttonA = g_api->IsKeyDown(g_api->GetCustomControlKey("MARIO_A").dikCode) ? 1 : 0;
@@ -582,12 +631,20 @@ public:
         g_last_tris = geo.numTrianglesUsed;
 
         if (g_drive_ball) {
+            char* b = (char*)ball;
+            mario_ride_apply(ball);
+            /* glue anchor to Mario's torso; kill self-motion */
             ball->pos_x = st.position[0];
-            ball->pos_y = st.position[1];
+            ball->pos_y = st.position[1] + 80.0f;
             ball->pos_z = st.position[2];
-            ball->prev_pos_x = st.position[0];
-            ball->prev_pos_y = st.position[1];
-            ball->prev_pos_z = st.position[2];
+            ball->prev_pos_x = ball->pos_x;
+            ball->prev_pos_y = ball->pos_y;
+            ball->prev_pos_z = ball->pos_z;
+            *(float*)(b + BALL_OFF_ACCX) = 0.0f;
+            *(float*)(b + BALL_OFF_ACCY) = 0.0f;
+            *(float*)(b + BALL_OFF_ACCZ) = 0.0f;
+        } else {
+            mario_ride_remove(ball);
         }
 
         if ((++g_tick % 10) == 0 || g_tick < 5) {
