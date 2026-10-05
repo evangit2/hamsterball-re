@@ -86,6 +86,8 @@ typedef long (__stdcall *d3d_gtr_fn)(void* dev, unsigned state, float* m);
 #define D3DTSS_COLORARG2 3u
 
 static float g_ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+static float g_pass_vm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+static int g_pass_vm_ok = 0;
 
 typedef struct { int pitch; void* bits; } d3d_locked_t;
 
@@ -315,6 +317,15 @@ static void mario_draw(unsigned ntris) {
     gtr(rdev, D3DTS_WORLD, save_world);
     gtr(rdev, D3DTS_VIEW, save_view);
     gtr(rdev, D3DTS_PROJECTION, save_proj);
+    {
+        static int vm_cmp = 0;
+        if (!vm_cmp && g_pass_vm_ok) {
+            vm_cmp = 1;
+            con("[Mario] VM dev=%.2f,%.2f,%.2f,%.2f pass=%.2f,%.2f,%.2f,%.2f",
+                save_view[0], save_view[1], save_view[2], save_view[3],
+                g_pass_vm[0], g_pass_vm[1], g_pass_vm[2], g_pass_vm[3]);
+        }
+    }
     g_draw_phase = "state";
     rs(rdev, D3DRS_LIGHTING, 0);
     rs(rdev, D3DRS_ZENABLE, 1);
@@ -322,6 +333,7 @@ static void mario_draw(unsigned ntris) {
     tss(rdev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     tss(rdev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
     str(rdev, D3DTS_WORLD, g_ident); /* entity phase leaves a stale world matrix */
+    if (g_pass_vm_ok) str(rdev, D3DTS_VIEW, g_pass_vm); /* loader view beats stale device view */
     vs(rdev, D3D_FVF_MARIO);
     g_rc_vs = 0;
     st(rdev, 0, NULL);
@@ -376,7 +388,7 @@ public:
         modApi->RegisterCustomControl("MARIO_B", CustomControl(DIK_LCTRL));
         modApi->RegisterCustomControl("MARIO_Z", CustomControl(DIK_X));
 
-        con("[Mario] INIT mod=v03g lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
+        con("[Mario] INIT mod=v03h lshift=A lctrl=B X=Z, all remappable (ROM loads lazily at first tick)");
         /* ROM + global_init deferred to first ball tick: if the game dies
          * before any level loads, our engine code never ran. */
     }
@@ -405,9 +417,18 @@ public:
 
     void onRenderApply(void* this_ptr, float* viewMatrix) override {
         Scene* sc;
-        (void)this_ptr; (void)viewMatrix;
+        (void)this_ptr;
         if (!g_enabled || g_mario_id < 0 || g_last_tris == 0) return;
         if (!g_api) return;
+        if (viewMatrix) {
+            int k;
+            for (k = 0; k < 16; k++) g_pass_vm[k] = viewMatrix[k];
+            if (!g_pass_vm_ok) {
+                g_pass_vm_ok = 1;
+                con("[Mario] VM pass=%.2f,%.2f,%.2f,%.2f",
+                    viewMatrix[0], viewMatrix[1], viewMatrix[2], viewMatrix[3]);
+            }
+        }
         sc = g_api->GetScene();
         if (!sc) return;
         if (*(unsigned char*)((char*)sc + 0x874)) return; /* paused: stages dead */
