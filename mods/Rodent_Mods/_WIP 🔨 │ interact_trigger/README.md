@@ -1,4 +1,4 @@
-# interact_trigger (v01 probe)
+# interact_trigger (v02 toggle)
 
 E-key interact system probe for the hub world.
 
@@ -7,9 +7,11 @@ E-key interact system probe for the hub world.
 1. Touch a platform whose S6 MeshBuffer name starts with `N:TRIGGER`
    (prefix match, so `N:TRIGGER1`, `N:TRIGGER2`… all work) — arms the trigger
    for 1.5s.
-2. Press **E** (`VK 0x45`, rising edge) while armed:
-   - that platform's materials go white (diffuse + ambient RGB = 1, alpha kept)
-   - one line is appended to `interact_trigger.txt` in the game folder
+2. Press **E** (`VK 0x45`, rising edge) while armed — toggles:
+   - off → white: snapshot original materials, set diffuse + ambient RGB = 1,
+     append `ACTIVATE …` to `interact_trigger.txt`
+   - on → restored: write back the snapshot byte-for-byte,
+     append `DEACTIVATE …`
    - 2s cooldown before it can fire again
 
 ## Files
@@ -26,7 +28,8 @@ Drive onto it, then press E while touching it.
 
 ## Notes
 
-- v01 is one-way (white stays white). Reset is a future result-mechanic hook.
+- Toggle with per-platform snapshots (up to 16 platforms, own heap).
+  Snapshots drop on board change (warp/load = new MeshBuffers).
 - Pause (`board+0x874`), goal (`board+0xCD0`), quit (`App+0x159`) gated.
 - Proven patterns only: DCE `0x40C5D0` 8B stub (ice/portal), tick `0x46C1F1`
   5B (warp v8.5), material walk `MB+0x24/+0x28` stride `0x50` (ice_mod).

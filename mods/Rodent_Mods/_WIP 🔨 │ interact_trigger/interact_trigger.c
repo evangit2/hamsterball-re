@@ -1,10 +1,11 @@
 /*
- * interact_trigger v01 — E-key interact probe for hub world
+ * interact_trigger v02 — E-key interact probe for hub world
  *
  * Concept: touching a platform named N:TRIGGER (S6 MeshBuffer name, prefix
  * match so N:TRIGGER1, N:TRIGGER2... all work) arms the trigger. Pressing E
- * (VK 0x45, rising edge) while armed turns that platform's materials white
- * and appends one line to interact_trigger.txt in the game folder.
+ * (VK 0x45, rising edge) while armed toggles that platform white <-> its
+ * original colors, and appends one line to interact_trigger.txt.
+ * First whiten snapshots the original material rows; toggle restores them.
  *
  * Provenance (all patterns copied from shipping RodentRacer mods):
  *   - BASS proxy exports + load_real_bass + DllMain/CreateThread/Sleep(2000)
@@ -63,15 +64,16 @@ static void diag_logf(const char *fmt, ...) {
     diag_log(buf);
 }
 
-/* Activation record: one line per E-press, game folder, append-only */
-static void txt_record(const char *name, DWORD mb, float bx, float by, float bz) {
+/* Trigger record: one line per E-press, game folder, append-only */
+static void txt_record(const char *action, const char *name, DWORD mb, float bx, float by, float bz) {
     HANDLE hFile;
     char buf[256];
     int len;
     if (g_txtPath[0] == '\0') return;
     len = _snprintf(buf, sizeof(buf) - 1,
-        "ACTIVATE name=%s mb=0x%08X ball=(%.1f,%.1f,%.1f) tick=%u\r\n",
-        name ? name : "?", (unsigned)mb, bx, by, bz, (unsigned)GetTickCount());
+        "%s name=%s mb=0x%08X ball=(%.1f,%.1f,%.1f) tick=%u\r\n",
+        action ? action : "ACTIVATE", name ? name : "?",
+        (unsigned)mb, bx, by, bz, (unsigned)GetTickCount());
     if (len <= 0) return;
     buf[sizeof(buf) - 1] = 0;
     hFile = CreateFileA(g_txtPath,
@@ -238,16 +240,26 @@ static void load_real_bass(void)
 #define VK_E                 0x45
 #define TOUCH_WINDOW_MS      1500
 #define COOLDOWN_MS          2000
+#define MAX_TRIGS            16
 
 /* ============================================================
- * State
+ * State — per-platform color memory
  * ============================================================ */
+
+typedef struct {
+    DWORD mb;          /* MeshBuffer* (valid for current board only) */
+    DWORD matCount;
+    float *saved;      /* malloc'd copy of original rows (matCount * 0x50) */
+    int white;         /* 1 = currently showing white */
+} TrigEntry;
+
+static TrigEntry g_trigs[MAX_TRIGS];
+static DWORD g_lastBoard = 0;
 
 static DWORD g_triggerMb = 0;        /* MeshBuffer* of last N:TRIGGER touch */
 static DWORD g_touchMs = 0;          /* GetTickCount() at last touch */
 static DWORD g_cooldownUntil = 0;
 static int   g_ePrev = 0;
-static int   g_whiteLogged = 0;
 
 /* ============================================================
  * Helpers
@@ -262,33 +274,92 @@ static int GetApp(void) {
     return *(int*)APP_PTR;
 }
 
-/* Turn one MeshBuffer's materials white (diffuse + ambient RGB = 1).
- * Layout from ice_mod: MB+0x24 count, MB+0x28 float array, stride 0x50,
- * diffuse RGBA at +0x04, ambient RGBA at +0x14. Alpha untouched. */
-static void set_mb_white(DWORD mb) {
+/* Validate one MeshBuffer's material table. Layout from ice_mod:
+ * MB+0x24 count, MB+0x28 float array, stride 0x50,
+ * diffuse RGBA at +0x04, ambient RGBA at +0x14. */
+static int trig_mats(DWORD mb, DWORD *countOut, float **matsOut) {
+    DWORD matCount;
+    float *mats;
+    if (!is_valid_ptr(mb)) return 0;
+    if (IsBadReadPtr((void*)(mb + 0x28), 4)) return 0;
+    matCount = *(DWORD*)((char*)mb + 0x24);
+    mats = *(float**)((char*)mb + 0x28);
+    if (!mats || matCount == 0 || matCount > 1024) return 0;
+    if (IsBadReadPtr((void*)mats, matCount * 0x50)) return 0;
+    *countOut = matCount;
+    *matsOut = mats;
+    return 1;
+}
+
+static TrigEntry *trig_find(DWORD mb) {
+    int i;
+    for (i = 0; i < MAX_TRIGS; i++)
+        if (g_trigs[i].mb == mb) return &g_trigs[i];
+    return NULL;
+}
+
+/* First touch of a platform: snapshot original rows (own heap). */
+static TrigEntry *trig_get(DWORD mb) {
+    TrigEntry *e = trig_find(mb);
+    DWORD matCount;
+    float *mats;
+    int i;
+    if (e) return e;
+    if (!trig_mats(mb, &matCount, &mats)) return NULL;
+    for (i = 0; i < MAX_TRIGS; i++) {
+        if (g_trigs[i].mb == 0) {
+            e = &g_trigs[i];
+            e->saved = (float*)malloc(matCount * 0x50);
+            if (!e->saved) return NULL;
+            memcpy(e->saved, mats, matCount * 0x50);
+            e->mb = mb;
+            e->matCount = matCount;
+            e->white = 0;
+            diag_logf("snapshot: mb=0x%08X mats=%u dif0=(%.2f,%.2f,%.2f)",
+                (unsigned)mb, (unsigned)matCount, mats[1], mats[2], mats[3]);
+            return e;
+        }
+    }
+    return NULL;  /* table full: refuse rather than whiten blind */
+}
+
+static void trig_whiten(TrigEntry *e) {
     DWORD matCount;
     float *mats;
     DWORD j;
-    if (!is_valid_ptr(mb)) return;
-    if (IsBadReadPtr((void*)(mb + 0x28), 4)) return;
-    matCount = *(DWORD*)((char*)mb + 0x24);
-    mats = *(float**)((char*)mb + 0x28);
-    if (!mats || matCount == 0 || matCount > 1024) return;
-    if (IsBadReadPtr((void*)mats, matCount * 0x50)) return;
+    if (!e || !trig_mats(e->mb, &matCount, &mats)) return;
+    if (matCount != e->matCount) return;  /* layout changed: don't touch */
     for (j = 0; j < matCount; j++) {
         float *m = mats + j * (0x50 / 4);
         if (IsBadReadPtr((void*)m, 0x50)) continue;
-        if (!g_whiteLogged) {
-            diag_logf("white: mat%u before dif=(%.2f,%.2f,%.2f) amb=(%.2f,%.2f,%.2f)",
-                (unsigned)j, m[1], m[2], m[3], m[5], m[6], m[7]);
-        }
         m[1] = 1.0f; m[2] = 1.0f; m[3] = 1.0f;   /* diffuse RGB */
         m[5] = 1.0f; m[6] = 1.0f; m[7] = 1.0f;   /* ambient RGB */
     }
-    if (!g_whiteLogged) {
-        g_whiteLogged = 1;
-        diag_logf("white: mb=0x%08X mats=%u set to white", (unsigned)mb, (unsigned)matCount);
+    e->white = 1;
+}
+
+static void trig_restore(TrigEntry *e) {
+    DWORD matCount;
+    float *mats;
+    if (!e || !e->saved) return;
+    if (!trig_mats(e->mb, &matCount, &mats)) return;
+    if (matCount != e->matCount) return;
+    memcpy(mats, e->saved, matCount * 0x50);
+    e->white = 0;
+}
+
+/* Board changed (warp / level load) = new MeshBuffers: drop snapshots. */
+static void trig_reset_board(DWORD board) {
+    int i;
+    if (board == g_lastBoard) return;
+    for (i = 0; i < MAX_TRIGS; i++) {
+        if (g_trigs[i].saved) { free(g_trigs[i].saved); g_trigs[i].saved = NULL; }
+        g_trigs[i].mb = 0;
+        g_trigs[i].matCount = 0;
+        g_trigs[i].white = 0;
     }
+    g_triggerMb = 0;
+    g_lastBoard = board;
 }
 
 /* ============================================================
@@ -320,7 +391,7 @@ void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
 }
 
 /* ============================================================
- * Tick handler — E edge + whiten + record
+ * Tick handler — E edge + toggle + record
  * ============================================================ */
 
 static void tick_handler(void) {
@@ -330,6 +401,7 @@ static void tick_handler(void) {
     float bx, by, bz;
     DWORD namePtr;
     const char *tname;
+    TrigEntry *entry;
 
     app = GetApp();
     if (!app) return;
@@ -349,6 +421,8 @@ static void tick_handler(void) {
     if (*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG)) != 0) return;  /* paused */
     if (IsBadReadPtr((void*)(board + BOARD_GOAL_REACHED), 1)) return;
     if (*((char*)board + BOARD_GOAL_REACHED) != 0) return;
+
+    trig_reset_board((DWORD)board);
 
     if (IsBadReadPtr((void*)(board + BOARD_BALLDATA), 4)) return;
     ballData = *(int*)((char*)board + BOARD_BALLDATA);
@@ -384,9 +458,20 @@ static void tick_handler(void) {
     if (namePtr && !IsBadReadPtr((void*)namePtr, 10))
         tname = (const char*)namePtr;
 
-    set_mb_white(g_triggerMb);
-    txt_record(tname, g_triggerMb, bx, by, bz);
-    diag_logf("INTERACT mb=0x%08X ball=(%.1f,%.1f,%.1f)", (unsigned)g_triggerMb, bx, by, bz);
+    entry = trig_get(g_triggerMb);
+    if (!entry) {
+        diag_logf("E: no slot for mb=0x%08X (table full or bad mats)", (unsigned)g_triggerMb);
+        return;
+    }
+    if (entry->white) {
+        trig_restore(entry);
+        txt_record("DEACTIVATE", tname, g_triggerMb, bx, by, bz);
+        diag_logf("RESTORE mb=0x%08X ball=(%.1f,%.1f,%.1f)", (unsigned)g_triggerMb, bx, by, bz);
+    } else {
+        trig_whiten(entry);
+        txt_record("ACTIVATE", tname, g_triggerMb, bx, by, bz);
+        diag_logf("INTERACT mb=0x%08X ball=(%.1f,%.1f,%.1f)", (unsigned)g_triggerMb, bx, by, bz);
+    }
 }
 
 /* ============================================================
@@ -502,7 +587,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     Sleep(2000);
     build_dce_hook();
     build_tick_hook();
-    diag_log("[interact_trigger v01] hooks installed. Touch N:TRIGGER + E.");
+    diag_log("[interact_trigger v02] hooks installed. Touch N:TRIGGER + E toggles.");
     return 0;
 }
 
@@ -523,7 +608,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== INTERACT_TRIGGER v01 LOADED ===");
+        diag_log("=== INTERACT_TRIGGER v02 LOADED ===");
         diag_log("INIT log=interact_trigger.log txt=interact_trigger.txt");
         load_real_bass();
         diag_logf("bass_real.dll handle: 0x%08X", (unsigned)g_hRealBass);
