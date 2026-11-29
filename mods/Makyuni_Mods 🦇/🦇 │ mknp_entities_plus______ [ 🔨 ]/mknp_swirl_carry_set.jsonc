@@ -1,0 +1,8 @@
+mknp_swirl_carry_set = carry tuning for mknp_entities_plus v1az+.
+Re-read every level load. Missing file or key = default. All ints.
+{
+    "radius": 150,
+    "height": 60,
+    "direction": 0,
+    "enabled": 1
+}
