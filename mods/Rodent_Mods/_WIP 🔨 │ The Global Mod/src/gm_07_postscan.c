@@ -390,8 +390,15 @@ static void SkySceneTails(void *board, void *ext) {
      * fn writes 12 ZERO bytes to outbuf and returns outbuf (non-null), so
      * the old res-guard passed and zeroed +0x4378/7C/80 on every level
      * without a CLOUDSCAPE S1 (all 14 others — Tower's windmill mesh+pos
-     * among them). Presence-gate on the S1 itself and fill from it; no
-     * native call, miss = no-op. */
+     * among them). Fully S1-driven: (1) presence check — FEAT_CLOUDSCAPE was set by
+     * ScanS1AndAutoEnable only if this board's S1 has a CLOUDSCAPE ref,
+     * so boards without clouds skip without even walking S1; (2) dynamic
+     * lookup — FindS1Position reads the coords from this level's own S1,
+     * no slot gate, no native call (native 0x4605E0 writes 12 zero bytes
+     * on name-miss and returns non-null — ROW 28 clobberer, never call
+     * it here); miss = no-op. (3) placement — fixed native consumer
+     * slots by necessity: the Sky render reads exactly +0x4378/7C/80. */
+    if (!(GetBoardFeat(board) & FEAT_CLOUDSCAPE)) return;
     if (!BoardHasOffset(board, 0x4378, 12)) { SkyDiag("SKY-CLOUDPOS nooff"); return; }
     {
         float cp[3];
@@ -399,7 +406,10 @@ static void SkySceneTails(void *board, void *ext) {
             *(float *)((char *)board + 0x4378) = cp[0];
             *(float *)((char *)board + 0x437C) = cp[1];
             *(float *)((char *)board + 0x4380) = cp[2];
-            SkyDiag("SKY-CLOUDPOS filled");
+            { char cpl[128];
+              wsprintfA(cpl, "SKY-CLOUDPOS filled x=%d y=%d z=%d",
+                (int)cp[0], (int)cp[1], (int)cp[2]);
+              Gm_LogSkip(cpl); }
         }
     }
 }
@@ -650,6 +660,9 @@ static void ScanS1AndAutoEnable(void *board, void *ext, void *meshWorld) {
         }
         if (my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
             S1EnsureSprite(board, ext, REND_SKY_SPRITE, "textures\\clouds.png");
+            /* Presence bit for SkySceneTails: the cloudpos fill runs
+             * only on boards whose S1 actually has a CLOUDSCAPE ref. */
+            OrBoardFeat(board, FEAT_CLOUDSCAPE);
         }
         // Option B: every N:/E: S1 ref auto-enables its collision event for this board
         if ((name[0]=='N' || name[0]=='E') && name[1]==':') {
