@@ -385,36 +385,20 @@ static void SkySceneTails(void *board, void *ext) {
     /* CLOUDSCAPE mesh ref (native 0x4109FE-0x410A2C, binary-verified):
      * fills board+0x4378/7C/80 with the CLOUDSCAPE mesh node position.
      * Without it the cloud sprite draws at (0,0,0) — a near white quad that
-     * reads as fog way too close. Native shape: ECX=meshWorld,
-     * push(0, "CLOUDSCAPE", outbuf), callee cleans 12 (ret $0xC).
-     * MinGW __thiscall is caller-clean (that mismatch was the 2026-11-16
-     * postscan crash), so hand-rolled asm with NO caller cleanup. */
+     * reads as fog way too close.
+     * ROW 28 ROOT CAUSE (objdump 0x4605E0-0x460698): on name-MISS the native
+     * fn writes 12 ZERO bytes to outbuf and returns outbuf (non-null), so
+     * the old res-guard passed and zeroed +0x4378/7C/80 on every level
+     * without a CLOUDSCAPE S1 (all 14 others — Tower's windmill mesh+pos
+     * among them). Presence-gate on the S1 itself and fill from it; no
+     * native call, miss = no-op. */
     if (!BoardHasOffset(board, 0x4378, 12)) { SkyDiag("SKY-CLOUDPOS nooff"); return; }
-    /* Native copies unconditionally (only skips if res==dest) — no
-     * nonzero guard (garbage denormals would falsely trip it). */
     {
-        char outbuf[32];
-        void *res = 0;
-        const char *cname = "CLOUDSCAPE";
-        void *fn = (void *)(g_moduleBase + 0x605E0);
-        DWORD mw = meshWorld;
-        int k;
-        for (k = 0; k < 32; k++) outbuf[k] = 0;
-        __asm__ volatile (
-            "pushl $0\n\t"
-            "pushl %[name]\n\t"
-            "pushl %[out]\n\t"
-            "movl %[mw], %%ecx\n\t"
-            "call *%[fn]\n\t"
-            : "=a" (res)
-            : [mw] "r" (mw), [out] "r" (outbuf),
-              [name] "r" (cname), [fn] "r" (fn)
-            : "ecx", "edx", "memory");
-        if (res && res != (void *)((char *)board + 0x4378) &&
-            !IsBadReadPtr(res, 12)) {
-            *(DWORD *)((char *)board + 0x4378) = *(DWORD *)res;
-            *(DWORD *)((char *)board + 0x437C) = *((DWORD *)res + 1);
-            *(DWORD *)((char *)board + 0x4380) = *((DWORD *)res + 2);
+        float cp[3];
+        if (FindS1Position((void *)meshWorld, "CLOUDSCAPE", cp)) {
+            *(float *)((char *)board + 0x4378) = cp[0];
+            *(float *)((char *)board + 0x437C) = cp[1];
+            *(float *)((char *)board + 0x4380) = cp[2];
             SkyDiag("SKY-CLOUDPOS filled");
         }
     }
