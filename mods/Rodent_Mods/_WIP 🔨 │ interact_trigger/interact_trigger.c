@@ -1,11 +1,16 @@
 /*
- * interact_trigger v02 — E-key interact probe for hub world
+ * interact_trigger v03diag — E-key interact DIAGNOSTIC for hub world
  *
- * Concept: touching a platform named N:TRIGGER (S6 MeshBuffer name, prefix
- * match so N:TRIGGER1, N:TRIGGER2... all work) arms the trigger. Pressing E
- * (VK 0x45, rising edge) while armed toggles that platform white <-> its
- * original colors, and appends one line to interact_trigger.txt.
- * First whiten snapshots the original material rows; toggle restores them.
+ * Status: touch layer under test. This build is READ-ONLY toward the
+ * game (logs + census only; no material writes, no physics writes):
+ *  - per-frame census via Scene_CollectByNameFilter(0x4602F0):
+ *    logs every N:GOAL / N:TRIGGER<n> / N:BUMPER<n> mesh with its
+ *    material pointer (sharing verdict comes from these lines)
+ *  - logs + records EVERY E press (E_IDLE/E_ARMED + ball pos)
+ *  - bumper-style touch hooks installed (silent until contacts dispatch)
+ * Concept (pending sharing verdict): touching a platform named
+ * N:TRIGGER<n> arms its number group (like native bumpers: all
+ * N:TRIGGER1 toggle as one); E toggles white <-> snapshot restore.
  *
  * Provenance (all patterns copied from shipping RodentRacer mods):
  *   - BASS proxy exports + load_real_bass + DllMain/CreateThread/Sleep(2000)
@@ -255,11 +260,17 @@ typedef struct {
 
 static TrigEntry g_trigs[MAX_TRIGS];
 static DWORD g_lastBoard = 0;
+static DWORD g_dumpedBoard = 0;   /* board already successfully dumped */
+static DWORD g_dumpTick = 0;      /* throttle dump retries */
 
 static DWORD g_triggerMb = 0;        /* MeshBuffer* of last N:TRIGGER touch */
+static int   g_triggerNum = 0;
 static DWORD g_touchMs = 0;          /* GetTickCount() at last touch */
 static DWORD g_cooldownUntil = 0;
 static int   g_ePrev = 0;
+static DWORD g_dceN = 0;             /* total DCE calls (liveness) */
+static DWORD g_smb[64];              /* unique MBs sampled via DCE */
+static int   g_smbN = 0;
 
 /* ============================================================
  * Helpers
@@ -348,6 +359,159 @@ static void trig_restore(TrigEntry *e) {
     e->white = 0;
 }
 
+/* Diag (read-only): find the static MeshBuffer table.
+ * Object A = *(board+0x8AC) has small ints at +0x20..+0x2C (all 8),
+ * so probe WIDE: log header dwords +0x00..+0x2C and test every
+ * pointer-sized field +0x30..+0x100 as a candidate MB* array
+ * (MB-likeness = +0x864 name). Also log board vtable[29] to identify
+ * this board's dispatcher. No game writes. */
+static int mb_like(DWORD mb, char *nmbuf) {
+    DWORD np;
+    int k;
+    if (!is_valid_ptr(mb)) return 0;
+    if (IsBadReadPtr((void*)(mb + 0x864), 4)) return 0;
+    np = *(DWORD*)((char*)mb + 0x864);
+    if (!np || IsBadReadPtr((void*)np, 32)) return 0;
+    if (!((char*)np)[0]) return 0;
+    if (nmbuf) {
+        for (k = 0; k < 31 && ((char*)np)[k]; k++) nmbuf[k] = ((char*)np)[k];
+        nmbuf[k] = 0;
+    }
+    return 1;
+}
+
+static int probe_array(DWORD base, DWORD off, const char *tag) {
+    DWORD arr;
+    int ok = 0, i;
+    char nb[32];
+    if (!is_valid_ptr(base)) return 0;
+    if (IsBadReadPtr((void*)(base + off), 4)) return 0;
+    arr = *(DWORD*)((char*)base + off);
+    if (!is_valid_ptr(arr)) return 0;
+    if (IsBadReadPtr((void*)arr, 16)) return 0;
+    for (i = 0; i < 4; i++) {
+        DWORD mb;
+        if (IsBadReadPtr((void*)(arr + i * 4), 4)) break;
+        mb = *(DWORD*)(arr + i * 4);
+        nb[0] = 0;
+        if (mb_like(mb, nb)) {
+            diag_logf("mbdump: %s+0x%X[%d] mb=0x%08X name=%s", tag, (unsigned)off, i, (unsigned)mb, nb);
+            ok++;
+        } else {
+            break;
+        }
+    }
+    return ok;
+}
+
+/* Diag (read-only except Collect's own game-heap appends): enumerate the
+ * level's MeshBuffers with the game's own Scene_CollectByNameFilter
+ * (0x4602F0, __thiscall ECX=this, stack [filter][outlist], RET 8).
+ * Ctor-proven call shape: ECX=*(board+0x8AC). Empty filter = prefix-match
+ * everything = full census. Outlist = our own zeroed AthenaList-compatible
+ * struct (Append self-inits from count=0 via game allocator).
+ * Answers: MB names + material pointers (sharing analysis) with zero
+ * guessing about table layouts. */
+static BYTE g_mblist[0x420];
+static DWORD g_collectedBoard = 0;
+
+static void call_collect(DWORD thisObj, const char *filter, void *outlist) {
+    __asm__ volatile (
+        "push %2\n\t"
+        "push %1\n\t"
+        "mov %0, %%ecx\n\t"
+        "call *%3\n\t"
+        : : "r"(thisObj), "r"(filter), "r"(outlist), "r"((DWORD)0x4602F0)
+        : "ecx", "memory");
+}
+
+static int dump_all_mbs(DWORD board) {
+    DWORD thisObj;
+    DWORD count, i;
+    DWORD *items;
+    int logged = 0;
+    if (!is_valid_ptr(board)) return 0;
+    if (g_collectedBoard == (DWORD)board) return 1;  /* latched (even if 0) */
+    if (IsBadReadPtr((void*)(board + 0x8AC), 4)) return 0;
+    thisObj = *(DWORD*)((char*)board + 0x8AC);
+    if (!is_valid_ptr(thisObj)) { diag_log("mbdump: bad this"); return 0; }
+    memset(g_mblist, 0, sizeof(g_mblist));
+    /* Collect rule (RE'd): mesh NAME must be a prefix of the filter, so
+     * "N:TRIGGER1" matches exactly that mesh; loop 1..9 for numbers.
+     * Roots: board+0x8AC (level, ctor-proven) + App+0x8AC. */
+    {
+        static const char *filters[] = {
+            "N:GOAL", "N:TRIGGER",
+            "N:TRIGGER1", "N:TRIGGER2", "N:TRIGGER3",
+            "N:TRIGGER4", "N:TRIGGER5", "N:TRIGGER6",
+            "N:TRIGGER7", "N:TRIGGER8", "N:TRIGGER9",
+            "N:BUMPER1", "N:BUMPER2", "N:BUMPER3", "N:BUMPER4",
+            "N:BUMPER5", "N:BUMPER6", "N:BUMPER7", "N:BUMPER8",
+            0
+        };
+        DWORD roots[2];
+        int ri, fi;
+        roots[0] = thisObj;
+        roots[1] = 0;
+        {
+            DWORD app = GetApp();
+            if (app && !IsBadReadPtr((void*)(app + 0x8AC), 4))
+                roots[1] = *(DWORD*)((char*)app + 0x8AC);
+        }
+        diag_logf("mbdump: roots R0=0x%08X R1=0x%08X", (unsigned)roots[0], (unsigned)roots[1]);
+        for (ri = 0; ri < 2; ri++) {
+            if (!is_valid_ptr(roots[ri])) continue;
+            if (IsBadReadPtr((void*)(roots[ri] + 0x430), 4)) {
+                diag_logf("mbdump: R%d unread", ri);
+                continue;
+            }
+            for (fi = 0; filters[fi]; fi++)
+                call_collect(roots[ri], filters[fi], g_mblist);
+        }
+    }
+    if (IsBadReadPtr((void*)(g_mblist + 0x04), 0x40C)) { diag_log("mbdump: bad list"); return 0; }
+    count = *(DWORD*)(g_mblist + 0x04);
+    items = *(DWORD**)(g_mblist + 0x40C);
+    diag_logf("mbdump: board=0x%08X collected=%u", (unsigned)board, (unsigned)count);
+    if (count == 0 || count > 4096 || !items) return 0;
+    if (IsBadReadPtr((void*)items, 4)) return 0;
+    g_collectedBoard = (DWORD)board;
+    for (i = 0; i < count; i++) {
+        DWORD mb, namePtr, matCount;
+        float *mats;
+        char nb[32];
+        int k, dup;
+        if (IsBadReadPtr((void*)(items + i), 4)) break;
+        mb = items[i];
+        dup = 0;
+        for (k = 0; k < (int)i; k++) {
+            DWORD prev;
+            if (IsBadReadPtr((void*)(items + k), 4)) break;
+            prev = items[k];
+            if (prev == mb) { dup = 1; break; }
+        }
+        if (dup) continue;
+        if (!is_valid_ptr(mb)) continue;
+        if (IsBadReadPtr((void*)(mb + 0x28), 4)) continue;
+        matCount = *(DWORD*)((char*)mb + 0x24);
+        mats = *(float**)((char*)mb + 0x28);
+        nb[0] = 0;
+        if (!IsBadReadPtr((void*)(mb + 0x864), 4)) {
+            namePtr = *(DWORD*)((char*)mb + 0x864);
+            if (namePtr && !IsBadReadPtr((void*)namePtr, 32)) {
+                const char *nm = (const char*)namePtr;
+                for (k = 0; k < 31 && nm[k]; k++) nb[k] = nm[k];
+                nb[k] = 0;
+            }
+        }
+        diag_logf("mb %u mb=0x%08X mats=0x%08X nmat=%u name=%s",
+            (unsigned)i, (unsigned)mb, (unsigned)mats, (unsigned)matCount, nb);
+        logged++;
+    }
+    diag_logf("mbdump: done logged=%d", logged);
+    return logged;
+}
+
 /* Board changed (warp / level load) = new MeshBuffers: drop snapshots. */
 static void trig_reset_board(DWORD board) {
     int i;
@@ -360,18 +524,27 @@ static void trig_reset_board(DWORD board) {
     }
     g_triggerMb = 0;
     g_lastBoard = board;
+    g_dumpedBoard = 0;   /* re-dump when the fresh board populates */
+    g_smbN = 0;           /* MB pointers die with the board */
 }
 
 /* ============================================================
- * DCE handler — arms on N:TRIGGER touch
- * DCE is __thiscall: ECX=board, stack [ball, collEntry], RET 0x8
- * ============================================================ */
+ /* Touch handler — arms on N:TRIGGER contact + samples MBs.
+  * Called from both contact-loop sites with (board, ball, item):
+  * item[0]=MeshBuffer, item[4]=sceneobj (name at +0x864). */
 
-void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
+void __cdecl touch_handler(DWORD board, DWORD ball, DWORD collEntry) {
     DWORD *pair;
     DWORD mb;
     DWORD namePtr;
     const char *name;
+    int i, known;
+    DWORD matCount;
+    float *mats;
+    g_dceN++;
+    if ((g_dceN % 600) == 1)
+        diag_logf("touch alive n=%u board=0x%08X ball=0x%08X item=0x%08X",
+            (unsigned)g_dceN, (unsigned)board, (unsigned)ball, (unsigned)collEntry);
     (void)board;
     if (!is_valid_ptr(ball)) return;
     if (IsBadReadPtr((void*)ball, 0x300)) return;
@@ -385,6 +558,20 @@ void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
     if (!namePtr || IsBadReadPtr((void*)namePtr, 1)) return;
     name = (const char*)namePtr;
     if (!name[0]) return;
+    /* Sample every unique MB (sharing analysis). */
+    known = 0;
+    for (i = 0; i < g_smbN; i++)
+        if (g_smb[i] == mb) { known = 1; break; }
+    if (!known && g_smbN < 64) {
+        g_smb[g_smbN++] = mb;
+        matCount = 0; mats = 0;
+        if (!IsBadReadPtr((void*)(mb + 0x28), 4)) {
+            matCount = *(DWORD*)((char*)mb + 0x24);
+            mats = *(float**)((char*)mb + 0x28);
+        }
+        diag_logf("sample mb=0x%08X mats=0x%08X nmat=%u name=%.24s",
+            (unsigned)mb, (unsigned)mats, (unsigned)matCount, name);
+    }
     if (_strnicmp(name, "N:TRIGGER", 9) != 0) return;
     g_triggerMb = mb;
     g_touchMs = GetTickCount();
@@ -433,6 +620,16 @@ static void tick_handler(void) {
     if (IsBadReadPtr((void*)ball, 0x300)) return;
     if (*((char*)ball + BALL_DEATH_PENDING) != 0) return;
 
+    /* Census once per board, only while the race is live (ball present).
+     * Throttled: Collect walks the whole level. */
+    if ((DWORD)board != g_dumpedBoard) {
+        g_dumpTick++;
+        if ((g_dumpTick % 60) == 1) {
+            if (dump_all_mbs((DWORD)board))
+                g_dumpedBoard = (DWORD)board;
+        }
+    }
+
     eDown = (GetAsyncKeyState(VK_E) & 0x8000) != 0;
     eEdge = eDown && !g_ePrev;
     g_ePrev = eDown;
@@ -442,6 +639,16 @@ static void tick_handler(void) {
     bx = *(float*)((char*)ball + BALL_POS_X);
     by = *(float*)((char*)ball + BALL_POS_Y);
     bz = *(float*)((char*)ball + BALL_POS_Z);
+
+    /* Diag: log + record EVERY E press (armed or not), so the user can
+     * confirm the key reaches the game. Toggle below stays dormant
+     * until touch registration is proven. */
+    {
+        int armed = (is_valid_ptr(g_triggerMb) && (now - g_touchMs) <= TOUCH_WINDOW_MS);
+        diag_logf("E pressed (%s) ball=(%.1f,%.1f,%.1f)",
+            armed ? "ARMED" : "idle", bx, by, bz);
+        txt_record(armed ? "E_ARMED" : "E_IDLE", "N:TRIGGER", g_triggerMb, bx, by, bz);
+    }
 
     if (!is_valid_ptr(g_triggerMb) || (now - g_touchMs) > TOUCH_WINDOW_MS) {
         diag_logf("E pressed but not touching (ms since touch=%u)",
@@ -478,9 +685,20 @@ static void tick_handler(void) {
  * Raw byte stubs (portal/ice + warp patterns)
  * ============================================================ */
 
-static BYTE *g_dce_stub = NULL;
-static BYTE g_dce_original[8];
-static void *g_dce_trampoline = NULL;
+/* Touch-hook sites: per-frame ball-vs-mesh contact loops call the board's
+ * vtable[29] (slot +0x74) for every touching item:
+ *   0x40728F: push edx(item); push esi(ball); call *0x74(eax) (board vtbl)
+ *   0x408B85: same shape (raw bytes 52 56 FF 50 74). 5 bytes each -> 5B JMP exact, no NOP.
+ * Same (board, ball, item) shape as DCE: item[0]=MeshBuffer,
+ * item[4]=sceneobj (name at +0x864). This is the bumper/XRow layer:
+ * physical touches arrive here, not (only) in DCE. */
+#define HOOK_TOUCH1          0x0040728F
+#define HOOK_TOUCH2          0x00408B85
+
+static BYTE *g_touchStub1 = NULL;
+static BYTE g_touchOrig1[5];
+static BYTE *g_touchStub2 = NULL;
+static BYTE g_touchOrig2[5];
 static BYTE *g_tick_cave = NULL;
 
 static BYTE *alloc_exec(int size) {
@@ -495,47 +713,48 @@ static void patch_bytes(DWORD addr, BYTE *buf, int len) {
     VirtualProtect((void*)addr, len, oldProt, &oldProt);
 }
 
-static void build_dce_hook(void) {
-    memcpy(g_dce_original, (void*)HOOK_DCE, 8);
-    g_dce_trampoline = alloc_exec(16);
-    if (!g_dce_trampoline) return;
-    memcpy(g_dce_trampoline, g_dce_original, 8);
-    ((BYTE*)g_dce_trampoline)[8] = 0xE9;
-    *(DWORD*)((BYTE*)g_dce_trampoline + 9) =
-        (DWORD)(HOOK_DCE + 8) - (DWORD)((BYTE*)g_dce_trampoline + 13);
-
-    /* At DCE entry: ECX=board, [ESP+4]=ball, [ESP+8]=coll, RET 0x8.
-     * After pushad+pushfd (36B): ball@ESP+0x28, coll@ESP+0x2C. */
-    g_dce_stub = alloc_exec(64);
-    if (!g_dce_stub) return;
-    {
-        int i = 0;
-        BYTE *c = g_dce_stub;
-        c[i++] = 0x60;                                   /* pushad */
-        c[i++] = 0x9C;                                   /* pushfd */
-        c[i++] = 0xFF; c[i++] = 0x74; c[i++] = 0x24; c[i++] = 0x2C;
-        c[i++] = 0xFF; c[i++] = 0x74; c[i++] = 0x24; c[i++] = 0x2C;
-        c[i++] = 0x51;                                   /* push ecx (board) */
-        c[i++] = 0xE8;                                   /* call dce_handler */
-        *(DWORD*)(c + i) = (DWORD)&dce_handler - (DWORD)(c + i + 4);
-        i += 4;
-        c[i++] = 0x83; c[i++] = 0xC4; c[i++] = 0x0C;     /* add esp,12 */
-        c[i++] = 0x9D;                                   /* popfd */
-        c[i++] = 0x61;                                   /* popad */
-        c[i++] = 0xB8;                                   /* mov eax, trampoline */
-        *(DWORD*)(c + i) = (DWORD)g_dce_trampoline;
-        i += 4;
-        c[i++] = 0xFF; c[i++] = 0xE0;                    /* jmp eax */
-
-        {
-            BYTE patch[8];
-            patch[0] = 0xE9;
-            *(DWORD*)(patch + 1) = (DWORD)g_dce_stub - HOOK_DCE - 5;
-            patch[5] = 0x90; patch[6] = 0x90; patch[7] = 0x90;
-            patch_bytes(HOOK_DCE, patch, 8);
-            diag_log("HOOK: DCE N:TRIGGER installed");
-        }
+static void build_one_touch_hook(DWORD site, BYTE *origSave, BYTE **stubOut) {
+    /* Original 5 bytes: 52 56 FF 50 74 = push edx; push esi; call *0x74(eax).
+     * (Verified against exe bytes; FF 50 74 = CALL r/m32 disp8.) */
+    static const BYTE expect[5] = { 0x52, 0x56, 0xFF, 0x50, 0x74 };
+    BYTE *c;
+    int i;
+    memcpy(origSave, (void*)site, 5);
+    *stubOut = NULL;
+    if (memcmp((const void*)site, expect, 5) != 0) {
+        diag_logf("HOOK: touch site 0x%08X mismatch - skipped (safe)", (unsigned)site);
+        return;
     }
+    c = alloc_exec(64);
+    *stubOut = c;
+    if (!c) return;
+    i = 0;
+    c[i++] = 0x60;                                   /* pushad */
+    c[i++] = 0x9C;                                   /* pushfd */
+    c[i++] = 0x52;                                   /* push edx (item) */
+    c[i++] = 0x56;                                   /* push esi (ball) */
+    c[i++] = 0x51;                                   /* push ecx (board) */
+    c[i++] = 0xE8;                                   /* call touch_handler */
+    *(DWORD*)(c + i) = (DWORD)&touch_handler - (DWORD)(c + i + 4);
+    i += 4;
+    c[i++] = 0x83; c[i++] = 0xC4; c[i++] = 0x0C;     /* add esp,12 */
+    c[i++] = 0x9D;                                   /* popfd */
+    c[i++] = 0x61;                                   /* popad */
+    memcpy(c + i, expect, 5); i += 5;                /* re-emit orig call */
+    c[i++] = 0xE9;                                   /* jmp back site+5 */
+    *(DWORD*)(c + i) = (DWORD)(site + 5) - (DWORD)(c + i + 4);
+    {
+        BYTE patch[5];
+        patch[0] = 0xE9;
+        *(DWORD*)(patch + 1) = (DWORD)c - site - 5;
+        patch_bytes(site, patch, 5);
+        diag_logf("HOOK: touch site 0x%08X installed", (unsigned)site);
+    }
+}
+
+static void build_touch_hooks(void) {
+    build_one_touch_hook(HOOK_TOUCH1, g_touchOrig1, &g_touchStub1);
+    build_one_touch_hook(HOOK_TOUCH2, g_touchOrig2, &g_touchStub2);
 }
 
 static void build_tick_hook(void) {
@@ -571,7 +790,8 @@ static void build_tick_hook(void) {
 }
 
 static void restore_hooks(void) {
-    if (g_dce_stub) patch_bytes(HOOK_DCE, g_dce_original, 8);
+    if (g_touchStub1) patch_bytes(HOOK_TOUCH1, g_touchOrig1, 5);
+    if (g_touchStub2) patch_bytes(HOOK_TOUCH2, g_touchOrig2, 5);
     {
         static const BYTE expect[5] = { 0x5E, 0x83, 0xC4, 0x08, 0xC3 };
         patch_bytes(HOOK_TICK, (BYTE*)expect, 5);
@@ -585,9 +805,9 @@ static void restore_hooks(void) {
 static DWORD WINAPI InitThread(LPVOID param) {
     (void)param;
     Sleep(2000);
-    build_dce_hook();
+    build_touch_hooks();
     build_tick_hook();
-    diag_log("[interact_trigger v02] hooks installed. Touch N:TRIGGER + E toggles.");
+    diag_log("[interact_trigger v03diag] hooks installed. Touch sites + tick.");
     return 0;
 }
 
@@ -608,7 +828,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== INTERACT_TRIGGER v02 LOADED ===");
+        diag_log("=== INTERACT_TRIGGER v03diag LOADED ===");
         diag_log("INIT log=interact_trigger.log txt=interact_trigger.txt");
         load_real_bass();
         diag_logf("bass_real.dll handle: 0x%08X", (unsigned)g_hRealBass);
