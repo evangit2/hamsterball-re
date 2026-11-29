@@ -1259,6 +1259,20 @@ static void Feature_Windmill(void *board, int level) {
         /* Angle lives in ext (create-seeded); mirror to the native board
          * slot every frame for native readers. */
         float *extAng = (float *)((char *)ext5 + UNI_WINDMILL_ANGLE);
+        /* FIX (rig-proven 2026-11-29): board+0x437C/+0x4380 are clobbered to
+         * 0 between create-exit (mesh+4102 written) and the first update —
+         * clobberer unknown, signature is an 8-byte zero at +0x437C. Ext is
+         * source of truth (mesh + XYZ survive); write all four slots back
+         * every frame so the draw target, sound pos and native readers see
+         * valid data. A zero slot skips the draw (rig-safe); a stale garbage
+         * slot would fault the native render — this also kills that class. */
+        if (BoardHasOffset(board, 0x437C, 4))
+            *(DWORD *)((char *)board + 0x437C) = *(DWORD *)((char *)ext5 + UNI_WINDMILL_MESH);
+        if (BoardHasOffset(board, 0x4380, 12)) {
+            *(float *)((char *)board + 0x4380) = *(float *)((char *)ext5 + UNI_WINDMILL_X);
+            *(float *)((char *)board + 0x4384) = *(float *)((char *)ext5 + UNI_WINDMILL_Y);
+            *(float *)((char *)board + 0x4388) = *(float *)((char *)ext5 + UNI_WINDMILL_Z);
+        }
         float rate = (*(int *)(app5 + APP_DIFFICULTY) == 0) ? 0.5f : 1.0f;
         *extAng = *extAng + rate;
         if (BoardHasOffset(board, 0x438C, 4))
