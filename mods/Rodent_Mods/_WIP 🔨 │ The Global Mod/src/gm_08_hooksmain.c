@@ -89,19 +89,7 @@ static void UniversalConstructor(void *board, int raceIndex) {
         }
     }
     DebugLog("STEPMARK MeshWorld calling");
-    /* Tower-only bypass (audit 2026-10-24): the native Tower ctor already
-     * built this board's scene; rebuilding the meshWorld here hangs inside
-     * MeshWorldCtor (FD spins re-reading level4). Reuse the native mesh if
-     * valid, else proceed with NULL (scans are NULL-guarded; Board_Setup
-     * below still creates objects via the saved native orig create). */
-    int skipSceneBuild = 0;
-    {
-        void *preExt2 = GetBoardExt(board);
-        if (preExt2 && *(int *)((char *)preExt2 + UNI_NATIVE_CTOR) &&
-            ContentFileId(preExt2) == 5)
-            skipSceneBuild = 1;
-    }
-    if (!meshWorld && !skipSceneBuild) {
+    if (!meshWorld) {
         meshMem = g_operatorNew(0x10D0);
         if (!meshMem) return;
         meshWorld = g_LevelMeshWorldCtor(meshMem, gfx, meshPath);
@@ -973,7 +961,7 @@ static void InstallVtablePatches(void) {
 
         /* Slot 24 (offset +0x60): Per-level render — per-level RET convention.
          * Two call sites: 0x0046C8C7 (1-param RET 0) vs 0x0046C9F0 (2-param RET 4).
-         * Only the 6 levels that use 2-param render (2=Beginner,5=Tower,10=Toob,12=Glass,13=Sky,14=Master) are patched. */
+         * Only the 6 levels that use 2-param render (2,5,10,12,13,14) are patched, plus table 1 (generic, adaptive thunk). */
         {
             int is_two_param = (i==2 || i==5 || i==10 || i==12 || i==13 || i==14);
             if (is_two_param) {
@@ -985,10 +973,19 @@ static void InstallVtablePatches(void) {
                 *slot = (DWORD)&UniversalRender;
                 VirtualProtect(slot, 4, oldProtect, &oldProtect);
                 FlushInstructionCache(GetCurrentProcess(), slot, 4);
+            } else if (i == 1) {
+                /* Table 1 is the single generic board table: route through
+                 * the adaptive thunk (caller-detected RET 0/4). */
+                DWORD *slot = (DWORD *)(vtableAddr + 0x60);
+                g_origRender[i] = (Render_t)*slot;
+                VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                *slot = (DWORD)&UniversalRenderAdaptive;
+                VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), slot, 4);
             }
         }
     }
-    DebugLog("Vtable slots [1,19,29,33,34] patched (slot 24 per-level: 2,5,10,12,13,14)");
+    DebugLog("Vtable slots [1,19,29,33,34] patched (slot 24: 2,5,10,12,13,14 + adaptive 1)");
     /* Row 25 diag: Sky-dtor entry probe (vtable 0x4D0FC8 slot0). Verify-or-skip
      * + self-heal-safe: only patch when the slot still holds the stock thunk. */
     {
@@ -1281,11 +1278,16 @@ static void RestoreVtablePatches(void) {
                 FlushInstructionCache(GetCurrentProcess(), slot, 4);
             }
         }
-        /* slot 24 (only the 6 patched levels) */ {
+        /* slot 24 (6 patched levels + generic table 1) */ {
             int is_two_param = (i==2 || i==5 || i==10 || i==12 || i==13 || i==14);
             if (is_two_param) {
                 DWORD *slot = (DWORD *)(vtableAddr + 0x60);
                 if (g_origRender[i] && *slot == (DWORD)&UniversalRender) {
+                    VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                    *slot = (DWORD)g_origRender[i];
+                    VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                    FlushInstructionCache(GetCurrentProcess(), slot, 4);
+                } else if (i == 1 && g_origRender[i] && *slot == (DWORD)&UniversalRenderAdaptive) {
                     VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
                     *slot = (DWORD)g_origRender[i];
                     VirtualProtect(slot, 4, oldProtect, &oldProtect);

@@ -112,21 +112,9 @@ void UniversalRenderImpl(void *board, int unk) {
 
     int level = GetCurrentLevel(board);
     void *ext = GetBoardExt(board);
-    /* Native-ctor fast path: run the NATIVE custom scene render (orig slot
-     * 24) instead of the shared base render. The base render walks objects
-     * the custom scenes need (Toob/Glass died: NULL object+0x154, wild
-     * HeapAlloc ret). Skip additive extras — native scene is complete.
-     * Origs by CONTENT (g_origRender[15] is NULL — 15 uses 1-param render
-     * and is never patched; cross-slot 15 falls back to base render). */
-    if (ext && *(int *)((char *)ext + UNI_NATIVE_HANDLERS) &&
-        !*(int *)((char *)ext + UNI_FORCE_UNI_RENDER)) {
-        int cslot = ContentFileId(ext);
-        int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
-        if (effSlot >= 1 && effSlot <= 15 && g_origRender[effSlot]) {
-            g_origRender[effSlot](board, unk);
-            return;
-        }
-    }
+    /* Retired: native scene-render fast path (no native-built boards exist;
+     * every content renders below). Glass keeps its presence-gated native
+     * pane delegate (N:GLASS flag), which is data-driven, not a build path. */
     if (!ext || level == 0) {
         /* Degrade to base render, never blank: ext can miss on teardown
          * races / map pressure while the board is still drawn. */
@@ -137,13 +125,6 @@ void UniversalRenderImpl(void *board, int unk) {
     /* Tower content (any slot): clean-room render below (faithful to native
      * 0x40DFA0 as re-derived 2026-10-23: method-this is the timer object,
      * chomper via board+0x4390 vtbl[7]). Native delegation removed. */
-#if 0
-    if (ContentFileId(GetBoardExt(board)) == 5 && g_TowerRender) {
-        g_TowerRender(board, unk);
-        return;
-    }
-#endif
-
     /* Glass slot-24: delegate to native 0x417C00 via orig[12]. It does base +
      * the full multi-buffer pane-timer sequence (3+ bufs, dual dev-v7 per
      * pane). The single-buffer replica was structurally wrong and each
@@ -710,6 +691,53 @@ __attribute__((naked)) void UniversalRender(void) {
     );
 }
 
+/* Adaptive render thunk for the single generic vtable (Warm-Up's table).
+ * Slot-24 render has TWO native call sites: 0x46C8C7 (ECX=board only,
+ * callee must RET 0) vs 0x46C9F0 (ECX=board + stack gfx, callee RET 4).
+ * One fixed convention crashes the other site, so this thunk adapts: it
+ * reads its own return address — below 0x46C900 means the plain site.
+ * Gfx always comes from board->app->gfx (same device the stack arg carries
+ * on the 2-param site), so both paths feed identical input to the impl. */
+__attribute__((naked)) void UniversalRenderAdaptive(void) {
+    __asm__ __volatile__(
+        "pushl %%ebp\n\t"
+        "movl %%esp, %%ebp\n\t"
+        "pushl %%ecx\n\t"          /* save board */
+        "pushl %%edx\n\t"
+        "movl 8(%%ebp), %%eax\n\t" /* return address */
+        "cmpl $0x46c900, %%eax\n\t"
+        "jb   1f\n\t"              /* plain site -> RET 0 path */
+        /* 2-param site: fall through, RET 4 path */
+        "movl 0x878(%%ecx), %%eax\n\t" /* app (BOARD_APP_PTR) */
+        "testl %%eax, %%eax\n\t"
+        "jz   2f\n\t"
+        "movl 0x174(%%eax), %%eax\n\t" /* gfx */
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"          /* board */
+        "call  _UniversalRenderImpl\n\t"
+        "addl  $8, %%esp\n\t"
+        "popl  %%edx\n\t"
+        "popl  %%ecx\n\t"
+        "popl  %%ebp\n\t"
+        "ret   $4\n\t"
+        "1:\n\t"                   /* plain site: same impl, RET 0 */
+        "movl 0x878(%%ecx), %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz   2f\n\t"
+        "movl 0x174(%%eax), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "call  _UniversalRenderImpl\n\t"
+        "addl  $8, %%esp\n\t"
+        "2:\n\t"
+        "popl  %%edx\n\t"
+        "popl  %%ecx\n\t"
+        "popl  %%ebp\n\t"
+        "ret\n\t"                  /* RET 0: 1-param call site */
+        :: : "eax", "memory"
+    );
+}
+
 typedef void (__thiscall *BoardUpdate_t)(void *board); /* native slot-1 orig (ECX=board, no stack args) */
 static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
@@ -743,49 +771,9 @@ void __fastcall UniversalBoardUpdate(void *board) {
     }
     }
 
-    /* Native-ctor fast path: native-built boards run their NATIVE slot-1
-     * handler (orig), which drives level-specific machinery the shared base
-     * lacks — e.g. content-10 Toob orig runs object setup the shared
-     * base lacks. (Most 10-15 origs ARE the base: no-op.) The 4 other
-     * customs call the base internally first (single-chain safe, verified in
-     * disasm); the 10 shared levels' orig IS the base. Additive LFL blocks
-     * below (proximity + features) still run — ext-driven, S1-based. */
-    {
-        void *uext = GetBoardExt(board);
-        if (uext && *(int *)((char *)uext + UNI_NATIVE_HANDLERS)) {
-            int cslot = ContentFileId(uext);
-            int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : GetCurrentLevel(board);
-            BoardUpdate_t origU = NULL;
-            if (effSlot >= 1 && effSlot <= 15) origU = (BoardUpdate_t)g_origUpdate[effSlot];
-            if (origU) origU(board);
-            else g_SceneUpdate(board);
-            goto board_additive;
-        }
-    }
-    /* Universal Toob (native-built): replicate the native update orig's
-     * per-object anims (0x41F750: update(1) on non-NULL board+0x4370/74/78/7C,
-     * NULL-guarded exactly like native). Runs BEFORE the shared base update
-     * (native order: objects, then Scene_Update). The orig's per-frame bumper
-     * slot rebuild is skipped on purpose — slots stay ctor-built and lit is
-     * ext-driven now, so there is nothing to rebuild. */
-    {
-        void *uext2 = GetBoardExt(board);
-        if (uext2 && ContentFileId(uext2) == 10 && *(int *)((char *)uext2 + UNI_NATIVE_CTOR) &&
-            BoardHasOffset(board, 0x4370 + 3 * 4 + 4, 4)) {
-            int oi;
-            typedef void (__thiscall *ObjUpdate1_t)(void *o, int a);
-            for (oi = 0; oi < 4; oi++) {
-                void *o = *(void **)((char *)board + 0x4370 + oi * 4);
-                if (o && !IsBadReadPtr(o, 4)) {
-                    DWORD vt = *(DWORD *)o;
-                    if (vt && !IsBadReadPtr((void *)vt, 4)) {
-                        ObjUpdate1_t fn = *(ObjUpdate1_t *)vt; /* vtable[0], thiscall (obj, 1) */
-                        if (fn) fn(o, 1);
-                    }
-                }
-            }
-        }
-    }
+    /* Retired: native update fast path + native-built Toob replica (no
+     * native-built boards exist). Every board runs the shared base update
+     * plus the ext-driven additive blocks below. */
     g_SceneUpdate(board);
 
 board_additive:
@@ -1132,23 +1120,7 @@ void __fastcall UniversalRaceState(void *board) {
      * (both assignments are if(0)), so no board ever sets the flag. */
     int level = GetCurrentLevel(board);
     if (level == 0) return;
-    /* Native-ctor fast path: native-built boards run the NATIVE per-level
-     * RaceState (orig), which matches the native ctor/create objects exactly.
-     * Custom-branch replication (e.g. Toob ClampZoom) is skipped — the orig
-     * IS the custom handler for these boards. Additive feature blocks below
-     * (racestate_features) still run — ext-driven, S1-based. */
-    {
-        void *rsext = GetBoardExt(board);
-        if (rsext && *(int *)((char *)rsext + UNI_NATIVE_HANDLERS) &&
-            !*(int *)((char *)rsext + UNI_FORCE_UNI_RACE)) {
-            int cslot = ContentFileId(rsext);
-            int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
-            if (effSlot >= 1 && effSlot <= 15 && g_origRaceState[effSlot]) {
-                g_origRaceState[effSlot](board);
-                goto racestate_features;
-            }
-        }
-    }
+    /* Retired: native RaceState fast path (no native-built boards exist). */
     /* Universal racestate: EVERY board runs the shared base handler plus
      * the ext-driven feature blocks below. No native per-level orig runs
      * anywhere (2026-11-25: Beginner timers / Toob clamp / Up lifter-walk /

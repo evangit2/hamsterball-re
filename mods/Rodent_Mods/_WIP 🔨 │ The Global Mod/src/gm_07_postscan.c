@@ -321,10 +321,12 @@ static void SkySceneTails(void *board, void *ext) {
     if (!VirtualQuery((void*)objDb, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
     if (!g_AthenaListGetIterator || !g_AthenaListGetSize) return;
     if (!VirtualQuery((void*)(objDb + 0x894), &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
-    /* Hook registry must exist (native ctor inits board+0x4394 header). */
-    listHdr = *(DWORD *)((char *)board + 0x4394);
-    { void Gm_LogSkip(const char *line); char hl[128]; wsprintfA(hl, "SKYTAILS listHdr=0x%08X objDb=0x%08X", listHdr, objDb); Gm_LogSkip(hl); }
-    if (!listHdr) return;
+    /* Presence gate (generic path): native board+0x4394 hook registry only
+     * exists on native-built Sky boards; every board now builds generic, so
+     * the PILLAR S1 presence bit (set at S1 scan) decides instead. */
+    { void Gm_LogSkip(const char *line); char hl[128]; wsprintfA(hl, "SKYTAILS objDb=0x%08X", objDb); Gm_LogSkip(hl); }
+    if (!(GetBoardFeat(board) & FEAT_SKY_PILLARS)) return;
+    (void)listHdr;
     iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
     { void Gm_LogSkip(const char *line); char il[96]; wsprintfA(il, "SKYTAILS iter=%d", iter); Gm_LogSkip(il); }
     if (iter <0 || iter>255) return;
@@ -657,6 +659,11 @@ static void ScanS1AndAutoEnable(void *board, void *ext, void *meshWorld) {
         }
         if (my_strnicmp(name, "BONK", 4)==0 || my_strnicmp(name, "FAN", 3)==0 || my_strnicmp(name, "SAWBLADE", 8)==0 || my_strnicmp(name, "BELL", 4)==0 || my_strnicmp(name, "JUDGE", 5)==0 || my_strnicmp(name, "SPINNER", 7)==0 || my_strnicmp(name, "LOOPER", 6)==0 || my_strnicmp(name, "GEAR", 4)==0 || my_strnicmp(name, "PENDULUM", 8)==0 || my_strnicmp(name, "ROTATOR", 7)==0) {
             // Expert/Impossible family — handled via S1Ensure* in CreateDynamicObjects
+        }
+        if (my_strnicmp(name, "PILLAR", 6)==0) {
+            /* Presence bit for SkySceneTails: the pillar walk runs
+             * only on boards whose S1 actually has PILLAR refs. */
+            OrBoardFeat(board, FEAT_SKY_PILLARS);
         }
         if (my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
             S1EnsureSprite(board, ext, REND_SKY_SPRITE, "textures\\clouds.png");

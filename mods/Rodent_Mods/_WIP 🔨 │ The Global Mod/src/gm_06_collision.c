@@ -384,27 +384,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
      * Resurrecting one here would bind zombie state to a dying board. */
     if (!ext) goto call_global;
     int level = GetCurrentLevel(board);
-    /* Native-ctor fast path (contents 10-15): the board AND its S6
-     * collision were built by the native ctor, which owns E:BRANCH,
-     * N:SAWTEETH, E:ALERTSAW2, N:SPINNY, etc. natively. Run the NATIVE
-     * per-CONTENT slot-29 handler (orig by CONTENT, same pattern as
-     * render/create/racestate) instead of skipping to global — the old
-     * goto call_global silently dropped EVERY custom event on 10-15
-     * (branching, saws, teeth: the "can't play Toob" reports).
-     * The native handler falls through to global DispatchCollisionEvents
-     * itself, so return after (no call_global: avoids double globals). */
-    if (*(int *)((char *)ext + UNI_NATIVE_HANDLERS) &&
-        !*(int *)((char *)ext + UNI_FORCE_UNI_COLL)) {
-        int cslot = ContentFileId(ext);
-        int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
-        if (effSlot >= 1 && effSlot <= 15 && g_origDispatch[effSlot]) {
-
-            typedef void (__thiscall *NativeCollide_t)(void *, int *, int *);
-            ((NativeCollide_t)g_origDispatch[effSlot])(board, ball, collPair);
-            return;
-        }
-        goto call_global;
-    }
+    /* Retired: native per-content slot-29 handler (no native-built boards
+     * exist; every touch runs the universal dispatcher below). */
     if (level == 0 || level > 15) goto call_global;
 
     DWORD *cp = (DWORD *)collPair;
@@ -506,7 +487,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         /* Toob-native bumper counter (Ghidra-verified 0x410020):
          * board+0x6448+num*4 = 1.0 (content-driven, works in any slot).
          * Native table holds 8 — only mirror slots 1-8. */
-        if (bumperNum <= BUMPER_NATIVE_COUNT && ContentFileId(ext) == 10 && BoardHasOffset(board, 0x6448 + bumperNum * 4, 4))
+        if (bumperNum <= BUMPER_NATIVE_COUNT && BoardHasOffset(board, 0x6448 + bumperNum * 4, 4))
             *(float *)((char *)board + 0x6448 + bumperNum * 4) = 1.0f;
         DWORD litBase = UNI_BUMPER_LIT;
         // BUMPER_LIT is unified -> ext ; adjust for 1-based naming: lit index = bumperNum-1

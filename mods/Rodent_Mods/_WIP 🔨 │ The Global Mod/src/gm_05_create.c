@@ -125,28 +125,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         char md[128]; wsprintfA(md, "SAWSEE name=%s level=%d", name, level); ToobDiag(md);
     }
 
-    /* Native-ctor fast path: native-built boards get NATIVE objects via the
-     * saved orig create (our replicating handler misses engine fields).
-     * Origs are looked up by CONTENT (native slot for that content), so
-     * cross-slot swaps delegate to the content's own native handler.
-     * LFL-owned kinds (tipper/drawbridge) are NEVER delegated — the
-     * mirrors below own them on every race, presence-routed via
-     * S1Inventory, never slot-gated. */
-    int nativeOwned = *(int *)((char *)ext + UNI_NATIVE_CTOR) &&
-        !*(int *)((char *)ext + UNI_FORCE_UNI_CREATE) &&
-        skind != K_TIPPER && skind != K_BRIDGE && skind != K_BBRIDGE &&
-        my_strnicmp(name, "POPDOOR", 7) != 0;
-    /* Glass render-gap bisect (2026-11-20): force-delegate REMOVED —
-     * mirrors exonerated (native render + mirrors loads). Native render
-     * stays until the render gap is mapped. */
-    if (nativeOwned) {
-        int cslot = ContentFileId(ext);
-        int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
-        if (effSlot >= 1 && effSlot <= 15 && g_origCreate[effSlot]) {
-            g_origCreate[effSlot](board, name, out1, out2, s1data);
-            return;
-        }
-    }
+    /* Retired: native create fast path (no native-built boards exist; every
+     * S1 builds through the mirrors below, presence-routed by name/kind). */
 
     {
         char dbg[256];
@@ -1189,7 +1169,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
 
     /* ── SAW (Toob) ── */
     if (my_stricmp(name, "SAW") == 0 || my_stricmp(name, "SAW2") == 0) {
-        char md[128]; wsprintfA(md, "SAWSEE name=%s diff=%d owned=%d", name, difficulty, nativeOwned); ToobDiag(md);
+        char md[128]; wsprintfA(md, "SAWSEE name=%s diff=%d", name, difficulty); ToobDiag(md);
     }
     if (my_stricmp(name, "SAW") == 0 && difficulty != 0) {
         int pathObj = meshWorld ? g_LevelFindObjectByName(meshWorld, "SAWPATH") : 0;

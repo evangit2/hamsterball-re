@@ -353,6 +353,7 @@ typedef enum {
     FEAT_VACUUM        = 1 << 12, /* VAC-IN/OUT/VEC tube faces built (ext list) */
     FEAT_GLUEBIE_LIST  = 1 << 13, /* Dizzy gluebie list 4378 lazy-inited at first append (any filename) */
     FEAT_CLOUDSCAPE    = 1 << 14, /* CLOUDSCAPE S1 present — SkySceneTails cloudpos fill runs (any level) */
+    FEAT_SKY_PILLARS   = 1 << 15, /* PILLAR S1 present — SkySceneTails pillar walk runs (any level) */
 } UpdateFeature;
 
 /* Render feature flags — separate from update features.

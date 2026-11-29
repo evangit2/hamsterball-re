@@ -306,7 +306,7 @@ static void Feature_TipperVisual(void *board, int level) {
      * byte above is the real liveness gate. */
     void* ext = GetBoardExt(board);
     if (!ext) return;
-    if (*(int *)((char *)ext + UNI_NATIVE_HANDLERS)) return;
+    /* Retired: native-handlers early-out (no native-built boards exist). */
     if (!g_AthenaListGetSize) return;
     int ni = g_AthenaListGetSize((void *)((char *)board + UNI_OBJ_LIST));
     if (ni <= 0) return;
