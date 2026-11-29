@@ -1,5 +1,5 @@
 /*
- * interact_trigger v03diag — E-key interact DIAGNOSTIC for hub world
+ * interact_trigger v05 — E-key interact DIAGNOSTIC for hub world
  *
  * Status: touch layer under test. This build is READ-ONLY toward the
  * game (logs + census only; no material writes, no physics writes):
@@ -620,21 +620,10 @@ static void tick_handler(void) {
     if (IsBadReadPtr((void*)ball, 0x300)) return;
     if (*((char*)ball + BALL_DEATH_PENDING) != 0) return;
 
-    /* Census once per board, only while the race is live (ball present).
-     * Throttled: Collect walks the whole level. */
-    if ((DWORD)board != g_dumpedBoard) {
-        g_dumpTick++;
-        if ((g_dumpTick % 60) == 1) {
-            if (dump_all_mbs((DWORD)board))
-                g_dumpedBoard = (DWORD)board;
-        }
-    }
-
     eDown = (GetAsyncKeyState(VK_E) & 0x8000) != 0;
     eEdge = eDown && !g_ePrev;
     g_ePrev = eDown;
-    if (!eEdge) return;
-
+    if (eEdge) {
     now = GetTickCount();
     bx = *(float*)((char*)ball + BALL_POS_X);
     by = *(float*)((char*)ball + BALL_POS_Y);
@@ -649,7 +638,44 @@ static void tick_handler(void) {
             armed ? "ARMED" : "idle", bx, by, bz);
         txt_record(armed ? "E_ARMED" : "E_IDLE", "N:TRIGGER", g_triggerMb, bx, by, bz);
     }
+    } /* end if (eEdge) — E logging only; census + toggle below run every tick */
 
+    /* Menu-shell boards park their ball at exactly (0,0,0); native
+     * Collect walks menu graphs into a cycle and never returns
+     * (frozen game, proven). Race spawns are never exactly origin.
+     * Menu preview scenes are static; only census a board whose ball
+     * has moved since last tick. (E handling above is unaffected.) */
+    {
+        float qx = *(float*)((char*)ball + BALL_POS_X);
+        float qy = *(float*)((char*)ball + BALL_POS_Y);
+        float qz = *(float*)((char*)ball + BALL_POS_Z);
+        static float lqx = 0.0f, lqy = 0.0f, lqz = 0.0f;
+        static DWORD lboard = 0;
+        if (qx == 0.0f && qy == 0.0f && qz == 0.0f) return;
+        if ((DWORD)board != lboard) {
+            lboard = (DWORD)board;
+            lqx = qx; lqy = qy; lqz = qz;
+            return;
+        }
+        {
+            float dx = qx - lqx, dy = qy - lqy, dz = qz - lqz;
+            lqx = qx; lqy = qy; lqz = qz;
+            if (dx*dx + dy*dy + dz*dz < 0.25f) return;
+        }
+    }
+
+    /* Census once per board, only while the race is live AND the ball
+     * has moved (menu preview scenes are static; Collect hangs on
+     * their cyclic graphs). Throttled: Collect walks the whole level. */
+    if ((DWORD)board != g_dumpedBoard) {
+        g_dumpTick++;
+        if ((g_dumpTick % 60) == 1) {
+            if (dump_all_mbs((DWORD)board))
+                g_dumpedBoard = (DWORD)board;
+        }
+    }
+
+    if (!eEdge) return;
     if (!is_valid_ptr(g_triggerMb) || (now - g_touchMs) > TOUCH_WINDOW_MS) {
         diag_logf("E pressed but not touching (ms since touch=%u)",
             (unsigned)(g_triggerMb ? (now - g_touchMs) : 0xFFFFFFFF));
@@ -807,7 +833,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     Sleep(2000);
     build_touch_hooks();
     build_tick_hook();
-    diag_log("[interact_trigger v03diag] hooks installed. Touch sites + tick.");
+    diag_log("[interact_trigger v05] hooks installed. Touch sites + tick.");
     return 0;
 }
 
@@ -828,7 +854,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== INTERACT_TRIGGER v03diag LOADED ===");
+        diag_log("=== INTERACT_TRIGGER v05 LOADED ===");
         diag_log("INIT log=interact_trigger.log txt=interact_trigger.txt");
         load_real_bass();
         diag_logf("bass_real.dll handle: 0x%08X", (unsigned)g_hRealBass);
