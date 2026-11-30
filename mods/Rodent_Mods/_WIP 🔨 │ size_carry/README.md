@@ -1,4 +1,4 @@
-# size_carry (v03 — ball-size permanence carrier)
+# size_carry (v04 — one-shot ball-size permanence carrier)
 
 If the ball finishes a level shrunken (or grown), the next race starts
 at that same size instead of the default. Save-at-win, restore-at-spawn.
@@ -11,13 +11,13 @@ at that same size instead of the default. Save-at-win, restore-at-spawn.
   + `size_carry.txt`.
 - **New board** (board ptr change): on the first live tick, writes the
   saved radius back. Logs `RESTORE radius=…`.
-- **Respawn edge** (death 1→0): re-arms restore, since respawn resets
-  size to default.
-- Per-board flags reset on board change; the carried float never does.
+- The save is single-use: the next level start writes it back and
+  **clears it**. With nothing saved the mod does nothing — respawns
+  and mid-race size run on game logic only.
+- Per-board flags reset on board change.
 
-Future: the warp mod will snapshot the size at warp time into this
-same float, so warped balls carry too. Quit/reset reverts deliberately
-out of scope — kept simple.
+Future: the warp mod writes the current size into the same slot at
+warp time; the next start consumes it the same way.
 
 ## Proven on rig (tournament Warm-Up)
 
