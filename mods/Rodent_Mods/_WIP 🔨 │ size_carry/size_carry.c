@@ -1,4 +1,4 @@
-/* size_carry v06 — one-shot ball-size permanence carrier.
+/* size_carry v07 — one-shot ball-size permanence carrier.
  *
  * The save is single-use: a goal snapshots the finishing size; the next
  * level start writes it back and clears the save. With no save pending the
@@ -32,6 +32,7 @@
 #define BOARD_BALLDATA       0x2DE0
 
 #define BALL_RADIUS          0x284
+#define BALL_SPEEDMULT         0x188   /* 2.5 shrunken, 5.0 normal (game pairs it with radius) */
 #define BALL_DEATH_PENDING   0x2E9   /* unused (kept: offset doc) */
 
 #define DISPATCH_COLLISION_EVENTS 0x0040C5D0   /* DCE: ECX=board, stack [ball, collEntry], RET 8 */
@@ -118,8 +119,10 @@ static void tick_handler(void) {
     if (!g_restored) {
         g_restored = 1;
         if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
+            float spd = (g_savedRadius < 26.0f) ? 2.5f : 5.0f;
             *(float*)(ball + BALL_RADIUS) = g_savedRadius;
-            diag_logf("RESTORE radius=%.2f consumed", g_savedRadius);
+            *(float*)(ball + BALL_SPEEDMULT) = spd;
+            diag_logf("RESTORE radius=%.2f speed=%.1f consumed", g_savedRadius, spd);
             txt_record("RESTORE", g_savedRadius);
         }
         g_savedRadius = 0.0f;
@@ -301,7 +304,7 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         *strrchr(path, '\\') = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== SIZE_CARRY v06 LOADED ===");
+    diag_logf("=== SIZE_CARRY v07 LOADED ===");
     build_tick_hook();
     install_dce_hook();
     return 0;

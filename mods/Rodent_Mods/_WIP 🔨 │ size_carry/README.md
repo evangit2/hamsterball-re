@@ -1,4 +1,4 @@
-# size_carry (v06 — one-shot ball-size permanence carrier)
+# size_carry (v07 — one-shot ball-size permanence carrier)
 
 If the ball finishes a level shrunken (or grown), the next race starts
 at that same size instead of the default. Save-at-win, restore-at-spawn.
@@ -10,7 +10,9 @@ at that same size instead of the default. Save-at-win, restore-at-spawn.
   (sanity-checked 1–100). Logs `SAVE radius=…` to `size_carry.log`
   + `size_carry.txt`.
 - **New board** (board ptr change): on the first live tick, writes the
-  saved radius back. Logs `RESTORE radius=…`.
+  saved radius back **plus the matching speed multiplier** (`ball+0x188`:
+  2.5 when small, 5.0 otherwise — the same pairing the game's own
+  shrink/grow uses). Logs `RESTORE radius=… speed=…`.
 - The save is single-use: the next level start writes it back and
   **clears it**. With nothing saved the mod does nothing — respawns
   and mid-race size run on game logic only.
