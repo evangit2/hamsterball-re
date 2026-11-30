@@ -1,4 +1,16 @@
-# Hamsterball Water Physics Mod v7.9
+# Hamsterball Water Physics Mod v7.10
+
+## What's New in v7.10
+
+**Size-scaled buoyancy — small balls sink.**
+
+Buoyancy now scales with `(radius/26)²`, clamped to 1.5x. A full-size
+ball (26.0) gets exactly 1.0 — today's float behavior, unchanged. A
+half-size ball (13.0) gets 0.25 lift and sinks to the bottom; tiny balls
+get ~0. Grown balls ride higher (up to 1.5x). The factor is read live
+every frame, so shrinking/growing mid-water takes effect immediately.
+Entry damping, drag, flow force, death suppression, and dizzy immunity
+are untouched (flow push is still absolute).
 
 Custom water physics for Hamsterball via bass.dll proxy.
 

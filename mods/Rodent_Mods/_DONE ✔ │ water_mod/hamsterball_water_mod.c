@@ -896,7 +896,15 @@ static void __cdecl apply_water_physics(DWORD ball)
     /* Buoyancy = strength * submersion (0-1 normalized).
      * With strength=1.0 and gravity_scale=0.5, equilibrium is at
      * submersion=0.5 (ball floats half-submerged at the surface). */
-    float buoyancy = g_cfg.buoyancy_strength * submersion;
+    /* Size-scaled buoyancy (v7.10): lift scales with the square of the
+     * radius relative to a full-size ball (26.0). A full-size ball gets
+     * exactly 1.0 (today's behavior, bit-for-bit); a half-size ball gets
+     * 0.25 and sinks; tiny balls get ~0. Grown balls get up to 1.5x lift
+     * and ride higher. Factor is live per frame, so mid-water size
+     * changes take effect immediately. */
+    float sizeFactor = (radius * radius) / (26.0f * 26.0f);
+    if (sizeFactor > 1.5f) sizeFactor = 1.5f;
+    float buoyancy = g_cfg.buoyancy_strength * submersion * sizeFactor;
     *vel_y += buoyancy;
 
     /* Running-water current (E:WATERFLOW).
