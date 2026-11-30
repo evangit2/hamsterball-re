@@ -1,18 +1,10 @@
-/* size_carry v03 — ball-size permanence carrier for the hub world.
+/* size_carry v04 — one-shot ball-size permanence carrier.
  *
- * If the ball finishes a level shrunken (or grown), the next race starts
- * at that same size instead of the default. Save-at-win, restore-at-spawn.
- *
- * Mechanism:
- *   - One global float: the carried radius (0 = none yet).
- *   - Goal edge (board+0xCD0 0->1): snapshot ball+0x284 (sanity 1..100).
- *   - New board (board ptr change): on first live tick, write the saved
- *     radius back to ball+0x284. Render follows radius (half_size proof).
- *   - Respawn edge (death 1->0): re-arm restore (respawn resets size).
- *   - Per-board flags reset on board change; the carried float never does.
- *   - Warp-side save (future): the warp mod will snapshot the size at
- *     warp time into this same float, so warped balls carry too.
- *     Quit/reset reverts are out of scope by design (kept simple).
+ * The save is single-use: a goal snapshots the finishing size; the next
+ * level start writes it back and clears the save. With no save pending the
+ * mod does nothing and the game runs size normally (respawns included).
+ * Warp-side save (future): the warp mod writes the current size into the
+ * same slot at warp time; the next start consumes it the same way.
  *
  * Proven patterns only:
  *   - BASS proxy + DllMain/CreateThread/Sleep(2000) (portal/ice)
@@ -50,11 +42,10 @@
 static HMODULE g_bassReal = NULL;
 static char g_modDir[MAX_PATH] = { 0 };
 
-static float g_savedRadius = 0.0f;   /* 0 = nothing carried yet */
+static float g_savedRadius = 0.0f;   /* 0 = no save pending */
 static DWORD g_lastBoard = 0;
 static int g_restored = 0;
 static int g_prevGoal = 0;
-static int g_prevDeath = 0;
 
 static BYTE *g_tick_cave = NULL;
 
@@ -94,7 +85,7 @@ static void txt_record(const char *tag, float radius) {
 
 static void tick_handler(void) {
     DWORD app, profile, board, ballData, ball;
-    int goal, death;
+    int goal;
     float r;
 
     app = *(DWORD*)APP_PTR;
@@ -113,31 +104,25 @@ static void tick_handler(void) {
     if (!ball || ball < 0x10000) return;
     if (IsBadReadPtr((void*)(ball + BALL_RADIUS + 4), 4)) return;
 
-    death = (*((BYTE*)ball + BALL_DEATH_PENDING) != 0);
-
     if (board != g_lastBoard) {
         g_lastBoard = board;
         g_restored = 0;
         g_prevGoal = 0;
-        g_prevDeath = death;
     }
 
-    /* Respawn (death 1->0) re-arms restore: respawn resets size. */
-    if (g_prevDeath && !death) g_restored = 0;
-    g_prevDeath = death;
-    if (death) return;
-
-    /* Restore once per board: first live tick wins. */
+    /* Level start: consume a pending save exactly once, then hands off.
+     * No save pending = do nothing (game runs size normally). */
     if (!g_restored) {
         g_restored = 1;
         if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
             *(float*)(ball + BALL_RADIUS) = g_savedRadius;
-            diag_logf("RESTORE radius=%.2f", g_savedRadius);
+            diag_logf("RESTORE radius=%.2f consumed", g_savedRadius);
             txt_record("RESTORE", g_savedRadius);
         }
+        g_savedRadius = 0.0f;
     }
 
-    /* Goal edge: snapshot the finishing size. */
+    /* Goal edge: snapshot the finishing size (single-use save). */
     goal = (*(DWORD*)(board + BOARD_GOAL_REACHED) != 0);
     if (goal && !g_prevGoal) {
         r = *(float*)(ball + BALL_RADIUS);
@@ -146,7 +131,8 @@ static void tick_handler(void) {
             diag_logf("SAVE radius=%.2f", r);
             txt_record("SAVE", r);
         } else {
-            diag_logf("SAVE skipped insane radius=%.2f", r);
+            g_savedRadius = 0.0f;
+            diag_logf("SAVE skipped insane radius=%.2f (cleared)", r);
         }
     }
     g_prevGoal = goal;
@@ -250,7 +236,7 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         *strrchr(path, '\\') = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== SIZE_CARRY v03 LOADED ===");
+    diag_logf("=== SIZE_CARRY v04 LOADED ===");
     build_tick_hook();
     return 0;
 }
