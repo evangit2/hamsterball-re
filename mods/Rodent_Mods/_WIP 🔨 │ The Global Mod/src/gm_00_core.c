@@ -37,6 +37,14 @@ void DebugLog(const char *msg);
 void SkyDiag(const char *msg);
 void ImpDiag(const char *msg);
 
+/* Chapter 12 master-UI forward declarations (defined in gm_12_ui.c). */
+void Ui_RefreshAll(void);
+void Ui_ApplyRace(void *board, int raceIndex);
+void Ui_OnLevelDir(const char *levelDir);
+void Ui_ClearMusic(void);
+int Ui_TryMusic(const char *req, char *out);
+int Ui_TryMenuPng(const char *req, char *out);
+
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)
  * ═══════════════════════════════════════════════════════════════════════════ */

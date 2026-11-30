@@ -1,0 +1,15 @@
+# Sample per-level master UI file.
+# Copy to your level folder as LevelFeatures.txt
+# e.g. levels\LoopyRace\LevelFeatures.txt
+# Lines are Key: value (or Key = value), case-insensitive, # comments.
+
+Display Name: Loopy Race
+Name Color: #00FF00
+Timer Color: #00FF00
+Banner Color: #00FF00
+Bonus Time: 10.0
+Bronze Time: 100.0
+Silver Time: 75.0
+Gold Time: 50.0
+Weasel Time: 25.0
+Level Description: Get ready for a wild ride with Dizzy Race's big brother! Loopy Race is sure to spin your socks off!

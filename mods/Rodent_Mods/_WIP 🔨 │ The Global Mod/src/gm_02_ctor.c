@@ -229,6 +229,10 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     *(char **)((char *)mem + UNI_MUSIC_NAME) = ld->musicName;
     DebugLog("Music set");
 
+    /* Step 7b: Per-level master UI (LevelFeatures.txt in level folder).
+     * Overrides display name / times / medals / level color after LoadRaceData. */
+    Ui_ApplyRace(mem, raceIndex);
+
     /* Step 8: Load extra meshes — DEPRECATED Phase1 S1-driven.
      * Static g_levelData[].meshes preload removed. All meshes now lazy-loaded
      * via S1Ensure* inside UniversalCreateDynamicObjects on demand. */

@@ -106,9 +106,30 @@ Race 4: Level3          # Dizzy file in the WarmUp slot (always unlocked in Time
 ```
 
 Bare names auto-prepend `levels\`; `.MESHWORLD` extension auto-stripped.
-Re-read on every level load. This is the **only** config file —
-`LevelFeatures.txt` (v11) and `LevelData.txt` (v10) are deprecated and no
-longer read; S1 `N:`/`E:` refs are the source of truth.
+Re-read on every level load. Game-dir `LevelFeatures.txt` (v11) and `LevelData.txt`
+(v10) are deprecated and no longer read; S1 `N:`/`E:` refs are the source of truth.
+
+## Per-level master UI (LevelFeatures.txt in the level folder)
+
+Each custom level folder can carry its own `LevelFeatures.txt` next to its
+MESHWORLD file. Re-read on every load, no restart needed.
+Template: `Sample_LevelFeatures.txt`. Fields: Display Name, Name Color,
+Timer Color, Banner Color, Bonus Time, Bronze/Silver/Gold/Weasel Time,
+Level Description (all `Key: value`, case-insensitive, `#` comments).
+
+What it drives: display name replaces the slot race title in-race
+(board+0x29B4) and in the TT/tourney name + description tables
+(0x4F7080/0x4F7148); Bonus/Medal times overwrite the RaceData.xml values
+for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding);
+Timer color drives the level color (board+0x1508, the proven HUD timer/banner
+source, priority Timer > Banner > Name). Name/Banner colors are parsed,
+stored, and logged; splitting the three draw sites (0x41BC60/0x41C084/0x41C28B)
+into separate detours is open.
+
+Folder siblings (no config): Music.mo3 in the folder replaces
+music/music.mo3 while that race is loaded (in-race gated, menu music stays
+stock); tourney-<slot>.png in the folder replaces that slot's tourney menu
+icon. Custom files must be full replacements with the same layout.
 
 ## Installation
 
@@ -122,8 +143,8 @@ i686-w64-mingw32-gcc -shared -o bass.dll LevelFeatures.c \
   bass.def -lwinmm -static-libgcc -Wl,--enable-stdcall-fixup -O2
 ```
 
-Source lives in `src/` as 11 chapters (one translation unit —
-`LevelFeatures.c` only `#include`s them, output is still one `bass.dll`):
+Source lives in `src/` as 12 chapters (one translation unit —
+`GlobalMod.c` only `#include`s them, output is still one `bass.dll`):
 
 | Chapter | Contents |
 |---|---|
@@ -138,6 +159,7 @@ Source lives in `src/` as 11 chapters (one translation unit —
 | `lf_08_hooksmain.c` | Constructor + hooks + DebugLog + vtable + DllMain |
 | `lf_09_pennants.c` | Per-name pennant routing (`FLAG*`=rect, `PENNANT*`=triangle) |
 | `lf_10_neon.c` | Neon glow follower lights, S3-gap gated |
+| `gm_12_ui.c` | Per-level master UI: LevelFeatures.txt + Music.mo3 + tourney PNGs |
 
 ## Files
 

@@ -60,6 +60,10 @@ static void UniversalConstructor(void *board, int raceIndex) {
         }
         char dbg3[320]; wsprintfA(dbg3, "g_levelDir set to '%s'", g_levelDir);
         DebugLog(dbg3);
+        /* Chapter 12 master UI: arm music override + refresh all slots
+         * (menu tables + per-folder LevelFeatures.txt, picks up edits live). */
+        Ui_OnLevelDir(g_levelDir);
+        Ui_RefreshAll();
     }
 
     /* Tower mesh-reuse note (audit 2026-10-24): INERT right now — Tower
@@ -464,6 +468,8 @@ void __cdecl Hook_AdvanceRaceLogic(DWORD a1) { /* non-static + cdecl: referenced
     if (curBoard && GetBoardExt(curBoard)) {
         FreeBoardExt(curBoard);
     }
+    /* Chapter 12: drop stale music override; next race arms its own. */
+    Ui_ClearMusic();
     if (g_origAdvanceRace) g_origAdvanceRace((void*)g_savedAdvanceECX, a1);
     /* Re-read the CURRENT board after the transition: the fresh board's ext
      * was just created by its ctor. The sweep below must never clear it. */
@@ -610,6 +616,22 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
     if (InterlockedExchange(&g_inFileHookFallback, 1) != 0) {
         return g_origCreateFileA(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
     }
+    /* Chapter 12 master-UI overrides (before stock open):
+     * - music\music.mo3 -> current race folder Music.mo3 (in-race only)
+     * - tourney-<slot>.png -> that slot folder's copy (menu + race) */
+    if (lpFileName && lpFileName[0]) {
+        char uiTrial[MAX_PATH];
+        int hit = Ui_TryMusic(lpFileName, uiTrial) || Ui_TryMenuPng(lpFileName, uiTrial);
+        if (hit) {
+            HANDLE hu = g_origCreateFileA(uiTrial, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+            if (hu != INVALID_HANDLE_VALUE) {
+                char dbgU[1024]; wsprintfA(dbgU, "UiOverride: '%s' -> '%s' (OK)", lpFileName, uiTrial);
+                DebugLog(dbgU);
+                InterlockedExchange(&g_inFileHookFallback, 0);
+                return hu;
+            }
+        }
+    }
     HANDLE h = g_origCreateFileA(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
     if (h != INVALID_HANDLE_VALUE) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     DWORD err = GetLastError();
@@ -658,6 +680,28 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
 
 static HANDLE WINAPI Hook_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile) {
     if (InterlockedExchange(&g_inFileHookFallback, 1) != 0) return g_origCreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+    /* Chapter 12 UI overrides (wide path -> ANSI for matching). */
+    if (lpFileName) {
+        char ansi0[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, ansi0, MAX_PATH, NULL, NULL);
+        ansi0[MAX_PATH-1] = 0;
+        {
+            char uiTrial[MAX_PATH];
+            int hit = Ui_TryMusic(ansi0, uiTrial) || Ui_TryMenuPng(ansi0, uiTrial);
+            if (hit) {
+                WCHAR trialW0[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, uiTrial, -1, trialW0, MAX_PATH);
+                trialW0[MAX_PATH-1] = 0;
+                {
+                    HANDLE hu = g_origCreateFileW(trialW0, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                    if (hu != INVALID_HANDLE_VALUE) {
+                        char dbgU[640]; wsprintfA(dbgU, "UiOverrideW: '%s' -> '%s' (OK)", ansi0, uiTrial);
+                        DebugLog(dbgU);
+                        InterlockedExchange(&g_inFileHookFallback, 0);
+                        return hu;
+                    }
+                }
+            }
+        }
+    }
     HANDLE h = g_origCreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
     if (h != INVALID_HANDLE_VALUE) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     DWORD err = GetLastError();
@@ -1201,6 +1245,10 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     }
     LoadRaceFiles();
     DebugLog("LoadRaceFiles done");
+    /* Chapter 12 master UI: preload per-folder LevelFeatures.txt + patch
+     * menu name/description tables so TT/tourney lists show customs pre-race. */
+    Ui_RefreshAll();
+    DebugLog("Ui_RefreshAll done");
     // Option B: LevelFeatures.txt deprecated — no LoadConfig
     DebugLog("LevelFeatures.txt deprecated (Option B, S1 collisions)");
 

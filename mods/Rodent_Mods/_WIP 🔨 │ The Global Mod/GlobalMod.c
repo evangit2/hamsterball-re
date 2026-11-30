@@ -17,6 +17,7 @@
  *  gm_09_pennants.c      - per-name pennant routing (FLAG*=rect, PENNANT*=triangle)
  *  gm_10_neon.c          - Neon glow follower lights, S3-gap gated (Step 6c)
  *  gm_11_dynamic.c       - Dynamic drawer cabinet: S1 counts, ext growth, slot table (Global Mod v01)
+ *  gm_12_ui.c            - Per-level master UI: LevelFeatures.txt + Music.mo3 + tourney PNGs
  */
 #include "src/gm_00_core.c"
 #include "src/gm_01_bumpers.c"
@@ -30,3 +31,4 @@
 #include "src/gm_09_pennants.c"
 #include "src/gm_10_neon.c"
 #include "src/gm_11_dynamic.c"
+#include "src/gm_12_ui.c"

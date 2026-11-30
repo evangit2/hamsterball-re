@@ -1,0 +1,449 @@
+/* Chapter 12 - Per-level master UI file (LevelFeatures.txt in level folder)
+ *
+ * Each custom level folder may carry its own LevelFeatures.txt:
+ *   levels\MyLevel\LevelFeatures.txt   (alongside MyLevel.MyLevel.MESHWORLD)
+ *
+ * Format (key : value or key = value, case-insensitive, # comments):
+ *   Display Name: Loopy Race
+ *   Name Color: #00FF00
+ *   Timer Color: #00FF00
+ *   Banner Color: #00FF00
+ *   Bonus Time: 10.0
+ *   Bronze Time: 100.0
+ *   Silver Time: 75.0
+ *   Gold Time: 50.0
+ *   Weasel Time: 25.0
+ *   Level Description: Get ready for a wild ride ...
+ *
+ * Plus folder siblings (no config needed):
+ *   Music.mo3 (or music.mo3) -> replaces music\music.mo3 while that race is loaded
+ *   tourney-<slot>.png      -> replaces that slot's tourney menu icon
+ *     e.g. Loopy in Warm-Up slot ships tourney-beginner.png in its folder.
+ *
+ * Board mapping (binary-verified on test_env Hamsterball.exe):
+ *   LoadRaceData 0x40A120: TIME*100 -> board+0x2998 (int)
+ *     PAR/WEASEL/GOLD/SILVER/BRONZE *-100 -> 9 - X -> board+0x2990/94/A0/A4/A8
+ *     CAM float -> board+0x299C ; 0x29AC = selected medal copy (profile-gated)
+ *   Display string -> board+0x29B4 (race title, drawn every frame in HUD/intro)
+ *   Level color RGB -> board+0x1508/150C/1510 (HUD timer + banner source)
+ *   Menu lists: GetLevelName table 0x4F7080[slot] + description table 0x4F7148[slot]
+ *   Tourney icons: AddTexture pushes at 0x42A35A..0x42A49C (15x tourney-*.png)
+ *   Music: single music\music.mo3 (BASS_MusicLoad, Jukebox HEX = subsong)
+ *
+ * v1 scope: Timer Color drives board+0x1508 (the proven HUD source for timer
+ * and banner). Name/Banner colors are parsed, stored, logged, and also feed
+ * 0x1508 by priority Timer > Banner > Name until the three draw sites
+ * (0x41BC60 / 0x41C084 / 0x41C28B) are split into separate detours.
+ */
+
+#define UI_MAX_NAME 128
+#define UI_MAX_DESC 512
+
+typedef struct {
+    int hasDisplay;
+    char display[UI_MAX_NAME];
+    int hasNameColor;
+    float nameColor[3];
+    int hasTimerColor;
+    float timerColor[3];
+    int hasBannerColor;
+    float bannerColor[3];
+    int hasBonus;
+    float bonus;
+    int hasBronze;
+    float bronze;
+    int hasSilver;
+    float silver;
+    int hasGold;
+    float gold;
+    int hasWeasel;
+    float weasel;
+    int hasDesc;
+    char desc[UI_MAX_DESC];
+} UiData;
+
+static UiData g_uiCache[16];
+static int g_uiValid[16] = {0};
+static char g_uiNameBuf[16][UI_MAX_NAME];
+static char g_uiDescBuf[16][UI_MAX_DESC];
+static char g_musicOverride[MAX_PATH] = {0};
+
+/* Stock tourney icon basenames per slot (1..15), from AddTexture pushes. */
+static const char *g_stockTourneyPng[16] = {
+    "",
+    "tourney-beginner.png",
+    "tourney-cascade.png",
+    "tourney-intermediate.png",
+    "tourney-dizzy.png",
+    "tourney-Tower.png",
+    "tourney-Up.png",
+    "tourney-Neon.png",
+    "tourney-Expert.png",
+    "tourney-Odd.png",
+    "tourney-Toob.png",
+    "tourney-Wobbly.png",
+    "tourney-Glass.png",
+    "tourney-Sky.png",
+    "tourney-Master.png",
+    "tourney-Impossible.png"
+};
+
+static float Ui_Atof(const char *s) {
+    float sign = 1.0f, val = 0.0f, frac = 0.0f, div = 1.0f;
+    int seenDot = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { sign = -1.0f; s++; }
+    else if (*s == '+') s++;
+    while (*s) {
+        if (*s >= '0' && *s <= '9') {
+            if (!seenDot) val = val * 10.0f + (float)(*s - '0');
+            else { frac = frac * 10.0f + (float)(*s - '0'); div *= 10.0f; }
+        } else if (*s == '.' && !seenDot) seenDot = 1;
+        else break;
+        s++;
+    }
+    return sign * (val + (div > 1.0f ? frac / div : 0.0f));
+}
+
+static int Ui_HexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Parse #RRGGBB (leading # optional) into 0..1 floats. Returns 1 on success. */
+static int Ui_ParseColor(const char *s, float out[3]) {
+    int i, v[6];
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '#') s++;
+    for (i = 0; i < 6; i++) {
+        v[i] = Ui_HexVal(s[i]);
+        if (v[i] < 0) return 0;
+    }
+    out[0] = (float)((v[0] * 16 + v[1])) / 255.0f;
+    out[1] = (float)((v[2] * 16 + v[3])) / 255.0f;
+    out[2] = (float)((v[4] * 16 + v[5])) / 255.0f;
+    return 1;
+}
+
+static void Ui_ParseBuffer(UiData *u, char *buf) {
+    char *line = buf;
+    while (line && *line) {
+        char *eol = line;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        char saved = *eol; *eol = '\0';
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != '#' && *p != ';' && *p != '[') {
+            char *sep = p;
+            while (*sep && *sep != ':' && *sep != '=') sep++;
+            if (*sep == ':' || *sep == '=') {
+                *sep = '\0';
+                char *key = p, *val = sep + 1;
+                trim_str(key); trim_str(val);
+                char *cmt = val;
+                while (*cmt && *cmt != '#' && *cmt != ';') cmt++;
+                if (*cmt) { *cmt = '\0'; trim_str(val); }
+                if (my_stricmp(key, "Display Name") == 0 && val[0]) {
+                    int i; for (i = 0; i < UI_MAX_NAME - 1 && val[i]; i++) u->display[i] = val[i];
+                    u->display[i] = '\0'; u->hasDisplay = 1;
+                } else if (my_stricmp(key, "Name Color") == 0) {
+                    if (Ui_ParseColor(val, u->nameColor)) u->hasNameColor = 1;
+                } else if (my_stricmp(key, "Timer Color") == 0) {
+                    if (Ui_ParseColor(val, u->timerColor)) u->hasTimerColor = 1;
+                } else if (my_stricmp(key, "Banner Color") == 0) {
+                    if (Ui_ParseColor(val, u->bannerColor)) u->hasBannerColor = 1;
+                } else if (my_stricmp(key, "Bonus Time") == 0) {
+                    u->bonus = Ui_Atof(val); u->hasBonus = 1;
+                } else if (my_stricmp(key, "Bronze Time") == 0) {
+                    u->bronze = Ui_Atof(val); u->hasBronze = 1;
+                } else if (my_stricmp(key, "Silver Time") == 0) {
+                    u->silver = Ui_Atof(val); u->hasSilver = 1;
+                } else if (my_stricmp(key, "Gold Time") == 0) {
+                    u->gold = Ui_Atof(val); u->hasGold = 1;
+                } else if (my_stricmp(key, "Weasel Time") == 0) {
+                    u->weasel = Ui_Atof(val); u->hasWeasel = 1;
+                } else if (my_stricmp(key, "Level Description") == 0) {
+                    int i; for (i = 0; i < UI_MAX_DESC - 1 && val[i]; i++) u->desc[i] = val[i];
+                    u->desc[i] = '\0'; u->hasDesc = 1;
+                }
+            }
+        }
+        *eol = saved;
+        if (saved == '\r') eol++;
+        if (saved == '\n') eol++;
+        if (saved == '\0') break;
+        line = eol;
+    }
+}
+
+/* Derive level folder dir from a resolved race path (up to last slash, incl). */
+static void Ui_DirFromPath(const char *resolved, char *dirOut) {
+    const char *last = 0;
+    const char *q;
+    for (q = resolved; *q; q++) if (*q == '\\' || *q == '/') last = q;
+    if (last) {
+        int len = (int)(last - resolved) + 1;
+        if (len >= MAX_PATH) len = MAX_PATH - 1;
+        { int i; for (i = 0; i < len; i++) dirOut[i] = resolved[i]; dirOut[len] = '\0'; }
+    } else dirOut[0] = '\0';
+}
+
+static int Ui_FileExists(const char *path) {
+    DWORD a = GetFileAttributesA(path);
+    return (a != (DWORD)-1 && !(a & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+/* Load <dir>LevelFeatures.txt into u. Returns 1 if file existed (even empty). */
+static int Ui_LoadFile(const char *dir, UiData *u) {
+    char path[MAX_PATH];
+    HANDLE h;
+    DWORD fsize, br;
+    static char fileBuf[4096];
+    int i;
+    if (!dir || !dir[0]) return 0;
+    for (i = 0; i < 16; i++) { ((UiData*)u)->display[0] = 0; break; }
+    my_strncpy(path, dir, MAX_PATH);
+    { int L = strlen(path); const char *fn = "LevelFeatures.txt";
+      int j; for (j = 0; fn[j] && L + 1 < MAX_PATH; j++, L++) path[L] = fn[j];
+      path[L] = '\0'; }
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    fsize = GetFileSize(h, NULL);
+    if (fsize == 0 || fsize == (DWORD)-1 || fsize >= sizeof(fileBuf)) { CloseHandle(h); return 1; }
+    if (!ReadFile(h, fileBuf, fsize, &br, NULL) || br != fsize) { CloseHandle(h); return 1; }
+    CloseHandle(h);
+    fileBuf[br] = '\0';
+    if (br >= 3 && (unsigned char)fileBuf[0] == 0xEF && (unsigned char)fileBuf[1] == 0xBB && (unsigned char)fileBuf[2] == 0xBF)
+        Ui_ParseBuffer(u, fileBuf + 3);
+    else
+        Ui_ParseBuffer(u, fileBuf);
+    return 1;
+}
+
+/* Basename of a path (after last slash), no allocation. */
+static const char *Ui_Basename(const char *p) {
+    const char *b = p, *q = p;
+    while (*q) { if (*q == '\\' || *q == '/') b = q + 1; q++; }
+    return b;
+}
+
+/* Non-static entry points (forward-declared in gm_00_core.c). */
+
+void Ui_RefreshAll(void) {
+    int slot;
+    LoadRaceFiles();
+    for (slot = 1; slot <= 15; slot++) {
+        const char *rp = (slot >= 1 && slot <= 15 && g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
+        char resolved[MAX_PATH]; char dir[MAX_PATH];
+        UiData u;
+        int k;
+        if (!rp || !*rp) { g_uiValid[slot] = 0; continue; }
+        ResolveRacePath(resolved, rp);
+        Ui_DirFromPath(resolved, dir);
+        for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
+        if (!Ui_LoadFile(dir, &u)) { g_uiValid[slot] = 0; continue; }
+        g_uiCache[slot] = u; g_uiValid[slot] = 1;
+        if (u.hasDisplay) {
+            int i; for (i = 0; i < UI_MAX_NAME - 1 && u.display[i]; i++) g_uiNameBuf[slot][i] = u.display[i];
+            g_uiNameBuf[slot][i] = '\0';
+        }
+        if (u.hasDesc) {
+            int i; for (i = 0; i < UI_MAX_DESC - 1 && u.desc[i]; i++) g_uiDescBuf[slot][i] = u.desc[i];
+            g_uiDescBuf[slot][i] = '\0';
+        }
+    }
+    /* Patch menu tables to cached strings (verify-before-write). */
+    {
+        DWORD *nameTbl = (DWORD *)0x4F7080;
+        DWORD *descTbl = (DWORD *)0x4F7148;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(nameTbl, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
+            for (slot = 1; slot <= 15; slot++) {
+                int idx = slot - 1;
+                DWORD *entry = &nameTbl[idx];
+                if (!g_uiValid[slot] || !g_uiCache[slot].hasDisplay) continue;
+                if (IsBadReadPtr(entry, 4)) continue;
+                {
+                    DWORD oldP;
+                    DWORD np = (DWORD)g_uiNameBuf[slot];
+                    if (VirtualProtect(entry, 4, PAGE_EXECUTE_READWRITE, &oldP)) {
+                        *entry = np;
+                        VirtualProtect(entry, 4, oldP, &oldP);
+                        FlushInstructionCache(GetCurrentProcess(), entry, 4);
+                    }
+                }
+            }
+        }
+        if (VirtualQuery(descTbl, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
+            for (slot = 1; slot <= 15; slot++) {
+                int idx = slot - 1;
+                DWORD *entry = &descTbl[idx];
+                if (!g_uiValid[slot] || !g_uiCache[slot].hasDesc) continue;
+                if (IsBadReadPtr(entry, 4)) continue;
+                {
+                    DWORD oldP;
+                    DWORD np = (DWORD)g_uiDescBuf[slot];
+                    if (VirtualProtect(entry, 4, PAGE_EXECUTE_READWRITE, &oldP)) {
+                        *entry = np;
+                        VirtualProtect(entry, 4, oldP, &oldP);
+                        FlushInstructionCache(GetCurrentProcess(), entry, 4);
+                    }
+                }
+            }
+        }
+    }
+    {
+        char lg[128]; int n = 0, s;
+        for (s = 1; s <= 15; s++) if (g_uiValid[s]) n++;
+        wsprintfA(lg, "Ui_RefreshAll: %d/15 slots have LevelFeatures.txt", n);
+        DebugLog(lg); Gm_LogSkip(lg);
+    }
+}
+
+/* Set/clear the music.mo3 override from the current level dir. */
+void Ui_OnLevelDir(const char *levelDir) {
+    g_musicOverride[0] = '\0';
+    if (levelDir && levelDir[0]) {
+        const char *cands[3] = { "Music.mo3", "music.mo3", "MUSIC.MO3" };
+        int i;
+        for (i = 0; i < 3; i++) {
+            char trial[MAX_PATH];
+            my_strncpy(trial, levelDir, MAX_PATH);
+            { int L = strlen(trial); const char *c = cands[i]; int j;
+              for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
+              trial[L] = '\0'; }
+            if (Ui_FileExists(trial)) {
+                my_strncpy(g_musicOverride, trial, MAX_PATH);
+                { char lg[320]; wsprintfA(lg, "Ui music override: '%s'", trial); DebugLog(lg); Gm_LogSkip(lg); }
+                break;
+            }
+        }
+    }
+}
+
+void Ui_ClearMusic(void) {
+    g_musicOverride[0] = '\0';
+}
+
+/* If req is music\music.mo3 and an override is armed, write override to out.
+ * Gated to in-race only (current App board owns an ext): menu music after
+ * quit-to-menu must stay stock even though g_musicOverride is still set. */
+int Ui_TryMusic(const char *req, char *out) {
+    const char *b;
+    DWORD appPtrAddr;
+    DWORD app;
+    void *board;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!req || !req[0] || !g_musicOverride[0]) return 0;
+    b = Ui_Basename(req);
+    if (my_stricmp(b, "music.mo3") != 0) return 0;
+    appPtrAddr = g_moduleBase ? g_moduleBase + 0x1341E0 : 0x005341E0;
+    if (!VirtualQuery((void*)appPtrAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
+    app = *(DWORD*)appPtrAddr;
+    if (!app || !VirtualQuery((void*)app, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
+    if (IsBadReadPtr((void*)(app + 0x178), 4)) return 0;
+    board = *(void**)((char*)app + 0x178);
+    if (!board || !GetBoardExt(board)) return 0;
+    my_strncpy(out, g_musicOverride, MAX_PATH);
+    return 1;
+}
+
+/* If req is a tourney-<slot>.png and that slot's folder has it, redirect. */
+int Ui_TryMenuPng(const char *req, char *out) {
+    const char *b;
+    int slot;
+    if (!req || !req[0]) return 0;
+    b = Ui_Basename(req);
+    if (my_strnicmp(b, "tourney-", 8) != 0) return 0;
+    for (slot = 1; slot <= 15; slot++) {
+        if (my_stricmp(b, g_stockTourneyPng[slot]) != 0) continue;
+        {
+            const char *rp = (g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
+            char resolved[MAX_PATH]; char dir[MAX_PATH]; char trial[MAX_PATH];
+            if (!rp || !*rp) return 0;
+            ResolveRacePath(resolved, rp);
+            Ui_DirFromPath(resolved, dir);
+            if (!dir[0]) return 0;
+            my_strncpy(trial, dir, MAX_PATH);
+            { int L = strlen(trial); int j;
+              for (j = 0; b[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = b[j];
+              trial[L] = '\0'; }
+            if (Ui_FileExists(trial)) { my_strncpy(out, trial, MAX_PATH); return 1; }
+            /* lowercase fallback (Wine case-sensitive) */
+            {
+                char trial2[MAX_PATH]; int L = strlen(dir); int j;
+                my_strncpy(trial2, dir, MAX_PATH);
+                for (j = 0; b[j] && L + 1 < MAX_PATH; j++, L++) {
+                    char c = b[j];
+                    if (c >= 'A' && c <= 'Z') c += 32;
+                    trial2[L] = c;
+                }
+                trial2[L] = '\0';
+                if (my_stricmp(trial2, trial) != 0 && Ui_FileExists(trial2)) {
+                    my_strncpy(out, trial2, MAX_PATH); return 1;
+                }
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* Apply cached UI to a freshly built board (call after LoadRaceData). */
+void Ui_ApplyRace(void *board, int raceIndex) {
+    UiData *u;
+    if (!board || raceIndex < 1 || raceIndex > 15) return;
+    if (!g_uiValid[raceIndex]) return;
+    u = &g_uiCache[raceIndex];
+    /* Display Name -> board+0x29B4 (in-race HUD/intro/results string). */
+    if (u->hasDisplay) {
+        if (BoardHasOffset(board, 0x29B4, 4)) {
+            *(char **)((char *)board + 0x29B4) = g_uiNameBuf[raceIndex];
+            { char lg[192]; wsprintfA(lg, "Ui slot %d display='%s'", raceIndex, g_uiNameBuf[raceIndex]); DebugLog(lg); Gm_LogSkip(lg); }
+        }
+    }
+    /* Times: TIME raw centiseconds; medals 9 + centiseconds (native formula). */
+    if (u->hasBonus) {
+        int v = (int)(u->bonus * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x2998, 4)) *(int *)((char *)board + 0x2998) = v;
+    }
+    if (u->hasWeasel) {
+        int v = 9 + (int)(u->weasel * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x2994, 4)) *(int *)((char *)board + 0x2994) = v;
+    }
+    if (u->hasGold) {
+        int v = 9 + (int)(u->gold * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x29A0, 4)) *(int *)((char *)board + 0x29A0) = v;
+    }
+    if (u->hasSilver) {
+        int v = 9 + (int)(u->silver * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x29A4, 4)) *(int *)((char *)board + 0x29A4) = v;
+    }
+    if (u->hasBronze) {
+        int v = 9 + (int)(u->bronze * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x29A8, 4)) *(int *)((char *)board + 0x29A8) = v;
+    }
+    /* Target copy 0x29AC defaults to bronze (fresh-profile behavior). */
+    if ((u->hasBronze || u->hasSilver || u->hasGold || u->hasWeasel)) {
+        if (BoardHasOffset(board, 0x29A8, 4) && BoardHasOffset(board, 0x29AC, 4))
+            *(int *)((char *)board + 0x29AC) = *(int *)((char *)board + 0x29A8);
+    }
+    /* Level color: Timer > Banner > Name priority (single HUD source 0x1508). */
+    {
+        float *c = 0;
+        if (u->hasTimerColor) c = u->timerColor;
+        else if (u->hasBannerColor) c = u->bannerColor;
+        else if (u->hasNameColor) c = u->nameColor;
+        if (c) {
+            if (BoardHasOffset(board, 0x1508, 12)) {
+                *(float *)((char *)board + 0x1508) = c[0];
+                *(float *)((char *)board + 0x150C) = c[1];
+                *(float *)((char *)board + 0x1510) = c[2];
+            }
+            { char lg[160]; wsprintfA(lg, "Ui slot %d color=(%d,%d,%d)", raceIndex,
+                (int)(c[0]*255.0f), (int)(c[1]*255.0f), (int)(c[2]*255.0f)); DebugLog(lg); }
+        }
+    }
+}
