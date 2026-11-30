@@ -1,7 +1,7 @@
-/* size_carry v01 — ball-size permanence carrier for the hub world.
+/* size_carry v03 — ball-size permanence carrier for the hub world.
  *
  * If the ball finishes a level shrunken (or grown), the next race starts
- * at that same size instead of the default. Save-at-goal, restore-at-spawn.
+ * at that same size instead of the default. Save-at-win, restore-at-spawn.
  *
  * Mechanism:
  *   - One global float: the carried radius (0 = none yet).
@@ -10,6 +10,9 @@
  *     radius back to ball+0x284. Render follows radius (half_size proof).
  *   - Respawn edge (death 1->0): re-arm restore (respawn resets size).
  *   - Per-board flags reset on board change; the carried float never does.
+ *   - Warp-side save (future): the warp mod will snapshot the size at
+ *     warp time into this same float, so warped balls carry too.
+ *     Quit/reset reverts are out of scope by design (kept simple).
  *
  * Proven patterns only:
  *   - BASS proxy + DllMain/CreateThread/Sleep(2000) (portal/ice)
@@ -48,47 +51,12 @@ static HMODULE g_bassReal = NULL;
 static char g_modDir[MAX_PATH] = { 0 };
 
 static float g_savedRadius = 0.0f;   /* 0 = nothing carried yet */
-static int g_armed = 0;              /* goal seen: carry into next board */
 static DWORD g_lastBoard = 0;
 static int g_restored = 0;
 static int g_prevGoal = 0;
 static int g_prevDeath = 0;
-static int g_menuTicks = 0;          /* continuous board-absent/menu ticks */
-#define MENU_DWELL_CLEAR   5400      /* 90s at 60fps: quit backstop */
 
 static BYTE *g_tick_cave = NULL;
-static BYTE *g_backStub = NULL;
-static BYTE g_backOrig[5];
-
-/* Forward: quitting from the pause menu zeroes the carry immediately.
- * Fires on BACK selection (shared menu slot16 body at HOOK_BACK);
- * gated on a paused race board so BACK anywhere else is harmless. */
-#define HOOK_BACK            0x0042E621   /* push 0x8BC in BACK-match body */
-
-static void diag_logf(const char *fmt, ...);
-static void txt_record(const char *tag, float radius);
-
-static void quit_reset(void) {
-    if (g_savedRadius != 0.0f || g_armed) {
-        g_savedRadius = 0.0f;
-        g_armed = 0;
-        diag_logf("REVERT quit/reset (size back to normal)");
-        txt_record("REVERT", 26.0f);
-    }
-}
-
-static void back_handler(void) {
-    DWORD app, profile, board;
-    app = *(DWORD*)APP_PTR;
-    if (!app) return;
-    profile = *(DWORD*)(app + APP_PROFILE_PTR);
-    if (!profile) return;
-    board = *(DWORD*)(profile + PROFILE_BOARD_PTR);
-    if (!board || board < 0x10000) return;
-    if (IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG + 1), 1)) return;
-    if (!*((BYTE*)board + BOARD_PAUSED_FLAG)) return;  /* only mid-pause */
-    quit_reset();
-}
 
 /* ---- logging (game folder only) ---- */
 
@@ -135,23 +103,15 @@ static void tick_handler(void) {
     profile = *(DWORD*)(app + APP_PROFILE_PTR);
     if (!profile) return;
     board = *(DWORD*)(profile + PROFILE_BOARD_PTR);
-    if (!board) {
-        /* No race board (menus/desktop): dwell toward quit-clear. */
-        if (++g_menuTicks >= MENU_DWELL_CLEAR) {
-            g_menuTicks = 0;
-            quit_reset();
-        }
-        return;
-    }
+    if (!board) return;
     if (*((BYTE*)board + BOARD_PAUSED_FLAG)) return;
 
     ballData = *(DWORD*)(board + BOARD_BALLDATA);
-    if (!ballData) { g_menuTicks++; goto dwell; }
-    if (IsBadReadPtr((void*)ballData, 4)) { g_menuTicks++; goto dwell; }
+    if (!ballData) return;
+    if (IsBadReadPtr((void*)ballData, 4)) return;
     ball = *(DWORD*)ballData;
-    if (!ball || ball < 0x10000) { g_menuTicks++; goto dwell; }
-    if (IsBadReadPtr((void*)(ball + BALL_RADIUS + 4), 4)) { g_menuTicks++; goto dwell; }
-    g_menuTicks = 0;   /* live race board: not dwelling */
+    if (!ball || ball < 0x10000) return;
+    if (IsBadReadPtr((void*)(ball + BALL_RADIUS + 4), 4)) return;
 
     death = (*((BYTE*)ball + BALL_DEATH_PENDING) != 0);
 
@@ -167,45 +127,29 @@ static void tick_handler(void) {
     g_prevDeath = death;
     if (death) return;
 
-    /* Restore once per board: only when armed by a goal on the
-     * previous board (progression). Unarmed + stale saved value =
-     * quit/reset/replay: clear it, size stays normal. */
+    /* Restore once per board: first live tick wins. */
     if (!g_restored) {
         g_restored = 1;
-        if (g_armed) {
-            g_armed = 0;
-            if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
-                *(float*)(ball + BALL_RADIUS) = g_savedRadius;
-                diag_logf("RESTORE radius=%.2f", g_savedRadius);
-                txt_record("RESTORE", g_savedRadius);
-            }
-        } else if (g_savedRadius != 0.0f) {
-            g_savedRadius = 0.0f;
-            diag_logf("REVERT new board unarmed (quit/reset)");
-            txt_record("REVERT", 26.0f);
+        if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
+            *(float*)(ball + BALL_RADIUS) = g_savedRadius;
+            diag_logf("RESTORE radius=%.2f", g_savedRadius);
+            txt_record("RESTORE", g_savedRadius);
         }
     }
 
-    /* Live tick: keep the snapshot current (covers goal + warp alike). */
-    r = *(float*)(ball + BALL_RADIUS);
-    if (r >= RADIUS_MIN && r <= RADIUS_MAX) g_savedRadius = r;
-
-    /* Goal edge: arm the carry into the next board. */
+    /* Goal edge: snapshot the finishing size. */
     goal = (*(DWORD*)(board + BOARD_GOAL_REACHED) != 0);
     if (goal && !g_prevGoal) {
-        g_armed = 1;
-        diag_logf("SAVE radius=%.2f armed", g_savedRadius);
-        txt_record("SAVE", g_savedRadius);
+        r = *(float*)(ball + BALL_RADIUS);
+        if (r >= RADIUS_MIN && r <= RADIUS_MAX) {
+            g_savedRadius = r;
+            diag_logf("SAVE radius=%.2f", r);
+            txt_record("SAVE", r);
+        } else {
+            diag_logf("SAVE skipped insane radius=%.2f", r);
+        }
     }
     g_prevGoal = goal;
-
-dwell:
-    /* Quit backstop: board absent/menu for a long continuous dwell
-     * (loads are seconds; real menu visits are minutes). */
-    if (g_menuTicks >= MENU_DWELL_CLEAR) {
-        g_menuTicks = 0;
-        quit_reset();
-    }
 }
 
 /* ---- raw byte stub (warp v8.5 pattern) ---- */
@@ -250,41 +194,6 @@ static void build_tick_hook(void) {
         *(DWORD*)(patch + 1) = (DWORD)c - HOOK_TICK - 5;
         patch_bytes(HOOK_TICK, patch, 5);
         diag_logf("HOOK: tick epilogue installed");
-    }
-}
-
-/* BACK-match body hook: 0x42E621 = push 0x8BC (5B, JMP-able).
- * Runs on BACK selection in the shared menu slot16; back_handler
- * gates on a paused race board, so all other BACKs are harmless. */
-static void build_back_hook(void) {
-    static const BYTE expect[5] = { 0x68, 0xBC, 0x08, 0x00, 0x00 };
-    BYTE *c;
-    int i;
-    memcpy(g_backOrig, (void*)HOOK_BACK, 5);
-    if (memcmp((const void*)HOOK_BACK, expect, 5) != 0) {
-        diag_logf("HOOK: BACK bytes mismatch - skipped (safe)");
-        return;
-    }
-    c = alloc_exec(64);
-    g_backStub = c;
-    if (!c) return;
-    i = 0;
-    c[i++] = 0x60;                                   /* pushad */
-    c[i++] = 0x9C;                                   /* pushfd */
-    c[i++] = 0xB8;                                   /* mov eax, back_handler */
-    *(DWORD*)(c + i) = (DWORD)&back_handler; i += 4;
-    c[i++] = 0xFF; c[i++] = 0xD0;                    /* call eax */
-    c[i++] = 0x9D;                                   /* popfd */
-    c[i++] = 0x61;                                   /* popad */
-    memcpy(c + i, expect, 5); i += 5;                /* re-emit push */
-    c[i++] = 0xE9;                                   /* jmp back */
-    *(DWORD*)(c + i) = (DWORD)(HOOK_BACK + 5) - (DWORD)(c + i + 4);
-    {
-        BYTE patch[5];
-        patch[0] = 0xE9;
-        *(DWORD*)(patch + 1) = (DWORD)c - HOOK_BACK - 5;
-        patch_bytes(HOOK_BACK, patch, 5);
-        diag_logf("HOOK: BACK-match installed");
     }
 }
 
@@ -341,9 +250,8 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         *strrchr(path, '\\') = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== SIZE_CARRY v02 LOADED ===");
+    diag_logf("=== SIZE_CARRY v03 LOADED ===");
     build_tick_hook();
-    build_back_hook();
     return 0;
 }
 
