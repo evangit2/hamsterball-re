@@ -1247,8 +1247,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     }
 
     /* ── Toob: E:BRANCH (pipe branching system) — teleport only.
-     * Exact (A)/(B) match: the prefix form also caught E:BRANCHSAW.
-     * Saw-arming lives on E:BRANCHSAW below; legacy (A) keeps its arm
+     * Exact (A)/(B) match: the prefix form also caught E:ALERTSAW4.
+     * Saw-arming lives on E:ALERTSAW4 below; legacy (A) keeps its arm
      * (stock Toob ships no SAW plane, so stock behavior is unchanged). */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BRANCH)) && (my_stricmp(name, "E:BRANCH(A)") == 0 || my_stricmp(name, "E:BRANCH(B)") == 0)) {
         { char dl[160]; wsprintfA(dl, "TOUCH name=%s ball=(%d,%d,%d) diff=%d", name,
@@ -1273,9 +1273,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         }
     }
 
-    /* ── E:BRANCHSAW — saw-arm only (no teleport). The (A) arm, split out
+    /* ── E:ALERTSAW4 — saw-arm only (no teleport). The (A) arm, split out
      * so authors can arm the saw without riding the branch. */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_BRANCHSAW)) && my_stricmp(name, "E:BRANCHSAW") == 0) {
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW4)) && my_stricmp(name, "E:ALERTSAW4") == 0) {
         if (difficulty != 0) {
             int sawObj = BoardHasOffset(board, 0x4380, 4) ? *(int *)((char *)board + 0x4380) : 0;
             if (!sawObj) sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);

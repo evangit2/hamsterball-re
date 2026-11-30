@@ -507,7 +507,7 @@ static void BuildCollisionFlags(void *board, void *ext) {
     if (IsS1CollisionEnabled(board, "E:SWALLOW")) *(BYTE*)((char*)ext + COLL_FLAG_SWALLOW)=1;
     if (IsS1CollisionEnabled(board, "E:LIMITPIPE2")) *(BYTE*)((char*)ext + COLL_FLAG_LIMITPIPE2)=1;
     if (IsS1CollisionEnabled(board, "E:BRANCH")) *(BYTE*)((char*)ext + COLL_FLAG_BRANCH)=1;
-    if (IsS1CollisionEnabled(board, "E:BRANCHSAW")) *(BYTE*)((char*)ext + COLL_FLAG_BRANCHSAW)=1;
+    if (IsS1CollisionEnabled(board, "E:ALERTSAW4")) *(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW4)=1;
     if (IsS1CollisionEnabled(board, "N:SPINNY")) *(BYTE*)((char*)ext + COLL_FLAG_SPINNY)=1;
     if (IsS1CollisionEnabled(board, "N:SAWTEETH")) *(BYTE*)((char*)ext + COLL_FLAG_SAWTEETH)=1;
     if (IsS1CollisionEnabled(board, "N:SPINNER")) *(BYTE*)((char*)ext + COLL_FLAG_SPINNER)=1;
