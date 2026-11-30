@@ -136,27 +136,20 @@ static int Pennant_InList(void *board, void *obj) {
     return 0;
 }
 
-/* Post-Board_Setup extras: Tower native look + PENNANT* collection + waver.
- * Called from UniversalConstructor Step 6. All-native fallbacks on failure. */
-void Pennant_PostSetup(void *board, void *ext, int raceIndex) {
-    g_pennantBoard = board;
-    g_pennantRace = raceIndex;
-    (void)raceIndex;  /* names decide shapes; no per-race exceptions */
-    Pennant_InitPointers();
-    if (!board || !ext) return;
-
-    /* (1) No Tower exception: FLAG* stays rectangular even on Tower race 5.
-     * (The native scene-loader tail pennanted the shared waver; we
-     * deliberately do not replicate it — the mesh name is the only switch.) */
-
-    /* (2) Collect PENNANT* S1 refs into board+0x2160 (native only takes
-     * FLAG*). Same S1-walk shape as the TarBubble Step-6 block. */
-    int pennCount = 0;
+/* S1 flag walk shared by Setup-time detection and first-frame registration.
+ * doAppend=0: count only (transient table — never store pointers).
+ * doAppend=1: append finals to board+0x2160 + SMALLFLAG x0.5 (stable table).
+ * Native rules: FLAG = len-4 prefix, SMALLFLAG = len-9 scale on +0x1C/20/24,
+ * PENNANT = len-7 prefix. Tower's tail flip is never replicated: the mesh
+ * name is the only switch. */
+static void Pennant_Walk(void *board, int doAppend, int *pFlag, int *pPenn) {
     DWORD meshWorld = 0;
-    if (!IsBadReadPtr((char*)board + BOARD_MESHWORLD, 4))
-        meshWorld = *(DWORD*)((char*)board + BOARD_MESHWORLD);
-    if (meshWorld && !IsBadReadPtr((void*)meshWorld, 0x500) &&
-        g_AthenaListAppend && g_AthenaListGetIterator) {
+    int flagCount = 0, pennCount = 0;
+    if (!board || !g_AthenaListAppend || !g_AthenaListGetIterator) goto done;
+    if (IsBadReadPtr((char*)board + BOARD_MESHWORLD, 4)) goto done;
+    meshWorld = *(DWORD*)((char*)board + BOARD_MESHWORLD);
+    if (!meshWorld || IsBadReadPtr((void*)meshWorld, 0x500)) goto done;
+    {
         DWORD objDb = *(DWORD*)(meshWorld + 0x480);
         if (objDb && !IsBadReadPtr((void*)objDb, 0x20)) {
             int iter = g_AthenaListGetIterator((void*)(objDb + 0x894));
@@ -171,13 +164,31 @@ void Pennant_PostSetup(void *board, void *ext, int raceIndex) {
                         DWORD *obj = (DWORD*)array[idx];
                         if (obj && !IsBadReadPtr((void*)obj, 4)) {
                             char *name = *(char**)obj;
-                            if (name && !IsBadReadPtr(name, 8) &&
-                                my_strnicmp(name, "PENNANT", 7) == 0) {
-                                if (!Pennant_InList(board, (void*)obj)) {
-                                    g_AthenaListAppend(
-                                        (void*)((char*)board + BOARD_FLAG_LIST),
-                                        (int)obj);
-                                    pennCount++;
+                            if (name && !IsBadReadPtr(name, 8)) {
+                                if (my_strnicmp(name, "PENNANT", 7) == 0) {
+                                    if (!doAppend || !Pennant_InList(board, (void*)obj)) {
+                                        if (doAppend)
+                                            g_AthenaListAppend(
+                                                (void*)((char*)board + BOARD_FLAG_LIST),
+                                                (int)obj);
+                                        pennCount++;
+                                    }
+                                } else if (my_strnicmp(name, "FLAG", 4) == 0) {
+                                    if (!doAppend || !Pennant_InList(board, (void*)obj)) {
+                                        if (doAppend)
+                                            g_AthenaListAppend(
+                                                (void*)((char*)board + BOARD_FLAG_LIST),
+                                                (int)obj);
+                                        flagCount++;
+                                    }
+                                    /* SMALLFLAG x0.5 on finals only (transient
+                                     * structs die; scaling them is pointless). */
+                                    if (doAppend && my_strnicmp(name, "SMALLFLAG", 9) == 0 &&
+                                        !IsBadReadPtr((char*)obj + 0x24, 4)) {
+                                        *(float*)((char*)obj + 0x1C) *= 0.5f;
+                                        *(float*)((char*)obj + 0x20) *= 0.5f;
+                                        *(float*)((char*)obj + 0x24) *= 0.5f;
+                                    }
                                 }
                             }
                         }
@@ -188,36 +199,96 @@ void Pennant_PostSetup(void *board, void *ext, int raceIndex) {
             }
         }
     }
+done:
+    if (pFlag) *pFlag = flagCount;
+    if (pPenn) *pPenn = pennCount;
+}
 
-    /* (3) Dedicated pennant waver, only when PENNANT* refs exist. */
-    if (pennCount > 0 && p_FlagWaverCtor && p_FlagRebuild && g_operatorNew) {
-        void *slot = NULL;
-        if (!IsBadReadPtr((char*)ext + UNI_PENNANT_WAVER, 4))
-            slot = *(void**)((char*)ext + UNI_PENNANT_WAVER);
-        if (!slot || IsBadReadPtr(slot, FLAGWAVER_SIZE)) {
-            DWORD app = 0;
-            if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
-                app = *(DWORD*)((char*)board + BOARD_APP_PTR);
-            void *gfx = NULL;
-            if (app && !IsBadReadPtr((void*)app, 0x200))
-                gfx = *(void**)((char*)app + 0x174);
-            if (gfx) {
-                void *mem = g_operatorNew(FLAGWAVER_SIZE);
-                void *w = NULL;
-                if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
-                if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
-                    *(BYTE*)((char*)w + 0x80) = 1;
-                    *(DWORD*)((char*)w + 0x10) = 0x42FA0000;
-                    *(DWORD*)((char*)w + 0x14) = 0x42960000;
-                    p_FlagRebuild(w);
-                    *(void**)((char*)ext + UNI_PENNANT_WAVER) = w;
-                    {
-                        char lg[96];
-                        wsprintfA(lg, "Pennant: dedicated waver built, refs=%d", pennCount);
-                        DebugLog(lg);
-                    }
-                }
+/* Build wavers Setup-time (native CreateFlags builds its own at Setup too;
+ * frame-1 builds come out hollow — Rebuild/ctor need Setup-time state).
+ * Shared (board+0x3F18): for FLAG* (or PENNANT*, which also ride it until
+ * routed), NULL-guarded like native 0x40C196. Dedicated (ext slot): tower
+ * tail recipe (+0x80=1, 125x75, FlagRebuild), NULL-guarded. gfx = app+0x174. */
+static void Pennant_BuildWavers(void *board, void *ext, int wantShared, int wantPennant) {
+    if (!board || !p_FlagWaverCtor || !g_operatorNew) return;
+    Pennant_InitPointers();
+    if (wantShared && !IsBadReadPtr((char*)board + BOARD_FLAG_WAVER, 4) &&
+        *(void**)((char*)board + BOARD_FLAG_WAVER) == NULL) {
+        DWORD app = 0;
+        if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
+            app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+        void *gfx = NULL;
+        if (app && !IsBadReadPtr((void*)app, 0x200))
+            gfx = *(void**)((char*)app + 0x174);
+        if (gfx) {
+            void *mem = g_operatorNew(FLAGWAVER_SIZE);
+            void *w = NULL;
+            if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
+            if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
+                *(void**)((char*)board + BOARD_FLAG_WAVER) = w;
+                DebugLog("Pennant: Setup-time shared waver built");
             }
         }
     }
+    if (wantPennant && ext && p_FlagRebuild &&
+        !IsBadReadPtr((char*)ext + UNI_PENNANT_WAVER, 4) &&
+        (*(void**)((char*)ext + UNI_PENNANT_WAVER) == NULL ||
+         IsBadReadPtr(*(void**)((char*)ext + UNI_PENNANT_WAVER), FLAGWAVER_SIZE))) {
+        DWORD app = 0;
+        if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
+            app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+        void *gfx = NULL;
+        if (app && !IsBadReadPtr((void*)app, 0x200))
+            gfx = *(void**)((char*)app + 0x174);
+        if (gfx) {
+            void *mem = g_operatorNew(FLAGWAVER_SIZE);
+            void *w = NULL;
+            if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
+            if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
+                *(BYTE*)((char*)w + 0x80) = 1;
+                *(DWORD*)((char*)w + 0x10) = 0x42FA0000;
+                *(DWORD*)((char*)w + 0x14) = 0x42960000;
+                p_FlagRebuild(w);
+                *(void**)((char*)ext + UNI_PENNANT_WAVER) = w;
+                DebugLog("Pennant: Setup-time dedicated waver built");
+            }
+        }
+    }
+}
+
+/* Post-Board_Setup: detect (transient table — names valid, pointers not)
+ * and build wavers NOW, Setup-time, like native CreateFlags does. Entries
+ * are registered later (first frame, final table). */
+void Pennant_PostSetup(void *board, void *ext, int raceIndex) {
+    int flagCount = 0, pennCount = 0;
+    g_pennantBoard = board;
+    g_pennantRace = raceIndex;
+    (void)raceIndex;  /* names decide shapes; no per-race exceptions */
+    Pennant_InitPointers();
+    /* (1) No Tower exception: FLAG* stays rectangular even on Tower race 5.
+     * (The native scene-loader tail pennanted the shared waver; we
+     * deliberately do not replicate it — the mesh name is the only switch.) */
+    if (!board || !ext) return;
+    Pennant_Walk(board, 0, &flagCount, &pennCount);
+    Pennant_BuildWavers(board, ext, (flagCount > 0 || pennCount > 0), (pennCount > 0));
+}
+
+/* One-shot per (board, ext): walk the FINAL S1 table, register flags.
+ * Called from UniversalBoardUpdate's head. Pointers here are final (vanilla
+ * renders from this same table all race), so entries stay valid. */
+static void *g_lazyBoard = NULL;
+static void *g_lazyExt = NULL;
+void Pennant_LazyInit(void *board) {
+    void *ext;
+    int flagCount = 0, pennCount = 0;
+    if (!board) return;
+    ext = GetBoardExt(board);
+    if (!ext) return;
+    if (board == g_lazyBoard && ext == g_lazyExt) return;  /* one-shot */
+    g_lazyBoard = board;
+    g_lazyExt = ext;
+    g_pennantBoard = board;  /* hook reads the render board's ext */
+    Pennant_Walk(board, 1, &flagCount, &pennCount);
+    { char lg[80]; wsprintfA(lg, "FLAGS ready flag=%d penn=%d", flagCount, pennCount);
+      Gm_LogSkip(lg); }
 }

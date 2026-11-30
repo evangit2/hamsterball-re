@@ -19,6 +19,7 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
 void ToobDiag(const char *line);
 void ImpDiag(const char *msg);
 void Gm_LogSkip(const char *line); /* game-dir globalmod_created.txt (gm_11) */
+void Pennant_LazyInit(void *board); /* gm_09: first-frame flag registration */
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 /* Sky pre-base box (native order 0x410E80: BOX then Level_RenderDynamicObjects).
@@ -750,6 +751,9 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
+    /* Flag registration (gm_09): first update frame has the final S1
+     * table; Step-6's copy is still the loader's transient. One-shot. */
+    Pennant_LazyInit(board);
 
     /* Self-healing hammyjudge nodes (board+0x4BB0/4/8): native setup wipes
      * them after S1 creates on replicated boards, and the judge render
