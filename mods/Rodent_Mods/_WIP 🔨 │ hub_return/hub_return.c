@@ -181,6 +181,14 @@ static void tick_handler(void) {
     app = *(DWORD*)APP_PTR;
     if (!app) return;
     if (*((BYTE*)app + APP_QUIT_FLAG)) return;
+
+    /* A scheduled level LOAD runs here, before any board gates: at menus
+     * there is no board, and the whole point is building one. */
+    if (g_pendingLevel > 0) {
+        run_pending_load(app);
+        return;
+    }
+
     profile = *(DWORD*)(app + APP_PROFILE_PTR);
     if (!profile) return;
     board = *(DWORD*)(profile + PROFILE_BOARD_PTR);
@@ -198,12 +206,6 @@ static void tick_handler(void) {
         g_lastBoard = board;
         g_restored = 0;
         g_armed = 0;
-    }
-
-    /* A scheduled level LOAD runs here (same context level_warp uses). */
-    if (g_pendingLevel > 0) {
-        run_pending_load(app);
-        return;
     }
 
     /* Level start: transform the carried size for hub legs, then consume
@@ -386,12 +388,23 @@ static void install_dce_hook(void) {
  * when the dismiss carries a win (save>0): schedule hub LOAD on next tick.
  * Otherwise return 0 (call through, native chain untouched). */
 static int __cdecl results_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
+    DWORD app, mode;
     diag_logf("RESULTS fire obj=%08X a1=%u a3=%u save=%.2f", obj, (unsigned)a1, (unsigned)a3, g_savedRadius);
     /* a1/a2 = click coords; a3 is the fire code (game's own gate: cmpl $1).
-     * The dismiss click (results shown, user moving on) arms the return:
-     * the next menu-button fire (DONE / PLAY!) goes home instead. */
+     * The dismiss click (results shown, user moving on) arms the return.
+     * Tournament: the next menu-button fire (DONE / PLAY!) goes home.
+     * Time trial (App+0x23C==1): the dismiss goes straight to the race
+     * list, so schedule the hub LOAD right here. */
     if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
         if (!g_armed) { g_armed = 1; diag_logf("ARMED (save=%.2f)", g_savedRadius); }
+        app = *(DWORD*)APP_PTR;
+        mode = app ? *(DWORD*)(app + 0x23C) : 0;
+        if (mode == 1 && !g_pendingLevel) {
+            g_pendingLevel = g_hubSlot;
+            g_returning = 1;
+            g_hubExit = 0;
+            diag_logf("RETURN TT: hub=%d next tick", g_hubSlot);
+        }
     }
     return 0;
 }

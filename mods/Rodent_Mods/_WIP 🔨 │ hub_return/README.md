@@ -9,6 +9,11 @@ What it does
   while armed -> swallowed, hub LOADs next tick via App_StartPracticeRace
   (0x428C50, level_warp's call). Hub builds where NEXT UP would have.
 - Timeout (no save): nothing arms, native chain untouched.
+- Time trial: same N:GOAL save + same 0x4130A0 dismiss, but TT goes
+  straight to the race list, so the LOAD schedules at dismiss time
+  (App+0x23C==1). Proven live: TT Intermediate win -> GOAL REACHED
+  (Bronze 37.8) -> dismiss -> RETURN TT -> LOAD race=1 -> halve ->
+  RESTORE 13.00 + speed 2.5, new board, Warm-Up gameplay in TT mode.
 - Mini machine: leaving the hub (E:WARP fired) doubles the carried size on
   spawn; returning halves it. Small-in starts normal, normal-in shows up
   double (52 radius, speed 10). Round trip closes.
