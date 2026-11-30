@@ -1,4 +1,4 @@
-/* size_carry v04 — one-shot ball-size permanence carrier.
+/* size_carry v05 — one-shot ball-size permanence carrier.
  *
  * The save is single-use: a goal snapshots the finishing size; the next
  * level start writes it back and clears the save. With no save pending the
@@ -46,6 +46,14 @@ static float g_savedRadius = 0.0f;   /* 0 = no save pending */
 static DWORD g_lastBoard = 0;
 static int g_restored = 0;
 static int g_prevGoal = 0;
+static float g_spawnX = 0.0f, g_spawnY = 0.0f, g_spawnZ = 0.0f;
+
+/* A SAVE counts only if the ball actually raced: quit-a-second-after-load
+ * sits at spawn, so a stale goal flag there must not snapshot. */
+#define BALL_POS_X 0x164
+#define BALL_POS_Y 0x168
+#define BALL_POS_Z 0x16C
+#define SPAWN_MOVE2 25.0f   /* 5 units squared */
 
 static BYTE *g_tick_cave = NULL;
 
@@ -110,10 +118,12 @@ static void tick_handler(void) {
         g_prevGoal = 0;
     }
 
-    /* Level start: consume a pending save exactly once, then hands off.
-     * No save pending = do nothing (game runs size normally). */
+    /* Level start: capture spawn pos + consume a pending save once. */
     if (!g_restored) {
         g_restored = 1;
+        g_spawnX = *(float*)(ball + BALL_POS_X);
+        g_spawnY = *(float*)(ball + BALL_POS_Y);
+        g_spawnZ = *(float*)(ball + BALL_POS_Z);
         if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
             *(float*)(ball + BALL_RADIUS) = g_savedRadius;
             diag_logf("RESTORE radius=%.2f consumed", g_savedRadius);
@@ -122,11 +132,20 @@ static void tick_handler(void) {
         g_savedRadius = 0.0f;
     }
 
-    /* Goal edge: snapshot the finishing size (single-use save). */
+    /* Goal edge: snapshot the finishing size (single-use save) — but only
+     * if the ball actually left spawn (stale goal flags on fresh boards
+     * after instant quits must not snapshot). */
     goal = (*(DWORD*)(board + BOARD_GOAL_REACHED) != 0);
     if (goal && !g_prevGoal) {
+        float dx, dy, dz, d2;
         r = *(float*)(ball + BALL_RADIUS);
-        if (r >= RADIUS_MIN && r <= RADIUS_MAX) {
+        dx = *(float*)(ball + BALL_POS_X) - g_spawnX;
+        dy = *(float*)(ball + BALL_POS_Y) - g_spawnY;
+        dz = *(float*)(ball + BALL_POS_Z) - g_spawnZ;
+        d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < SPAWN_MOVE2) {
+            diag_logf("SAVE suppressed (ball at spawn, d2=%.1f)", d2);
+        } else if (r >= RADIUS_MIN && r <= RADIUS_MAX) {
             g_savedRadius = r;
             diag_logf("SAVE radius=%.2f", r);
             txt_record("SAVE", r);
@@ -236,7 +255,7 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         *strrchr(path, '\\') = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== SIZE_CARRY v04 LOADED ===");
+    diag_logf("=== SIZE_CARRY v05 LOADED ===");
     build_tick_hook();
     return 0;
 }

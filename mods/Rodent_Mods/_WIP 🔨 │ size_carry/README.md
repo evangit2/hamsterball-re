@@ -1,4 +1,4 @@
-# size_carry (v04 — one-shot ball-size permanence carrier)
+# size_carry (v05 — one-shot ball-size permanence carrier)
 
 If the ball finishes a level shrunken (or grown), the next race starts
 at that same size instead of the default. Save-at-win, restore-at-spawn.
@@ -15,6 +15,8 @@ at that same size instead of the default. Save-at-win, restore-at-spawn.
   **clears it**. With nothing saved the mod does nothing — respawns
   and mid-race size run on game logic only.
 - Per-board flags reset on board change.
+- SAVE fires only if the ball left spawn (>5 units) — instant quits
+  with a stale goal flag log `SAVE suppressed` and save nothing.
 
 Future: the warp mod writes the current size into the same slot at
 warp time; the next start consumes it the same way.
