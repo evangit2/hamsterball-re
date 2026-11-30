@@ -246,7 +246,7 @@ void ImpDiag(const char *msg);
 #define OFF_BBRIDGE2_MESH   UNI_BBRIDGE2_MESH
 
 /* Per-board cached collision flags (built once after S1 scan) — 1 byte per event */
-#define OFF_COLLISION_FLAGS 0xB950  /* 64 bytes: 0xB950-0xB98F */
+#define OFF_COLLISION_FLAGS 0xB950  /* 67 bytes: 0xB950-0xB992 (gap to 0xB998) */
 #define COLL_FLAG_BUMPER       (OFF_COLLISION_FLAGS+0)
 #define COLL_FLAG_BRIDGE       (OFF_COLLISION_FLAGS+1)
 #define COLL_FLAG_WATERWHEEL   (OFF_COLLISION_FLAGS+2)
@@ -309,7 +309,10 @@ void ImpDiag(const char *msg);
 #define COLL_FLAG_BOUNCE       (OFF_COLLISION_FLAGS+59)
 #define COLL_FLAG_ONROTATOR    (OFF_COLLISION_FLAGS+60)
 #define COLL_FLAG_ONGEAR       (OFF_COLLISION_FLAGS+61)
-#define COLL_FLAG_COUNT        62
+#define COLL_FLAG_PIPEGROW     (OFF_COLLISION_FLAGS+62)
+#define COLL_FLAG_PIPEBRANCH   (OFF_COLLISION_FLAGS+63)
+#define COLL_FLAG_PIPECHROME   (OFF_COLLISION_FLAGS+64)
+#define COLL_FLAG_COUNT        65
 
 
 /* ═══════════════════════════════════════════════════════════════════════════

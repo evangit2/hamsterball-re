@@ -1115,10 +1115,19 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             g_DropLiftActivate(droper);
     }
 
-    /* ── Odd: E:PIPERANDOM (complex — simplified to core behavior) ── */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_PIPERANDOM)) && my_stricmp(name, "E:PIPERANDOM") == 0) {
+    /* ── Odd: E:PIPERANDOM split into three planes ──
+     * Legacy E:PIPERANDOM runs all three parts (stock Odd unchanged);
+     * each new plane runs its part only (presence-gated, absent = no-op). */
+    int isPipeRandom = (*(BYTE*)((char*)ext + COLL_FLAG_PIPERANDOM)) && my_stricmp(name, "E:PIPERANDOM") == 0;
+    int isPipeGrow = (*(BYTE*)((char*)ext + COLL_FLAG_PIPEGROW)) && my_stricmp(name, "E:PIPEGROW") == 0;
+    int isPipeChrome = (*(BYTE*)((char*)ext + COLL_FLAG_PIPECHROME)) && my_stricmp(name, "E:PIPECHROME") == 0;
+    int isPipeBranch = (*(BYTE*)((char*)ext + COLL_FLAG_PIPEBRANCH)) && my_stricmp(name, "E:PIPEBRANCH") == 0;
+    if (isPipeRandom || isPipeGrow || isPipeChrome || isPipeBranch) {
+      if (isPipeRandom || isPipeGrow) {
         if (g_BallGrow) g_BallGrow((int)ball);
         if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
+      }
+      if (isPipeRandom || isPipeChrome) {
         /* Chrome-ball arming — native OddBoard_CollisionHandler E:PIPERANDOM
          * (Ghidra-verified 2026-09-11): difficulty != 0 -> board+0x4370 = 1,
          * and board+0x4370 IS the Odd BadBall spawn flag (dword-idx 0x10DC
@@ -1136,6 +1145,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
              * update reads). Mirror it (preload-gap pattern). */
             if (BoardHasOffset(board, 0x4370, 1)) *(BYTE *)((char *)board + 0x4370) = 1;
         }
+        }
+        if (isPipeRandom || isPipeBranch) {
         /* Random pipe selection */
         if (g_CPUIDRNG && g_AthenaHashTableLookup) {
             /* Native inits a stack list, feeds it to the hash lookup, and
@@ -1172,6 +1183,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             }
             /* Free the lookup list (native Vec3List_Free — ECX-only). */
             if (g_Vec3ListFree) ((void (__thiscall *)(void *))g_Vec3ListFree)((void *)listBuf);
+        }
         }
     }
 

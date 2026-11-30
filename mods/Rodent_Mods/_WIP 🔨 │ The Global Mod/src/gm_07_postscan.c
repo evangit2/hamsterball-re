@@ -497,6 +497,9 @@ static void BuildCollisionFlags(void *board, void *ext) {
     if (IsS1CollisionEnabled(board, "E:GROW")) *(BYTE*)((char*)ext + COLL_FLAG_GROW)=1;
     if (IsS1CollisionEnabled(board, "E:DROPLIFT")) *(BYTE*)((char*)ext + COLL_FLAG_DROPLIFT)=1;
     if (IsS1CollisionEnabled(board, "E:PIPERANDOM")) *(BYTE*)((char*)ext + COLL_FLAG_PIPERANDOM)=1;
+    if (IsS1CollisionEnabled(board, "E:PIPEGROW")) *(BYTE*)((char*)ext + COLL_FLAG_PIPEGROW)=1;
+    if (IsS1CollisionEnabled(board, "E:PIPEBRANCH")) *(BYTE*)((char*)ext + COLL_FLAG_PIPEBRANCH)=1;
+    if (IsS1CollisionEnabled(board, "E:PIPECHROME")) *(BYTE*)((char*)ext + COLL_FLAG_PIPECHROME)=1;
     if (IsS1CollisionEnabled(board, "E:LIMIT")) *(BYTE*)((char*)ext + COLL_FLAG_LIMIT)=1;
     if (IsS1CollisionEnabled(board, "E:LIMITX")) *(BYTE*)((char*)ext + COLL_FLAG_LIMITX)=1;
     if (IsS1CollisionEnabled(board, "E:LIMITZ")) *(BYTE*)((char*)ext + COLL_FLAG_LIMITZ)=1;
