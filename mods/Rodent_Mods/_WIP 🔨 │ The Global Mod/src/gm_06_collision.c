@@ -1126,6 +1126,11 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
       if (isPipeRandom || isPipeGrow) {
         if (g_BallGrow) g_BallGrow((int)ball);
         if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
+        /* Popout pop plays on the grow, not the branch (author call). */
+            if (g_SoundPlay3D && app) {
+                DWORD snd = *(DWORD *)(app + 0x468);
+                if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)ball + 0x164), *(float *)((char *)ball + 0x168), *(float *)((char *)ball + 0x16C), 1.0f);
+            }
       }
       if (isPipeRandom || isPipeChrome) {
         /* Chrome-ball arming — native OddBoard_CollisionHandler E:PIPERANDOM
@@ -1176,10 +1181,6 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 *(DWORD *)(phys + 0xCA4) = 0;
                 *(DWORD *)(phys + 0xCA8) = 0;
                 *(DWORD *)(phys + 0xCAC) = 0;
-            }
-            if (g_SoundPlay3D && app) {
-                DWORD snd = *(DWORD *)(app + 0x468);
-                if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)ball + 0x164), *(float *)((char *)ball + 0x168), *(float *)((char *)ball + 0x16C), 1.0f);
             }
             /* Free the lookup list (native Vec3List_Free — ECX-only). */
             if (g_Vec3ListFree) ((void (__thiscall *)(void *))g_Vec3ListFree)((void *)listBuf);
