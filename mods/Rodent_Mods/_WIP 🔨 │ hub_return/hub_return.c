@@ -3,14 +3,15 @@
  * Forked from size_carry v07 (one-shot save-at-N:GOAL-touch, restore-at-spawn,
  * speed paired radius/5.2). Adds two hub legs:
  *
- *   RETURN (intercept A): the results-dismiss click runs board+0x14 = 0x4130A0
- *   (gated call into 0x40A920(1), the mode-branched screen builder). Our hook
- *   at 0x4130A0 swallows the click when a win is pending (save>0 = goal was
- *   touched) and schedules LOAD of HUB_SLOT on the next tick via
- *   App_StartPracticeRace(0x428C50) — the same call level_warp uses. The
- *   game's own fade-out runs; where the menu would have built, the hub
- *   builds instead, at the same time. No save pending (timeout) = call
- *   through, native menu chain untouched.
+ *   RETURN (intercept A): the results-dismiss click runs board+0x14 =
+ *   0x4130A0 (verified live: fires with the race board, a3=0). Firing
+ *   with a win pending ARMS the return. The next menu-button +0x14 fire
+ *   (0x449750 — DONE on highscores, PLAY! on NEXT UP, verified live) is
+ *   swallowed and schedules LOAD of HUB_SLOT next tick via
+ *   App_StartPracticeRace(0x428C50, level_warp's call). Results + high
+ *   scores show first; the hub builds where NEXT UP would have.
+ *   A 0x40A920 builder hook stands as backstop (never needed so far).
+ *   Timeout (no save): nothing arms, native chain untouched.
  *
  *   MINI (transform B): spawn on a new board transforms the carried size —
  *   leaving the hub (E:WARP fired) doubles it, returning to the hub halves
@@ -52,6 +53,9 @@
 #define DISPATCH_COLLISION_EVENTS 0x0040C5D0   /* DCE: ECX=board, stack [ball, collEntry], RET 8 */
 
 #define HOOK_RESULTS         0x004130A0   /* board+0x14 dismiss action; entry: cmpl $1,0xC(esp) / jne; callee cleans 12 */
+#define HOOK_MENU            0x00449750   /* menu-button +0x14 action (DONE path); entry: mov/push/push; ret $0xc */
+#define HOOK_BUILDER         0x0040A920   /* screen builder (3 callers); entry: mov fs:0; call-through + LOAD */
+#define HOOK_DISPATCH        0x0046CEB8   /* LBUTTONDOWN dispatch; entry 8B + JMP (probe_click pattern) */
 #define APP_START_RACE       0x00428C50   /* App_StartPracticeRace(app, idx): ECX=app, push idx */
 
 #define RADIUS_MIN           1.0f
@@ -72,6 +76,7 @@ static int g_hubSlot = 1;          /* hub_return.txt HUB_SLOT, default Warm-Up s
 static int g_pendingLevel = 0;     /* >0 = LOAD this race index on next tick */
 static int g_returning = 0;        /* LOAD was a hub return: halve on spawn */
 static int g_hubExit = 0;          /* LOAD was a hub exit: double on spawn */
+static int g_armed = 0;            /* results-dismiss seen with a win: DONE goes home */
 
 #define HOOK_TICK            0x0046C1F1
 #define HOOK_TICK_RET        (HOOK_TICK + 5)
@@ -192,6 +197,7 @@ static void tick_handler(void) {
     if (board != g_lastBoard) {
         g_lastBoard = board;
         g_restored = 0;
+        g_armed = 0;
     }
 
     /* A scheduled level LOAD runs here (same context level_warp uses). */
@@ -380,14 +386,12 @@ static void install_dce_hook(void) {
  * when the dismiss carries a win (save>0): schedule hub LOAD on next tick.
  * Otherwise return 0 (call through, native chain untouched). */
 static int __cdecl results_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
-    (void)obj; (void)a2; (void)a3;
-    if (a1 == 1 && g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
-        g_pendingLevel = g_hubSlot;
-        g_returning = 1;
-        g_hubExit = 0;
-        diag_logf("RETURN armed: dismiss swallowed, hub=%d next tick (save=%.2f)",
-                  g_hubSlot, g_savedRadius);
-        return 1;
+    diag_logf("RESULTS fire obj=%08X a1=%u a3=%u save=%.2f", obj, (unsigned)a1, (unsigned)a3, g_savedRadius);
+    /* a1/a2 = click coords; a3 is the fire code (game's own gate: cmpl $1).
+     * The dismiss click (results shown, user moving on) arms the return:
+     * the next menu-button fire (DONE / PLAY!) goes home instead. */
+    if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
+        if (!g_armed) { g_armed = 1; diag_logf("ARMED (save=%.2f)", g_savedRadius); }
     }
     return 0;
 }
@@ -446,7 +450,182 @@ static void build_results_hook(void) {
     diag_logf("HOOK: results installed");
 }
 
-/* ---- config (hub_return.txt, HUB_SLOT=n, default 1) ---- */
+/* DONE is a menu-class button: its +0x14 fires here. Swallow when armed. */
+static int __cdecl menu_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
+    diag_logf("MENU fire obj=%08X armed=%d save=%.2f", obj, g_armed, g_savedRadius);
+    (void)a1; (void)a2; (void)a3;
+    if (g_armed) {
+        g_pendingLevel = g_hubSlot;
+        g_returning = 1;
+        g_hubExit = 0;
+        diag_logf("RETURN armed: DONE swallowed, hub=%d next tick (save=%.2f)",
+                  g_hubSlot, g_savedRadius);
+        return 1;
+    }
+    return 0;
+}
+
+static BYTE *g_menu_stub = NULL;
+static BYTE g_menu_original[6];
+static void *g_menu_trampoline = NULL;
+
+static void build_menu_hook(void) {
+    static const BYTE expect[6] = { 0x8B, 0x44, 0x24, 0x08, 0x56, 0x57 };
+    BYTE *code, *cave;
+    BYTE patch[6];
+    int i;
+    if (memcmp((void*)HOOK_MENU, expect, 6) != 0) {
+        diag_logf("HOOK: menu bytes mismatch - skipped (safe)");
+        return;
+    }
+    code = alloc_exec(16);
+    if (!code) return;
+    memcpy(g_menu_original, (void*)HOOK_MENU, 6);
+    memcpy(code, g_menu_original, 6);
+    code[6] = 0xE9;
+    *(DWORD*)(code + 7) = (DWORD)(HOOK_MENU + 6) - (DWORD)(code + 11);
+    g_menu_trampoline = code;
+    cave = alloc_exec(96);
+    if (!cave) return;
+    g_menu_stub = cave;
+    i = 0;
+    cave[i++] = 0x60; cave[i++] = 0x9C;
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x30;
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x30;
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x30;
+    cave[i++] = 0x51;
+    cave[i++] = 0xE8;
+    *(DWORD*)(cave + i) = (DWORD)&menu_handler - (DWORD)(cave + i + 4);
+    i += 4;
+    cave[i++] = 0x83; cave[i++] = 0xC4; cave[i++] = 0x10;
+    cave[i++] = 0x85; cave[i++] = 0xC0;
+    cave[i++] = 0x9D; cave[i++] = 0x61;
+    cave[i++] = 0x75; cave[i++] = 0x06;
+    cave[i++] = 0xB8;
+    *(DWORD*)(cave + i) = (DWORD)g_menu_trampoline; i += 4;
+    cave[i++] = 0xFF; cave[i++] = 0xE0;
+    cave[i++] = 0xC2; cave[i++] = 0x0C; cave[i++] = 0x00;
+    patch[0] = 0xE9;
+    *(DWORD*)(patch + 1) = (DWORD)cave - HOOK_MENU - 5;
+    patch[5] = 0x90;
+    patch_bytes(HOOK_MENU, patch, 6);
+    diag_logf("HOOK: menu installed");
+}
+
+/* The screen builder: every dismiss-chain screen passes through here.
+ * Never swallow (caller conventions vary) — just schedule the hub LOAD
+ * when armed. The next tick replaces the building screen with the hub. */
+static int __cdecl builder_handler(DWORD obj, DWORD a1) {
+    diag_logf("BUILDER fire obj=%08X a1=%u armed=%d save=%.2f", obj, (unsigned)a1, g_armed, g_savedRadius);
+    if (g_armed && !g_pendingLevel) {
+        g_pendingLevel = g_hubSlot;
+        g_returning = 1;
+        g_hubExit = 0;
+        diag_logf("RETURN builder: hub=%d next tick", g_hubSlot);
+    }
+    return 0;
+}
+
+static BYTE *g_builder_stub = NULL;
+static BYTE g_builder_original[6];
+static void *g_builder_trampoline = NULL;
+
+static void build_builder_hook(void) {
+    static const BYTE expect[6] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+    BYTE *code, *cave;
+    BYTE patch[6];
+    int i;
+    if (memcmp((void*)HOOK_BUILDER, expect, 6) != 0) {
+        diag_logf("HOOK: builder bytes mismatch - skipped (safe)");
+        return;
+    }
+    code = alloc_exec(16);
+    if (!code) return;
+    memcpy(g_builder_original, (void*)HOOK_BUILDER, 6);
+    memcpy(code, g_builder_original, 6);
+    code[6] = 0xE9;
+    *(DWORD*)(code + 7) = (DWORD)(HOOK_BUILDER + 6) - (DWORD)(code + 11);
+    g_builder_trampoline = code;
+    cave = alloc_exec(96);
+    if (!cave) return;
+    g_builder_stub = cave;
+    i = 0;
+    cave[i++] = 0x60; cave[i++] = 0x9C;
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x28;
+    cave[i++] = 0x51;
+    cave[i++] = 0xE8;
+    *(DWORD*)(cave + i) = (DWORD)&builder_handler - (DWORD)(cave + i + 4);
+    i += 4;
+    cave[i++] = 0x83; cave[i++] = 0xC4; cave[i++] = 0x08;
+    cave[i++] = 0x9D; cave[i++] = 0x61;
+    cave[i++] = 0xB8;
+    *(DWORD*)(cave + i) = (DWORD)g_builder_trampoline; i += 4;
+    cave[i++] = 0xFF; cave[i++] = 0xE0;
+    patch[0] = 0xE9;
+    *(DWORD*)(patch + 1) = (DWORD)cave - HOOK_BUILDER - 5;
+    patch[5] = 0x90;
+    patch_bytes(HOOK_BUILDER, patch, 6);
+    diag_logf("HOOK: builder installed");
+}
+
+/* LBUTTONDOWN dispatch logger: names the screen + slot per click. */
+static void __cdecl dispatch_handler(DWORD scr, DWORD x, DWORD y) {
+    DWORD vtbl = 0, slot = 0;
+    if (!IsBadReadPtr((void*)scr, 4)) {
+        vtbl = *(DWORD*)scr;
+        /* slot lives in the VTABLE (*0x5C(edx)), not the object */
+        if (vtbl && !IsBadReadPtr((void*)(vtbl + 0x5C), 4)) slot = *(DWORD*)(vtbl + 0x5C);
+    }
+    diag_logf("CLICK scr=%08X vtbl=%08X slot5C=%08X x=%u y=%u armed=%d",
+              scr, vtbl, slot, (unsigned)x, (unsigned)y, g_armed);
+}
+
+static BYTE *g_disp_stub = NULL;
+static BYTE g_disp_original[8];
+static void *g_disp_trampoline = NULL;
+
+static void build_dispatch_hook(void) {
+    /* Stolen 8: ff 52 5c (call *0x5C(edx)) + e9 xx xx xx xx (jmp rel32, dies
+     * on move). Trampoline: replay call + jmp-FAR to 0x46CF70. Probe1 ran
+     * this exact shape through a full results chain. */
+    BYTE *code, *cave;
+    BYTE patch[8];
+    int i;
+    code = alloc_exec(16);
+    if (!code) return;
+    memcpy(g_disp_original, (void*)HOOK_DISPATCH, 8);
+    if (memcmp(g_disp_original, "\xFF\x52\x5C\xE9", 4) != 0) {
+        diag_logf("HOOK: dispatch bytes mismatch - skipped (safe)");
+        return;
+    }
+    code[0] = 0xFF; code[1] = 0x52; code[2] = 0x5C;
+    code[3] = 0xE9;
+    *(DWORD*)(code + 4) = (DWORD)0x0046CF70 - (DWORD)(code + 8);
+    cave = alloc_exec(96);
+    if (!cave) return;
+    g_disp_stub = cave;
+    i = 0;
+    cave[i++] = 0x60; cave[i++] = 0x9C;
+    /* At entry: ECX=ESI=screen, stack [x][y][0][ret] (the call hasn't
+     * executed — no ret on top). After pushad+pushfd (ESP=E-36): x=[E+0],
+     * y=[E+4]. Push y then x via constant disp 0x28, then ECX. */
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x28;
+    cave[i++] = 0xFF; cave[i++] = 0x74; cave[i++] = 0x24; cave[i++] = 0x28;
+    cave[i++] = 0x51;
+    cave[i++] = 0xE8;
+    *(DWORD*)(cave + i) = (DWORD)&dispatch_handler - (DWORD)(cave + i + 4);
+    i += 4;
+    cave[i++] = 0x83; cave[i++] = 0xC4; cave[i++] = 0x0C;
+    cave[i++] = 0x9D; cave[i++] = 0x61;
+    cave[i++] = 0xB8;
+    *(DWORD*)(cave + i) = (DWORD)code; i += 4;
+    cave[i++] = 0xFF; cave[i++] = 0xE0;
+    patch[0] = 0xE9;
+    *(DWORD*)(patch + 1) = (DWORD)cave - HOOK_DISPATCH - 5;
+    patch[5] = 0x90; patch[6] = 0x90; patch[7] = 0x90;
+    patch_bytes(HOOK_DISPATCH, patch, 8);
+    diag_logf("HOOK: dispatch installed");
+}
 
 static void read_config(void) {
     char path[MAX_PATH], line[128];
@@ -525,6 +704,9 @@ static DWORD WINAPI init_thread(LPVOID unused) {
     build_tick_hook();
     install_dce_hook();
     build_results_hook();
+    build_menu_hook();
+    build_builder_hook();
+    build_dispatch_hook();
     return 0;
 }
 

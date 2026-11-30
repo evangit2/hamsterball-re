@@ -3,32 +3,36 @@ hub_return v01 — hub-world cornerstone (A: results intercept, B: mini transfor
 What it does
 - Win a level: N:GOAL touch snapshots the finishing size (one-shot save,
   size_carry v07 logic: radius + speed = radius/5.2).
-- Dismiss the results screen: the dismiss click runs board+0x14 = 0x4130A0.
-  Hook swallows it when a win is pending and LOADs HUB_SLOT next tick via
-  App_StartPracticeRace (0x428C50, level_warp's call). Game fade-out runs;
-  the hub builds where the menu would have, at the same time.
-- Timeout (no save): call-through, native results > high scores > NEXT UP.
+- Dismiss the results screen: board+0x14 (0x4130A0) fires and ARMS the
+  return (results + high scores still show first).
+- DONE (highscores) or PLAY! (NEXT UP): menu-button +0x14 (0x449750) fires
+  while armed -> swallowed, hub LOADs next tick via App_StartPracticeRace
+  (0x428C50, level_warp's call). Hub builds where NEXT UP would have.
+- Timeout (no save): nothing arms, native chain untouched.
 - Mini machine: leaving the hub (E:WARP fired) doubles the carried size on
   spawn; returning halves it. Small-in starts normal, normal-in shows up
   double (52 radius, speed 10). Round trip closes.
 - Outbound: E:WARP(LevelName) touch fires a direct LOAD (same name table
   as level_warp). No fade phases in v01.
 
+Proven live on rig (tournament Warm-Up, 2026-11-30)
+- Timeout dismiss runs the FULL native chain, no crash, no spurious LOAD.
+- Simulated win (save 26.0): dismiss arms, PLAY! swallows,
+  LOAD race=1, spawn halves 26->13, RESTORE 13.0 + speed 2.5. New board,
+  new ball, radius 13.0 read live from memory, gameplay renders.
+- Real N:GOAL-touch SAVE + E:WARP outbound still need your box (same DCE
+  pattern as proven size_carry v07, but unwatched so far).
+
 Config (hub_return.txt, auto-created next to the DLL)
-- HUB_SLOT=n (1-15, default 1). Edit to point at your hub race slot.
+- HUB_SLOT=n (1-15, default 1). Point at your hub's race slot.
 
-Proven live (rig 2026-11-30)
-- All 3 hooks install, no boot crash, no timeout-path crash.
-- Timeout dismiss runs the FULL native chain (results > high scores >
-  NEXT UP), no spurious RETURN.
-- jne-FAR trampoline fix: the stolen jne is rel8 and dies if replayed
-  blindly — fixed after one 0001:00078EDD crash, verified clean.
+Hook map (all verify-or-skip, landing-checked)
+- tick 0x46C1F1 / DCE 0x40C5D0 / results 0x4130A0 (arm-only logger) /
+  menu 0x449750 (the intercept) / builder 0x40A920 (backstop logger) /
+  dispatch 0x46CEB8 (click logger).
+- S1/S4 router slots stay unpatched (hidden je landing at +3 crashes).
+- Stolen rel8/rel32 never replayed blindly (jne-FAR / jmp-FAR trampolines).
 
-Needs your box
-- Real goal > SAVE > RETURN > hub LOAD > mini transform. Watch the log
-  for SAVE / RETURN / LOAD / MINI lines.
-  - If RETURN never fires: send hub_return.log.
-  - If it LOADs the wrong slot: set HUB_SLOT in hub_return.txt.
-
-v01 limits: outbound warp cuts directly (no fade/flash polish); swallow
-assumes the S1-shaped caller (12 pushed bytes, matches title path).
+v01 limits: outbound warp cuts directly (no fade/flash); quit/rollback
+with a pending win also return to hub (accepted); PLAY! after a win goes
+home instead of racing (by design — the run is over).
