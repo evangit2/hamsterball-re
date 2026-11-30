@@ -14,11 +14,13 @@ What it does
   (App+0x23C==1). Proven live: TT Intermediate win -> GOAL REACHED
   (Bronze 37.8) -> dismiss -> RETURN TT -> LOAD race=1 -> halve ->
   RESTORE 13.00 + speed 2.5, new board, Warm-Up gameplay in TT mode.
-- Mini machine: leaving the hub (E:WARP fired) doubles the carried size on
-  spawn; returning halves it. Small-in starts normal, normal-in shows up
-  double (52 radius, speed 10). Round trip closes.
-- Outbound: E:WARP(LevelName) touch fires a direct LOAD (same name table
-  as level_warp). No fade phases in v01.
+- Mini machine: leaving the hub through WARPMINI doubles the carried size on
+  spawn; returning halves it. WARP (no MINI) is full-size, no transform.
+  Small-in starts normal, normal-in shows up double (52 radius, speed 10).
+  Round trip closes.
+- Outbound: S1 warp points (time_warp's pattern, same offsets) — WARP(name)
+  full-size LOAD, WARPMINI(name) mini leg (double on spawn). 25u proximity,
+  one LOAD per board. No event planes.
 
 Proven live on rig (tournament Warm-Up, 2026-11-30)
 - Timeout dismiss runs the FULL native chain, no crash, no spurious LOAD.

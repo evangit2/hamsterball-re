@@ -14,14 +14,16 @@
  *   Timeout (no save): nothing arms, native chain untouched.
  *
  *   MINI (transform B): spawn on a new board transforms the carried size —
- *   leaving the hub (E:WARP fired) doubles it, returning to the hub halves
- *   it. Small-in starts normal-sized (mini illusion), normal-in shows up
- *   double-sized; the round trip closes (hub-small->level-normal->hub-small).
+ *   leaving the hub through WARPMINI doubles it, returning to the hub halves
+ *   it. WARP (no MINI) is full-size, no transform. Mini legs: small-in
+ *   starts normal-sized (mini illusion), normal-in shows up double-sized;
+ *   the round trip closes (hub-small->level-normal->hub-small).
  *   Speed always radius/5.2 (13->2.5, 26->5.0, 52->10.0 — the game's line).
  *
- *   OUTBOUND: E:WARP(name) touch fires a direct LOAD (name table copied from
- *   level_warp, E:WARP(LevelName) verbatim) + sets hub-exit. No fade phases
- *   in v01 (native screen change covers the cut; polish later).
+ *   OUTBOUND: S1 warp points (time_warp's pattern, same offsets): WARP(name)
+ *   fires a direct full-size LOAD, WARPMINI(name) a mini leg (double on
+ *   spawn; the hub return halves). 25u proximity, one LOAD per board.
+ *   No event planes, no fade phases in v01.
  *
  * Proven patterns only:
  *   - BASS proxy + DllMain/CreateThread/Sleep(2000) (portal/ice)
@@ -45,6 +47,20 @@
 
 #define BOARD_PAUSED_FLAG    0x874
 #define BOARD_BALLDATA       0x2DE0
+#define BOARD_MESHWORLD_PTR  0x8AC
+
+#define MW_SECTION3_PTR      0x480
+#define MW_NODELIST_COUNT    0x898
+#define MW_NODELIST_DATA     0xCA0
+#define NODE_X_OFFSET        0x04
+#define NODE_Y_OFFSET        0x08
+#define NODE_Z_OFFSET        0x0C
+
+#define BALL_POS_X           0x164
+#define BALL_POS_Y           0x168
+#define BALL_POS_Z           0x16C
+
+#define WARP_TRIGGER_DIST_SQ 625.0f   /* 25u, time_warp's line */
 
 #define BALL_RADIUS          0x284
 #define BALL_SPEEDMULT         0x188   /* 2.5 shrunken, 5.0 normal (game pairs it with radius) */
@@ -175,6 +191,65 @@ static int findRaceIndex(const char *levelName) {
     return -1;
 }
 
+/* S1 warp-point scan (time_warp's pattern, verbatim offsets).
+ * WARP(LevelName) = full-size warp (no transform, same as time_warp).
+ * WARPMINI(LevelName) = mini leg (double on spawn; the hub return halves).
+ * 25u proximity, one LOAD per board (the LOAD destroys the board). */
+static void scan_warp_nodes(DWORD board, DWORD ball) {
+    DWORD meshWorld, section3, nodeCount, nodeDataArray, entry;
+    const char *name;
+    float ballX, ballY, ballZ;
+    int i;
+    if (board == g_warpSeenBoard) return;
+    if (IsBadReadPtr((void*)(board + BOARD_MESHWORLD_PTR), 4)) return;
+    meshWorld = *(DWORD*)((char*)board + BOARD_MESHWORLD_PTR);
+    if (!meshWorld || IsBadReadPtr((void*)meshWorld, 0x1000)) return;
+    section3 = *(DWORD*)((char*)meshWorld + MW_SECTION3_PTR);
+    if (!section3 || IsBadReadPtr((void*)section3, 0x1000)) return;
+    nodeCount = *(DWORD*)((char*)section3 + MW_NODELIST_COUNT);
+    nodeDataArray = *(DWORD*)((char*)section3 + MW_NODELIST_DATA);
+    if (nodeCount <= 0 || nodeCount > 1000) return;
+    if (!nodeDataArray || IsBadReadPtr((void*)nodeDataArray, nodeCount * 4)) return;
+    ballX = *(float*)(ball + BALL_POS_X);
+    ballY = *(float*)(ball + BALL_POS_Y);
+    ballZ = *(float*)(ball + BALL_POS_Z);
+    for (i = 0; i < (int)nodeCount; i++) {
+        float nodeX, nodeY, nodeZ, dx, dy, dz, distSq;
+        const char *start, *end;
+        char levelName[64];
+        int len, idx, mini;
+        entry = *(DWORD*)((char*)nodeDataArray + i * 4);
+        if (!entry || IsBadReadPtr((void*)entry, 16)) continue;
+        name = *(const char**)((char*)entry);
+        if (!name || IsBadReadPtr(name, 8)) continue;
+        mini = (_strnicmp(name, "WARPMINI(", 9) == 0);
+        if (!mini && _strnicmp(name, "WARP(", 5) != 0) continue;
+        nodeX = *(float*)((char*)entry + NODE_X_OFFSET);
+        nodeY = *(float*)((char*)entry + NODE_Y_OFFSET);
+        nodeZ = *(float*)((char*)entry + NODE_Z_OFFSET);
+        dx = ballX - nodeX; dy = ballY - nodeY; dz = ballZ - nodeZ;
+        distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq >= WARP_TRIGGER_DIST_SQ) continue;
+        start = strchr(name, '(');
+        if (!start) continue;
+        start++;
+        end = strchr(start, ')');
+        if (!end) continue;
+        len = (int)(end - start);
+        if (len <= 0 || len >= (int)sizeof(levelName)) continue;
+        strncpy(levelName, start, len);
+        levelName[len] = 0;
+        idx = findRaceIndex(levelName);
+        if (idx < 1 || idx > 15) continue;
+        g_warpSeenBoard = board;
+        g_pendingLevel = idx;
+        g_hubExit = mini ? 1 : 0;
+        g_returning = 0;
+        diag_logf("WARP point level=%s race=%d mini=%d", levelName, idx, mini);
+        return;
+    }
+}
+
 static void tick_handler(void) {
     DWORD app, profile, board, ballData, ball;
 
@@ -208,6 +283,8 @@ static void tick_handler(void) {
         g_armed = 0;
     }
 
+    scan_warp_nodes(board, ball);
+
     /* Level start: transform the carried size for hub legs, then consume
      * the pending save exactly once and hand off. No save pending after
      * transform = do nothing (game runs size normally). */
@@ -234,10 +311,11 @@ static void tick_handler(void) {
     }
 }
 
-/* N:GOAL touch save + E:WARP(level) outbound LOAD (DCE handler).
+/* N:GOAL touch save (DCE handler).
  * DCE is __thiscall: ECX=board, stack: [ball, collEntry], RET 0x8.
  * pair[0]=type/board, pair[1]=MeshBuffer, name at MB+0x864 (portal proof).
- * One save / one warp per board (DCE fires every frame while touching). */
+ * One save per board (DCE fires every frame while touching). Outbound
+ * warps are S1 points now (scan_warp_nodes, time_warp's pattern). */
 static void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
     DWORD *pair, mb, namePtr;
     const char *nm;
@@ -263,29 +341,6 @@ static void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
         g_savedRadius = r;
         diag_logf("SAVE radius=%.2f (N:GOAL touch)", r);
         txt_record("SAVE", r);
-        return;
-    }
-    if (_strnicmp(nm, "E:WARP", 6) == 0) {
-        const char *start = strchr(nm, '(');
-        const char *end;
-        char levelName[64];
-        int len, idx;
-        if (board == g_warpSeenBoard) return;
-        if (!start) return;
-        start++;
-        end = strchr(start, ')');
-        if (!end) return;
-        len = (int)(end - start);
-        if (len <= 0 || len >= (int)sizeof(levelName)) return;
-        strncpy(levelName, start, len);
-        levelName[len] = 0;
-        idx = findRaceIndex(levelName);
-        if (idx < 1 || idx > 15) return;
-        g_warpSeenBoard = board;
-        g_pendingLevel = idx;
-        g_hubExit = 1;
-        g_returning = 0;
-        diag_logf("WARP touch level=%s race=%d (hub exit, double on spawn)", levelName, idx);
         return;
     }
 }
