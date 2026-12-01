@@ -2454,7 +2454,7 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
                      * Canvas is 2x the weasel, so the weasel disk is 0.26*captW;
                      * streaks fill 0.30..0.48 of the width and pull inward. */
                     p->r  = (0.30f + vortex_frand()*0.18f) * (float)g_vortexCaptW;
-                    p->vr = (2.2f + vortex_frand()*0.8f) * (1.0f/128.0f) * (float)g_vortexCaptW;
+                    p->vr = (1.1f + vortex_frand()*0.4f) * (1.0f/128.0f) * (float)g_vortexCaptW;
                     p->alpha = 0;
                 } else continue;
             }
