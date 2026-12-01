@@ -48,6 +48,8 @@ typedef struct {
     float timerColor[3];
     int hasBannerColor;
     float bannerColor[3];
+    int hasUIText;
+    float uiText[3];
     int hasBonus;
     float bonus;
     int hasBronze;
@@ -64,6 +66,9 @@ typedef struct {
 
 static UiData g_uiCache[16];
 static int g_uiValid[16] = {0};
+/* Menu detail text colors (defined at file end, used by Ui_RefreshAll). */
+static float g_uiTextRGB[16][3];
+static int g_hasUIText[16];
 static char g_uiNameBuf[16][UI_MAX_NAME];
 static char g_uiDescBuf[16][UI_MAX_DESC];
 static char g_musicOverride[MAX_PATH] = {0};
@@ -142,9 +147,11 @@ static void Ui_ParseBuffer(UiData *u, char *buf) {
                 *sep = '\0';
                 char *key = p, *val = sep + 1;
                 trim_str(key); trim_str(val);
+                /* Inline-comment strip: '#' starts a comment EXCEPT as the
+                 * value's first char (hex colors like #00FF00 need it). */
                 char *cmt = val;
                 while (*cmt && *cmt != '#' && *cmt != ';') cmt++;
-                if (*cmt) { *cmt = '\0'; trim_str(val); }
+                if (*cmt && cmt != val) { *cmt = '\0'; trim_str(val); }
                 if (my_stricmp(key, "Display Name") == 0 && val[0]) {
                     int i; for (i = 0; i < UI_MAX_NAME - 1 && val[i]; i++) u->display[i] = val[i];
                     u->display[i] = '\0'; u->hasDisplay = 1;
@@ -154,6 +161,8 @@ static void Ui_ParseBuffer(UiData *u, char *buf) {
                     if (Ui_ParseColor(val, u->timerColor)) u->hasTimerColor = 1;
                 } else if (my_stricmp(key, "Banner Color") == 0) {
                     if (Ui_ParseColor(val, u->bannerColor)) u->hasBannerColor = 1;
+                } else if (my_stricmp(key, "UI Text Color") == 0) {
+                    if (Ui_ParseColor(val, u->uiText)) u->hasUIText = 1;
                 } else if (my_stricmp(key, "Bonus Time") == 0) {
                     u->bonus = Ui_Atof(val); u->hasBonus = 1;
                 } else if (my_stricmp(key, "Bronze Time") == 0) {
@@ -243,7 +252,7 @@ void Ui_RefreshAll(void) {
         ResolveRacePath(resolved, rp);
         Ui_DirFromPath(resolved, dir);
         for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
-        if (!Ui_LoadFile(dir, &u)) { g_uiValid[slot] = 0; continue; }
+        if (!Ui_LoadFile(dir, &u)) { g_uiValid[slot] = 0; g_hasUIText[slot] = 0; continue; }
         g_uiCache[slot] = u; g_uiValid[slot] = 1;
         if (u.hasDisplay) {
             int i; for (i = 0; i < UI_MAX_NAME - 1 && u.display[i]; i++) g_uiNameBuf[slot][i] = u.display[i];
@@ -253,6 +262,12 @@ void Ui_RefreshAll(void) {
             int i; for (i = 0; i < UI_MAX_DESC - 1 && u.desc[i]; i++) g_uiDescBuf[slot][i] = u.desc[i];
             g_uiDescBuf[slot][i] = '\0';
         }
+        if (u.hasUIText) {
+            g_uiTextRGB[slot][0] = u.uiText[0];
+            g_uiTextRGB[slot][1] = u.uiText[1];
+            g_uiTextRGB[slot][2] = u.uiText[2];
+            g_hasUIText[slot] = 1;
+        } else g_hasUIText[slot] = 0;
     }
     /* Patch menu tables to cached strings (verify-before-write). */
     {
@@ -508,6 +523,8 @@ __attribute__((naked)) static void Hook_BannerTitle(void) {
         ::: "memory");
 }
 
+static void Hook_MenuName(void);
+
 static void Ui_PatchCall(DWORD site, void *wrapper, const char *tag) {
     MEMORY_BASIC_INFORMATION mbi;
     unsigned char *p = (unsigned char *)site;
@@ -544,7 +561,7 @@ static void Ui_RestoreCall(DWORD site, const char *tag) {
     if (p[0] != 0xE8) return;
     {
         DWORD cur = (DWORD)p + 5 + *(DWORD *)(p + 1);
-        if (cur != (DWORD)Hook_BannerLine && cur != (DWORD)Hook_BannerTitle) return;
+        if (cur != (DWORD)Hook_BannerLine && cur != (DWORD)Hook_BannerTitle && cur != (DWORD)Hook_MenuName) return;
     }
     if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
     *(DWORD *)(p + 1) = want - ((DWORD)p + 5);
@@ -555,11 +572,13 @@ static void Ui_RestoreCall(DWORD site, const char *tag) {
 void Ui_InstallBannerHooks(void) {
     Ui_PatchCall(0x41B76C, Hook_BannerLine, "banner-line");
     Ui_PatchCall(0x41B7E0, Hook_BannerTitle, "banner-title");
+    Ui_PatchCall(0x451410, Hook_MenuName, "menu-name");
 }
 
 void Ui_RestoreBannerHooks(void) {
     Ui_RestoreCall(0x41B76C, "banner-line");
     Ui_RestoreCall(0x41B7E0, "banner-title");
+    Ui_RestoreCall(0x451410, "menu-name");
 }
 
 /* ── Menu-fresh throttle: menus load tourney PNGs at construction, which is
@@ -574,6 +593,7 @@ void Ui_EnsureFresh(void) {
 }
 
 void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN) {
+    { char lg[96]; wsprintfA(lg, "Ui racecolors b=%d n=%d", hasB, hasN); Gm_LogSkip(lg); }
     if (hasB && banner) {
         g_bannerRGB[0] = banner[0]; g_bannerRGB[1] = banner[1]; g_bannerRGB[2] = banner[2];
         g_hasBannerRGB = 1;
@@ -587,4 +607,49 @@ void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN) {
 void Ui_ClearRaceColors(void) {
     g_hasBannerRGB = 0;
     g_hasNameRGB = 0;
+}
+
+/* ── TT menu detail-name color (UI Text Color) ──
+ * The TT detail pane builds a white RGBA (1,1,1,1) struct at 0x451410 then
+ * draws the selected race name (GetLevelName 0x4264A0 reads [profile+8] as
+ * the 0-based index). Hook rewrites that CALL rel32 to our wrapper, which
+ * asks Ui_MenuTextRGB() for the selected race's UI Text Color and swaps the
+ * RGB slots. Stock white when absent. Same 5-for-5 verify-or-skip pattern. */
+
+float *Ui_MenuTextRGB(void) {
+    DWORD appPtrAddr;
+    DWORD app;
+    DWORD profile;
+    int idx;
+    MEMORY_BASIC_INFORMATION mbi;
+    appPtrAddr = g_moduleBase ? g_moduleBase + 0x1341E0 : 0x005341E0;
+    if (!VirtualQuery((void*)appPtrAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
+    app = *(DWORD*)appPtrAddr;
+    if (!app || IsBadReadPtr((void*)app, 0x230)) return 0;
+    profile = *(DWORD*)((char*)app + 0x220);
+    if (!profile || IsBadReadPtr((void*)profile, 12)) return 0;
+    idx = *(int*)((char*)profile + 8);
+    if (idx < 0 || idx > 14) return 0;
+    if (!g_uiValid[idx + 1] || !g_hasUIText[idx + 1]) return 0;
+    return g_uiTextRGB[idx + 1];
+}
+
+__attribute__((naked)) static void Hook_MenuName(void) {
+    __asm__ __volatile__(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "call _Ui_MenuTextRGB\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl (%%eax), %%edx\n\t"
+        "movl %%edx, 12(%%esp)\n\t"
+        "movl 4(%%eax), %%edx\n\t"
+        "movl %%edx, 16(%%esp)\n\t"
+        "movl 8(%%eax), %%edx\n\t"
+        "movl %%edx, 20(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "jmpl *_g_colorFn\n\t"
+        ::: "memory");
 }

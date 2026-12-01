@@ -2,11 +2,13 @@
 # Copy to your level folder as LevelFeatures.txt
 # e.g. levels\LoopyRace\LevelFeatures.txt
 # Lines are Key: value (or Key = value), case-insensitive, # comments.
+# NOTE: a '#' FIRST in the value is kept (hex colors need it).
 
 Display Name: Loopy Race
 Name Color: #00FF00
 Timer Color: #00FF00
 Banner Color: #00FF00
+UI Text Color: #00FF00
 Bonus Time: 10.0
 Bronze Time: 100.0
 Silver Time: 75.0

@@ -114,8 +114,10 @@ Re-read on every level load. Game-dir `LevelFeatures.txt` (v11) and `LevelData.t
 Each custom level folder can carry its own `LevelFeatures.txt` next to its
 MESHWORLD file. Re-read on every load, no restart needed.
 Template: `Sample_LevelFeatures.txt`. Fields: Display Name, Name Color,
-Timer Color, Banner Color, Bonus Time, Bronze/Silver/Gold/Weasel Time,
-Level Description (all `Key: value`, case-insensitive, `#` comments).
+Timer Color, Banner Color, UI Text Color, Bonus Time,
+Bronze/Silver/Gold/Weasel Time, Level Description (all `Key: value`,
+case-insensitive, `#` comments; a `#` first in the value is kept for
+hex colors).
 
 What it drives: display name replaces the slot race title in-race
 (board+0x29B4) and in the TT/tourney name + description tables

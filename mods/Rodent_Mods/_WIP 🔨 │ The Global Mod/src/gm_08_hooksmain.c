@@ -211,6 +211,12 @@ static void UniversalConstructor(void *board, int raceIndex) {
              * 2026-11-25.) Pre-Setup hooks get wiped by Setup's +0x4394
              * re-init (native setup does the same). */
             if (ext) SkySceneTails(board, ext);
+            /* Step 6e: master-UI re-apply. Proven live (rig mem-read):
+             * Setup heap-duplicates the title/boardname and rewrites 0x1508
+             * from the slot stock, wiping the ctor-time Ui_ApplyRace writes
+             * (live board showed pink + heap title after Setup). Re-apply
+             * here so Display Name / times / level color survive Setup. */
+            Ui_ApplyRace(board, raceIndex);
         }
     }
 
