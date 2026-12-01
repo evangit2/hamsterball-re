@@ -2033,6 +2033,14 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
         BYTE *c = buf + ((size_t)(h/2)*w + w/2)*4;
         trace_logf("[vortex] DIAG buf center=%02X%02X%02X%02X corner=%02X%02X%02X%02X",
                    c[0],c[1],c[2],c[3], buf[0],buf[1],buf[2],buf[3]);
+        {   int nact = 0, sumA = 0, k2; float rmin = 1e9f, rmax = -1e9f;
+            for (k2 = 0; k2 < VORTEX_MAX; k2++) {
+                Diamond_VortexP *q = &g_vortex[k2];
+                if (q->active) { nact++; sumA += q->alpha; if (q->r < rmin) rmin = q->r; if (q->r > rmax) rmax = q->r; }
+            }
+            trace_logf("[vortex] DIAG streaks active=%d sumA=%d rmin=%.0f rmax=%.0f",
+                       nact, sumA, rmin, rmax);
+        }
         if (g_vortexTex && !IsBadReadPtr((void*)g_vortexTex, 4)) {
             DWORD vt2 = *(DWORD*)g_vortexTex;
             if (vt2 && !IsBadReadPtr((void*)(vt2 + D3D_TEX_LOCKRECT), 8)) {
