@@ -2258,6 +2258,19 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
     }
     else
         return;   /* no weasel texture -> can't composite; abort cycle */
+    /* Live box unreadable (lazy slot was null at cycle start) -> take the
+     * box from the file-loaded gold fallback sprite (same file, same ctor
+     * -> same box). Without this the composite falls back to
+     * canvas-pixels-as-units with zero anchor shift and the weasel renders
+     * way off-screen (vanishes until disarm). */
+    if ((g_vortexBoxW <= 1.0f || g_vortexBoxH <= 1.0f) && g_goldSprite &&
+        !IsBadReadPtr((void*)(g_goldSprite + 0xC8), 8)) {
+        float fw = *(float*)(g_goldSprite + 0xC8), fh = *(float*)(g_goldSprite + 0xCC);
+        if (fw > 1.0f && fh > 1.0f && fw < 10000.0f && fh < 10000.0f) {
+            g_vortexBoxW = fw; g_vortexBoxH = fh;
+            trace_logf("[vortex] box from gold fallback %.1f x %.1f", fw, fh);
+        }
+    }
     /* The composite CANVAS is the weasel x VORTEX_CANVAS_SCALE (weasel drawn
      * 1:1 centered in it). Cap at the texture max and clamp to powers of two.
      *
@@ -2495,6 +2508,13 @@ __attribute__((used)) int diamond_trophy_swap(DWORD results) {
                     : "eax", "ecx", "edx", "memory");
                 g_diamondSprite = (DWORD)sp;
                 g_iconLoaded = 1;
+                /* Align to the resolved native weasel box so the diamond
+                 * lands exactly where the weasel was (fixes slight offset
+                 * vs the file-ctor default box). */
+                if (g_vortexBoxW > 1.0f && g_vortexBoxH > 1.0f) {
+                    *(float*)(sp + 0xC8) = g_vortexBoxW;
+                    *(float*)(sp + 0xCC) = g_vortexBoxH;
+                }
             }
         }
         /* SEH-safe (frame path): use the trace ring, not diag_logf. */
