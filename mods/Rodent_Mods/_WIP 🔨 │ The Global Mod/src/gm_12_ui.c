@@ -325,6 +325,7 @@ void Ui_OnLevelDir(const char *levelDir) {
 
 void Ui_ClearMusic(void) {
     g_musicOverride[0] = '\0';
+    Ui_ClearRaceColors();
 }
 
 /* If req is music\music.mo3 and an override is armed, write override to out.
@@ -336,6 +337,7 @@ int Ui_TryMusic(const char *req, char *out) {
     DWORD app;
     void *board;
     MEMORY_BASIC_INFORMATION mbi;
+    Ui_EnsureFresh();
     if (!req || !req[0] || !g_musicOverride[0]) return 0;
     b = Ui_Basename(req);
     if (my_stricmp(b, "music.mo3") != 0) return 0;
@@ -354,6 +356,7 @@ int Ui_TryMusic(const char *req, char *out) {
 int Ui_TryMenuPng(const char *req, char *out) {
     const char *b;
     int slot;
+    Ui_EnsureFresh();
     if (!req || !req[0]) return 0;
     b = Ui_Basename(req);
     if (my_strnicmp(b, "tourney-", 8) != 0) return 0;
@@ -446,4 +449,142 @@ void Ui_ApplyRace(void *board, int raceIndex) {
                 (int)(c[0]*255.0f), (int)(c[1]*255.0f), (int)(c[2]*255.0f)); DebugLog(lg); }
         }
     }
+    /* Banner-line + title-text globals for the ready/set/go banner hooks. */
+    Ui_SetRaceColors(u->hasBannerColor ? u->bannerColor : 0, u->hasBannerColor,
+                     u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
+}
+
+/* ── Banner-line + title-text colors (ready/set/go banner) ──
+ * Binary-verified on test_env exe (fixed base 0x400000, relocations stripped):
+ *   0x41B76C: call 0x453150 with stack RGBA (1.0, 1.0, 0.0, 0.75) = yellow line
+ *   0x41B7E0: call 0x453150 with stack RGBA (1.0, 1.0, 1.0, 1.0) = white title
+ * 0x453150 builds a 5-dword struct at ECX: [tag, a1, a2, a3, a4] (ret $0x10).
+ * Hooks rewrite the CALL rel32 (5-for-5, verify-or-skip) to wrappers that swap
+ * the RGB stack slots with the current race globals, then jmp to original.
+ * Alpha slot is never touched. ECX (buffer) untouched. No code cave. */
+/* NOTE: globals below are intentionally non-static: MinGW file-scope
+ * __asm__ cannot reference C statics (local binding -> undefined-ref
+ * at link). Non-static gives the _symbol the asm expects. */
+
+float g_bannerRGB[3] = {0,0,0};
+int g_hasBannerRGB = 0;
+float g_nameRGB[3] = {0,0,0};
+int g_hasNameRGB = 0;
+DWORD g_colorFn = 0; /* absolute 0x453150 (g_moduleBase + 0x53150) */
+
+__attribute__((naked)) static void Hook_BannerLine(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "movl _g_hasBannerRGB, %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl _g_bannerRGB, %%eax\n\t"
+        "movl %%eax, 8(%%esp)\n\t"
+        "movl _g_bannerRGB+4, %%eax\n\t"
+        "movl %%eax, 12(%%esp)\n\t"
+        "movl _g_bannerRGB+8, %%eax\n\t"
+        "movl %%eax, 16(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_colorFn\n\t"
+        ::: "memory");
+}
+
+__attribute__((naked)) static void Hook_BannerTitle(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "movl _g_hasNameRGB, %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl _g_nameRGB, %%eax\n\t"
+        "movl %%eax, 8(%%esp)\n\t"
+        "movl _g_nameRGB+4, %%eax\n\t"
+        "movl %%eax, 12(%%esp)\n\t"
+        "movl _g_nameRGB+8, %%eax\n\t"
+        "movl %%eax, 16(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_colorFn\n\t"
+        ::: "memory");
+}
+
+static void Ui_PatchCall(DWORD site, void *wrapper, const char *tag) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)site;
+    DWORD want;
+    DWORD oldP;
+    if (!g_moduleBase) return;
+    want = g_moduleBase + 0x53150;
+    g_colorFn = want;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 5)) return;
+    if (p[0] != 0xE8) return; /* not a call — never touch */
+    {
+        DWORD cur = (DWORD)p + 5 + *(DWORD *)(p + 1);
+        if (cur != want && cur != (DWORD)wrapper) return; /* unknown target */
+        if (cur == (DWORD)wrapper) return; /* already hooked */
+    }
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    *(DWORD *)(p + 1) = (DWORD)wrapper - ((DWORD)p + 5);
+    VirtualProtect(p, 5, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    { char lg[128]; wsprintfA(lg, "Ui %s hook at 0x%08X", tag, site); DebugLog(lg); }
+}
+
+static void Ui_RestoreCall(DWORD site, const char *tag) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)site;
+    DWORD want;
+    DWORD oldP;
+    (void)tag;
+    if (!g_moduleBase) return;
+    want = g_moduleBase + 0x53150;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 5)) return;
+    if (p[0] != 0xE8) return;
+    {
+        DWORD cur = (DWORD)p + 5 + *(DWORD *)(p + 1);
+        if (cur != (DWORD)Hook_BannerLine && cur != (DWORD)Hook_BannerTitle) return;
+    }
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    *(DWORD *)(p + 1) = want - ((DWORD)p + 5);
+    VirtualProtect(p, 5, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+}
+
+void Ui_InstallBannerHooks(void) {
+    Ui_PatchCall(0x41B76C, Hook_BannerLine, "banner-line");
+    Ui_PatchCall(0x41B7E0, Hook_BannerTitle, "banner-title");
+}
+
+void Ui_RestoreBannerHooks(void) {
+    Ui_RestoreCall(0x41B76C, "banner-line");
+    Ui_RestoreCall(0x41B7E0, "banner-title");
+}
+
+/* ── Menu-fresh throttle: menus load tourney PNGs at construction, which is
+ * exactly "when opening the menu". Refresh tables then (max once per 2s). ── */
+static DWORD g_uiLastRefresh = 0;
+
+void Ui_EnsureFresh(void) {
+    DWORD now = GetTickCount();
+    if (g_uiLastRefresh && (now - g_uiLastRefresh) < 2000) return;
+    g_uiLastRefresh = now;
+    Ui_RefreshAll();
+}
+
+void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN) {
+    if (hasB && banner) {
+        g_bannerRGB[0] = banner[0]; g_bannerRGB[1] = banner[1]; g_bannerRGB[2] = banner[2];
+        g_hasBannerRGB = 1;
+    } else g_hasBannerRGB = 0;
+    if (hasN && name) {
+        g_nameRGB[0] = name[0]; g_nameRGB[1] = name[1]; g_nameRGB[2] = name[2];
+        g_hasNameRGB = 1;
+    } else g_hasNameRGB = 0;
+}
+
+void Ui_ClearRaceColors(void) {
+    g_hasBannerRGB = 0;
+    g_hasNameRGB = 0;
 }

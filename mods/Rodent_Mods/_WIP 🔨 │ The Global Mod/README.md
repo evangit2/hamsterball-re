@@ -120,11 +120,15 @@ Level Description (all `Key: value`, case-insensitive, `#` comments).
 What it drives: display name replaces the slot race title in-race
 (board+0x29B4) and in the TT/tourney name + description tables
 (0x4F7080/0x4F7148); Bonus/Medal times overwrite the RaceData.xml values
-for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding);
-Timer color drives the level color (board+0x1508, the proven HUD timer/banner
-source, priority Timer > Banner > Name). Name/Banner colors are parsed,
-stored, and logged; splitting the three draw sites (0x41BC60/0x41C084/0x41C28B)
-into separate detours is open.
+for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding).
+Timer color drives the level color (board+0x1508, the HUD timer/target
+source, priority Timer > Banner > Name). Banner Color replaces the yellow
+ready/set/go line (0x41B76C call hook, alpha kept). Name Color replaces the
+white banner title text (0x41B7E0 call hook). Both hooks are 5-for-5 call
+rewrites with verify-or-skip and restore on detach; stock yellow/white return
+when the race has no color. Menu lists re-read RaceFiles plus each folder
+file whenever tourney icons load (max once per 2s), so opening the TT menu
+picks up edits without a restart.
 
 Folder siblings (no config): Music.mo3 in the folder replaces
 music/music.mo3 while that race is loaded (in-race gated, menu music stays

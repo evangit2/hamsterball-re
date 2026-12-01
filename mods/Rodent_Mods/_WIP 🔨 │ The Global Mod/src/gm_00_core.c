@@ -44,6 +44,11 @@ void Ui_OnLevelDir(const char *levelDir);
 void Ui_ClearMusic(void);
 int Ui_TryMusic(const char *req, char *out);
 int Ui_TryMenuPng(const char *req, char *out);
+void Ui_InstallBannerHooks(void);
+void Ui_RestoreBannerHooks(void);
+void Ui_EnsureFresh(void);
+void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN);
+void Ui_ClearRaceColors(void);
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)

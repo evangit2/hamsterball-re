@@ -1274,6 +1274,9 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     DebugLog("InstallCatapultFlingHook done");
     InstallFlagRenderHook();
     DebugLog("InstallFlagRenderHook done");
+    /* Chapter 12: banner line/title color hooks (ready/set/go banner). */
+    Ui_InstallBannerHooks();
+    DebugLog("Ui_InstallBannerHooks done");
     DebugLog("=== PatchThread complete ===\n");
     return 0;
 }
@@ -1461,6 +1464,7 @@ static void RestoreFileFallbackHook(void) {
 }
 
 static void RestoreAllHooks(void) {
+    Ui_RestoreBannerHooks();
     RestoreVtablePatches();
     RestoreAdvanceRaceHook();
     RestoreCtorHook();
