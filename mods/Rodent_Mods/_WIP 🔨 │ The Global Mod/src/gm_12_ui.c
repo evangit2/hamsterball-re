@@ -915,6 +915,8 @@ __attribute__((naked)) static void Hook_BannerTitle(void) {
 }
 
 static void Hook_MenuName(void);
+static void Spawn_InstallHook(void);
+static void Spawn_RestoreHook(void);
 static void Hook_DigitText(void);
 static void Hook_WhiteStruct(void);
 static void Ui_InstallWhiteHooks(void);
@@ -983,6 +985,7 @@ void Ui_InstallBannerHooks(void) {
     Ui_PatchJmp7(0x4013A0, Hook_FontText, "font-text",
                    g_wantFont, g_fontOrig, &g_fontSaved, &g_fontBack);
     Ui_InstallWhiteHooks();
+    Spawn_InstallHook();
     Ui_PatchCall(0x42EE9D, Hook_Row1, "ttrow01");
     Ui_PatchCall(0x42EED7, Hook_Row2, "ttrow02");
     Ui_PatchCall(0x42EF11, Hook_Row3, "ttrow03");
@@ -1013,6 +1016,7 @@ static void Ui_RestoreWhiteHooks(void) {
 }
 
 void Ui_RestoreBannerHooks(void) {
+    Spawn_RestoreHook();
     Ui_RestoreCall(0x41B76C, "banner-line");
     Ui_RestoreCall(0x41B7E0, "banner-title");
     Ui_RestoreCall(0x451410, "menu-name");
@@ -1131,4 +1135,114 @@ __attribute__((naked)) static void Hook_MenuName(void) {
         "popl %%ecx\n\t"
         "jmpl *_g_colorFn\n\t"
         ::: "memory");
+}
+
+/* -- Spawn 1-1-first (slots 5/11/12/14: Tower/Wobbly/Glass/Master) --
+ * Binary-verified on test_env exe (fixed base 0x400000):
+ *   Spawn picker (~0x41C5B0, called per race): round 1 builds START<g>-<i>
+ *   (g = min(playercount,2)) via fmt 0x4D045C + lookup 0x4605E0; round 2
+ *   (+1 index) only when App+0x237 != 0. Then, IFF list count == 1
+ *   (0x41C6F4) and slot in {5,11,12,14} (0x41C70C-0x41C71E: Tower 5,
+ *   Wobbly 11, Glass 12, Master 14), native RNGs 0x45DD60(.,2,0): 0 ->
+ *   "START2-1", else "START2-2", and overwrites the pos.
+ *   Patch: 5B JMP at 0x41C720 (bytes 6A 00 6A 02 B9) into Cave_Spawn11.
+ *   The cave calls Spawn_Try11(board): registry lookup of "START1-1".
+ *   Found -> skip the RNG and enter the shared tail at 0x41C746 with
+ *   EAX = name (stack identical to native: one push0 outstanding).
+ *   Miss -> re-execute stolen bytes and run the native RNG path.
+ *   0x4605E0(out,name,flag): thiscall ECX=registry (board+0x8AC),
+ *   ret $0xC, returns out; flag byte = 1 hit / 0 miss. */
+static unsigned char g_spawnOrig[5];
+static int g_spawnSaved = 0;
+static void *g_spawnLookup = 0;
+/* non-static: MinGW file-scope asm cannot reference C statics. */
+void *g_spawnTail = 0;
+void *g_spawnNative = 0;
+char g_spawnName[16] = "START1-1";
+float g_spawnOut[3];
+unsigned char g_spawnFlag = 0;
+
+int Spawn_Try11(void *board) {
+    typedef void *(__fastcall *LookupFn)(void *reg, void *edx0, void *out,
+                                        const char *name, unsigned char *flag);
+    LookupFn fn;
+    void *reg;
+    if (!board || !g_spawnLookup) return 0;
+    if (IsBadReadPtr(board, 4)) return 0;
+    reg = *(void **)((char *)board + 0x8AC);
+    if (IsBadReadPtr(reg, 4)) return 0;
+    g_spawnFlag = 0;
+    g_spawnOut[0] = g_spawnOut[1] = g_spawnOut[2] = 0.0f;
+    fn = (LookupFn)g_spawnLookup;
+    fn(reg, 0, g_spawnOut, g_spawnName, &g_spawnFlag);
+    if (g_spawnFlag == 1) {
+        char lg[96]; wsprintfA(lg, "Spawn: START1-1 found, RNG skipped");
+        DebugLog(lg); Gm_LogSkip(lg);
+        return 1;
+    }
+    { char lg[96]; wsprintfA(lg, "Spawn: no START1-1, native 2-x roll");
+      DebugLog(lg); Gm_LogSkip(lg); }
+    return 0;
+}
+
+__attribute__((naked)) static void Cave_Spawn11(void) {
+    __asm__ __volatile__(
+        "pushfl\n\t"
+        "pushal\n\t"
+        "pushl %%edi\n\t"
+        "call _Spawn_Try11\n\t"
+        "addl $4, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "popal\n\t"
+        "popfl\n\t"
+        "pushl $0\n\t"
+        "movl $_g_spawnName, %%eax\n\t"
+        "jmpl *_g_spawnTail\n\t"
+        "1:\n\t"
+        "popal\n\t"
+        "popfl\n\t"
+        "pushl $0\n\t"
+        "pushl $2\n\t"
+        "movl $0x4F7360, %%ecx\n\t"
+        "jmpl *_g_spawnNative\n\t"
+        ::: "memory");
+}
+
+static void Spawn_InstallHook(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)0x41C720;
+    static const unsigned char want[5] = {0x6A,0x00,0x6A,0x02,0xB9};
+    DWORD oldP;
+    int k;
+    if (!g_moduleBase) return;
+    if (g_spawnSaved) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 5)) return;
+    if (p[0]==0xE9 && (DWORD)p+5+*(DWORD*)(p+1)==(DWORD)Cave_Spawn11) return;
+    for (k = 0; k < 5; k++) if (p[k] != want[k]) return; /* unknown bytes */
+    memcpy(g_spawnOrig, p, 5); g_spawnSaved = 1;
+    g_spawnLookup = (void *)(g_moduleBase + 0x605E0);
+    g_spawnTail = (void *)0x41C746;
+    g_spawnNative = (void *)0x41C729;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) { g_spawnSaved = 0; return; }
+    p[0]=0xE9; *(DWORD*)(p+1)=(DWORD)Cave_Spawn11-((DWORD)p+5);
+    VirtualProtect(p, 5, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    { char lg[128]; wsprintfA(lg, "Ui spawn11 hook at 0x%08X", 0x41C720); DebugLog(lg); }
+}
+
+static void Spawn_RestoreHook(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)0x41C720;
+    DWORD oldP;
+    if (!g_spawnSaved) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 5)) return;
+    if (p[0]!=0xE9 || (DWORD)p+5+*(DWORD*)(p+1)!=(DWORD)Cave_Spawn11) return;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    memcpy(p, g_spawnOrig, 5);
+    VirtualProtect(p, 5, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    g_spawnSaved = 0;
 }
