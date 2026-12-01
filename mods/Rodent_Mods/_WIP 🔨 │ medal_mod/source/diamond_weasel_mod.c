@@ -923,9 +923,9 @@ __attribute__((used)) void diamond_weasel_mult(DWORD results);
 __attribute__((used)) void diamond_weasel_mult_clear(DWORD results);
 __attribute__((used)) int  diamond_trophy_swap(DWORD results);
 __attribute__((used)) void diamond_trophy_restore(DWORD results);
-__attribute__((used)) void diamond_trophy_forget(void);   /* no-write variant (object changed) */
+__attribute__((used)) void diamond_trophy_forget(void);   /* object-changed teardown (restores App-global slot) */
 static void vortex_disarm(void);   /* defined in the procedural-composite block */
-static void vortex_forget(void);   /* no-write variant (object changed) */
+static void vortex_forget(void);   /* object-changed teardown (restores App-global slot) */
 
 /* BLOCK the results-screen click/keypress skip when the diamond time was
  * achieved for the current race. The skip latch (results+0x25) drives the
@@ -2019,8 +2019,28 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
         if (!IsBadReadPtr((void*)(results + RESULT_CTX), 4))
             ctx = *(DWORD*)(results + RESULT_CTX);
         if (gfx && ctx && ctx > 0x10000) {
-            if (!g_vortexSprite)
+            if (!g_vortexSprite) {
+                /* Resolve the draw box from the live sprite just read
+                 * (relaxed: any vtable, sane dims). start_cycle runs before
+                 * the game populates the slot, so this arm-time read is the
+                 * first reliable one — the box fallback there fires too late.
+                 * Without a box the composite falls back to canvas-units with
+                 * zero anchor shift and the weasel renders off-screen. */
+                if (!IsBadReadPtr((void*)(ctx + CTX_WEASEL), 4)) {
+                    DWORD osp = *(DWORD*)(ctx + CTX_WEASEL);
+                    if (osp && !IsBadReadPtr((void*)(osp + 0xC8), 8)) {
+                        float fw = *(float*)(osp + 0xC8), fh = *(float*)(osp + 0xCC);
+                        DWORD ovt = IsBadReadPtr((void*)osp, 4) ? 0 : *(DWORD*)osp;
+                        trace_logf("[vortex] arm-time box raw %.1f x %.1f (vt=%08X)",
+                                   fw, fh, ovt);
+                        if ((g_vortexBoxW <= 1.0f || g_vortexBoxH <= 1.0f) &&
+                            fw > 1.0f && fh > 1.0f && fw < 10000.0f && fh < 10000.0f) {
+                            g_vortexBoxW = fw; g_vortexBoxH = fh;
+                        }
+                    }
+                }
                 g_vortexSprite = vortex_make_sprite_box(gfx, g_vortexTex);
+            }
             if (!g_vortexSwapActive) {
                 if (!IsBadReadPtr((void*)(ctx + CTX_WEASEL), 4)) {
                     g_vortexSwapOrig = *(DWORD*)(ctx + CTX_WEASEL);
@@ -2028,8 +2048,9 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                     g_vortexSwapResults = (int)results;
                     g_vortexSwapActive = 1;
                     vortex_patch_anchor(1);   /* shift anchor so the full-size weasel stays put */
-                    trace_logf("[vortex] SWAP-ARM ctx=%08X orig=%08X -> our-sprite=%08X frame=%d",
-                               ctx, g_vortexSwapOrig, g_vortexSprite, frame);
+                    trace_logf("[vortex] SWAP-ARM ctx=%08X orig=%08X -> our-sprite=%08X frame=%d box=%.0fx%.0f",
+                               ctx, g_vortexSwapOrig, g_vortexSprite, frame,
+                               g_vortexBoxW, g_vortexBoxH);
                 }
             }
             if (g_vortexSwapActive && (results == (DWORD)g_vortexSwapResults)) {
@@ -2112,14 +2133,20 @@ static void vortex_disarm(void) {
     vortex_swap_restore_write();
     vortex_free_all();
 }
-/* Forget an armed composite swap WITHOUT writing the sprite slot back. Use
- * when the results object changed mid-cycle: the stored ctx belongs to a
- * dead screen (write = use-after-free). Buffers/texture are still freed.
- * (2026-10-26) */
+/* Forget an armed composite swap when the results object changed. The slot is
+ * App-global (ctx is always App, never a dead screen), so the slot MUST be
+ * restored — no-write leaks a freed sprite into the next screen (trophy
+ * goes invisible until something else swaps in). (2026-12-01) */
 static void vortex_forget(void) {
     vortex_patch_anchor(0);   /* .text anchor restore is always safe */
-    if (g_vortexSwapActive)
-        trace_logf("[vortex] SWAP-FORGET (no write; ctx=%08X dead screen)", g_vortexSwapCtx);
+    if (g_vortexSwapActive) {
+        if (g_vortexSwapCtx && g_vortexSwapCtx > 0x10000 &&
+            !IsBadReadPtr((void*)(g_vortexSwapCtx + CTX_WEASEL), 4)) {
+            *(volatile DWORD*)(g_vortexSwapCtx + CTX_WEASEL) = g_vortexSwapOrig;
+        }
+        trace_logf("[vortex] SWAP-FORGET+restore ctx=%08X restore=%08X",
+                   g_vortexSwapCtx, g_vortexSwapOrig);
+    }
     g_vortexSwapActive = 0; g_vortexSwapCtx = 0; g_vortexSwapOrig = 0;
     g_vortexSwapResults = 0;
     vortex_free_all();
