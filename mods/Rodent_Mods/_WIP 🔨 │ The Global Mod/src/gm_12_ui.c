@@ -98,6 +98,27 @@ static const char *g_stockTourneyPng[16] = {
     "tourney-Impossible.png"
 };
 
+/* Stock practice-menu icon basenames per slot (1..15), in AddTexture push
+ * order 0x42EAC1..0x42EE5D (verified static on test_env exe). */
+static const char *g_stockPracticePng[16] = {
+    "",
+    "practice-level1.png",
+    "practice-cascade.png",
+    "practice-level2.png",
+    "practice-level3.png",
+    "practice-level4.png",
+    "practice-up.png",
+    "practice-level5.png",
+    "practice-level6.png",
+    "practice-level7.png",
+    "practice-level8.png",
+    "practice-level9.png",
+    "practice-level10.png",
+    "practice-neon.png",
+    "practice-glass.png",
+    "practice-impossible.png"
+};
+
 static float Ui_Atof(const char *s) {
     float sign = 1.0f, val = 0.0f, frac = 0.0f, div = 1.0f;
     int seenDot = 0;
@@ -470,6 +491,19 @@ int Ui_TryMenuPng(const char *req, char *out) {
               for (j = 0; b[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = b[j];
               trial[L] = '\0'; }
             if (Ui_FileExists(trial)) { my_strncpy(out, trial, MAX_PATH); return 1; }
+            /* generic fallback: folder ships plain tourney.png for its slot */
+            {
+                char trialG[MAX_PATH]; int L2 = strlen(dir); int j2;
+                const char *g = "tourney.png";
+                my_strncpy(trialG, dir, MAX_PATH);
+                for (j2 = 0; g[j2] && L2 + 1 < MAX_PATH; j2++, L2++) trialG[L2] = g[j2];
+                trialG[L2] = '\0';
+                if (Ui_FileExists(trialG)) {
+                    my_strncpy(out, trialG, MAX_PATH);
+                    { char lg[320]; wsprintfA(lg, "Ui tourney png: slot %d -> '%s'", slot, trialG); DebugLog(lg); Gm_LogSkip(lg); }
+                    return 1;
+                }
+            }
             /* lowercase fallback (Wine case-sensitive) */
             {
                 char trial2[MAX_PATH]; int L = strlen(dir); int j;
@@ -485,6 +519,35 @@ int Ui_TryMenuPng(const char *req, char *out) {
                 }
             }
             return 0;
+        }
+    }
+    /* Practice icons: folder ships generic Practice.png for its slot. */
+    if (my_strnicmp(b, "practice-", 9) == 0) {
+        for (slot = 1; slot <= 15; slot++) {
+            if (my_stricmp(b, g_stockPracticePng[slot]) != 0) continue;
+            {
+                const char *rp = (g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
+                char resolved[MAX_PATH]; char dir[MAX_PATH];
+                const char *cands[3] = { "Practice.png", "practice.png", "PRACTICE.PNG" };
+                int i;
+                if (!rp || !*rp) return 0;
+                ResolveRacePath(resolved, rp);
+                Ui_DirFromPath(resolved, dir);
+                if (!dir[0]) return 0;
+                for (i = 0; i < 3; i++) {
+                    char trial[MAX_PATH]; int L = strlen(dir); int j;
+                    const char *c = cands[i];
+                    my_strncpy(trial, dir, MAX_PATH);
+                    for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
+                    trial[L] = '\\0';
+                    if (Ui_FileExists(trial)) {
+                        my_strncpy(out, trial, MAX_PATH);
+                        { char lg[320]; wsprintfA(lg, "Ui practice png: slot %d -> '%s'", slot, trial); DebugLog(lg); Gm_LogSkip(lg); }
+                        return 1;
+                    }
+                }
+                return 0;
+            }
         }
     }
     return 0;
