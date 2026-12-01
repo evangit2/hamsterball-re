@@ -126,7 +126,10 @@ for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding).
 Timer color drives the level color (board+0x1508, the HUD timer/target
 source, priority Timer > Banner > Name, re-applied after Board_Setup which
 heap-dups the title and rewrites 0x1508 from slot stock). It also tints the
-timer digits + TARGET label/number: a white-gated wrapper on all 26 HUD
+timer digits + TARGET label/number, which follow Name Color (banner title +
+HUD text), while TT rows + detail name follow UI Text Color -- so blot
+(Timer), banner line (Banner), text (Name) and menu (UI Text) are four
+independent knobs. Mechanically: a white-gated wrapper on all 26 HUD
 color-struct sites plus scan-and-tint entry hooks on the two text renderers
 (only all-white triples match, alpha untouched). Banner Color replaces the
 yellow ready/set/go line (0x41B76C call hook, alpha kept). Name Color

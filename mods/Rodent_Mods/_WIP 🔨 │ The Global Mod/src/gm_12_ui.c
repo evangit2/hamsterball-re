@@ -271,10 +271,10 @@ void Ui_RefreshAll(void) {
             g_uiTextRGB[slot][2] = u.uiText[2];
             g_hasUIText[slot] = 1;
         } else g_hasUIText[slot] = 0;
-        if (u.hasTimerColor) {
-            g_rowRGB[slot][0] = u.timerColor[0];
-            g_rowRGB[slot][1] = u.timerColor[1];
-            g_rowRGB[slot][2] = u.timerColor[2];
+        if (u.hasUIText) {
+            g_rowRGB[slot][0] = u.uiText[0];
+            g_rowRGB[slot][1] = u.uiText[1];
+            g_rowRGB[slot][2] = u.uiText[2];
             g_hasRow[slot] = 1;
         } else g_hasRow[slot] = 0;
     }
@@ -476,8 +476,10 @@ void Ui_ApplyRace(void *board, int raceIndex) {
     /* Banner-line + title-text globals for the ready/set/go banner hooks. */
     Ui_SetRaceColors(u->hasBannerColor ? u->bannerColor : 0, u->hasBannerColor,
                      u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
-    /* HUD text (timer digits + TARGET label/number) follows Timer Color. */
-    Ui_SetHudText(u->hasTimerColor ? u->timerColor : 0, u->hasTimerColor);
+    /* HUD text (banner title + timer digits + TARGET) follows Name Color,
+     * so blot (Timer), banner line (Banner), text (Name) and menu (UI Text)
+     * are four independent knobs. */
+    Ui_SetHudText(u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
 }
 
 /* ── Banner-line + title-text colors (ready/set/go banner) ──
