@@ -581,9 +581,10 @@ void Ui_ApplyRace(void *board, int raceIndex) {
         int v = (int)(u->time * 100.0f + 0.5f);
         if (BoardHasOffset(board, 0x2998, 4)) *(int *)((char *)board + 0x2998) = v;
     }
-    /* PAR native formula (LoadRaceData 0x40A217-0x40A22C): 9 - PAR*100. */
+    /* PAR native formula (LoadRaceData 0x40A217-0x40A22C): the game
+     * multiplies by -100.0 then does 9 - X, i.e. stored = 9 + PAR*100. */
     if (u->hasPar) {
-        int v = 9 - (int)(u->par * 100.0f + 0.5f);
+        int v = 9 + (int)(u->par * 100.0f + 0.5f);
         if (BoardHasOffset(board, 0x2990, 4)) *(int *)((char *)board + 0x2990) = v;
     }
     /* CAM float straight to board+0x299C (-1.0 = auto, the ctor default). */
