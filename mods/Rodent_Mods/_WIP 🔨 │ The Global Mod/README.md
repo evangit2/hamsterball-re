@@ -543,8 +543,11 @@ BRIDGEn digit-routed to spinner path; all diag probes/audits removed
 - `E:CHROMESTART` — chrome-ball arming (was `E:PIPECHROME`).
 - Legacy `E:PIPERANDOM` still runs all three parts (grow, chrome, pipe branch).
 - `E:ALERTSAW4` — arms the saw, no teleport. Pair it with a branch plane to get
-  both effects on one touch (see `Toob-BranchSaw.MESHWORLD`: stock Toob copy
-  with the `E:BRANCH(B)` quad duplicated as `E:ALERTSAW4` at the same spot).
+  both effects on one touch (see `Toob-Spinny-BranchSaw.MESHWORLD`: stock Toob
+  sub-mesh copy — install as `Levels\Level8-Spinny.MESHWORLD`, delete
+  `Level8-Spinny.cached` — with both `E:BRANCH(A)` quads duplicated as
+  `E:ALERTSAW4` at the same spots; the (A) trigger lives in the Spinny
+  sub-file, not the main file).
   Needs a SAW object in the level (stock Toob S1 has SAW/SAW2) and nonzero
   difficulty, same as the old `(A)` arm.
 
