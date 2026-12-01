@@ -54,6 +54,31 @@ nudge in 0.1 steps; screenshot-compare. Large values walk the camera to the
 far end of the path; whether that reads as closer/farther depends on how the
 level author laid the path out.
 
+## The follow rig (why the camera glides but never rotates)
+
+The rail point is only half the story. The per-frame camera is an
+orbit rig around a smoothed ball anchor:
+
+1. ANCHOR: `ball+0x76C` lerps toward live ball pos over `board+0x3F2C`
+   frames (0x41A1F0, countdown at 0x41A1FB). This lag IS the "loose"
+   feel -- the aim trails the ball, then catches up.
+2. OFFSET: fixed `(0,-150,0)`-style lift (`board+0x434C/50/54`) added to
+   the anchor. Stock Warm-Up/Beginner/Wobbly = (0,-150,0).
+3. ORBIT: eye = anchor + dir(angle, 0.9 fixed elevation) x dist, with
+   angle = `board+0x29BC` (level default 45.0, set 0x4133AC) and dist =
+   `board+0x29C0` (level default 800.0, set 0x4133B6 / 900.0 at 0x41161F).
+   Recomputed every frame from the live anchor, so the camera translates
+   along the track at a fixed viewing angle -- isometric-esque, no
+   rotation, exactly as observed. Angle only changes when steered.
+4. ZOOM EASE: `board+0x29C0` moves +/-1.0/frame toward target
+   `board+0x4384` (0x413620 loop, bound 0x4388). The CAM/path branch
+   output feeds this target via the 0x457DA0/0x457DC0 timer calls, so
+   Cam biases the auto-zoom rather than placing the camera directly.
+
+Net: Cam picks the rail reference (setup-once), the anchor chases the
+ball (every frame, with lag), the orbit holds the angle (fixed), the
+ease walks the zoom (gradual). Four separate motions, one smooth shot.
+
 ## Board offsets
 
 - `+0x299C` float: RaceData CAM (writable, -1.0 = auto).
