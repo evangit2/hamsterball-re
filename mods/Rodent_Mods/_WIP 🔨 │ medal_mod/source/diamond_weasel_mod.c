@@ -1781,91 +1781,22 @@ static int vortex_next_pot(int n) {
     return (int)v;
 }
 
-/* Build a minimal sprite (0xD4 buffer) the renderer draws with +0x50=tex.
- * vtable 0x4D8F84 (all-menu sprite vtable) + defaults Sprite_ctor sets. */
-static DWORD vortex_make_sprite(DWORD gfx, DWORD tex, float w, float h) {
-    unsigned char *sp;
-    if (!gfx || !tex || gfx <= 0x10000) return 0;
-    sp = (unsigned char*)VirtualAlloc(NULL, 0xD4, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
-    if (!sp) return 0;
-    memset(sp, 0, 0xD4);
-    *(DWORD*)(sp + 0x00) = 0x4D8F84;   /* vtable */
-    *(DWORD*)(sp + 0x04) = gfx;        /* +0x04 gfx */
-    *(float*)(sp + 0x0C) = 1.0f; *(float*)(sp + 0x10) = 1.0f;  /* diffuse */
-    *(float*)(sp + 0x14) = 1.0f; *(float*)(sp + 0x18) = 1.0f;
-    *(float*)(sp + 0x1C) = 1.0f; *(float*)(sp + 0x20) = 1.0f;  /* ambient */
-    *(float*)(sp + 0x24) = 1.0f; *(float*)(sp + 0x28) = 1.0f;
-    *(float*)(sp + 0x2C) = 1.0f; *(float*)(sp + 0x30) = 1.0f;  /* specular */
-    *(float*)(sp + 0x34) = 1.0f; *(float*)(sp + 0x38) = 1.0f;
-    *(float*)(sp + 0x3C) = 0.0f; *(float*)(sp + 0x40) = 0.0f;  /* emissive */
-    *(volatile unsigned char*)(sp + 0x4C) = 0;                 /* blend flag */
-    *(volatile unsigned char*)(sp + 0x4D) = 0;                 /* alpha flag */
-    /* sprite+0x50 must be a texture RECORD (the draw resolves the real D3D
-     * texture at record+4: ApplyMat SetTexture([[mat+0x48]+4])). A raw D3D
-     * texture here makes the draw feed code bytes to SetTexture -> fault.
-     * Clone the gold sprite's record (renderer-known layout), point it at
-     * the scratch texture. Build the gold sprite first if the live path
-     * succeeded (fallback never ran, so no template exists yet). */
-    {
-        DWORD tmpl = 0;
-        unsigned char *rec = NULL;
-        if (!g_goldSprite) vortex_gold_tex(gfx);
-        if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x50), 4))
-            tmpl = *(DWORD*)(g_goldSprite + 0x50);
-        if (tmpl && !IsBadReadPtr((void*)(tmpl + 0x1C), 4)) {
-            rec = (unsigned char*)VirtualAlloc(NULL, 0x20, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
-            if (!rec) { VirtualFree(sp, 0, MEM_RELEASE); return 0; }
-            memcpy(rec, (void*)tmpl, 0x20);
-            *(DWORD*)(rec + 0x04) = tex;
-            *(DWORD*)(rec + 0x0C) = gfx;
-            *(DWORD*)(rec + 0x14) = (DWORD)(g_vortexTexW ? g_vortexTexW : g_vortexCaptW);
-            *(DWORD*)(rec + 0x18) = (DWORD)(g_vortexTexH ? g_vortexTexH : g_vortexCaptH);
-            *(DWORD*)(sp + 0x50) = (DWORD)rec;
-        } else { VirtualFree(sp, 0, MEM_RELEASE); return 0; }
-        /* sprite+8 material: the draw can resolve the texture through the
-         * MATERIAL ([mat+0x48] -> record) instead of sprite+0x50. A zeroed
-         * material leaves +0x48 NULL -> [NULL+4] faults inside the draw
-         * (SEH swallows it, trophy vanishes). Clone the gold sprite's
-         * material so the path resolves exactly like a ctor-built sprite. */
-        {
-            DWORD gmat = 0;
-            if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 8), 4))
-                gmat = *(DWORD*)(g_goldSprite + 8);
-            if (gmat && !IsBadReadPtr((void*)(gmat + 0x4C), 4)) {
-                unsigned char *mat = (unsigned char*)VirtualAlloc(NULL, 0x50, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
-                if (!mat) { VirtualFree(rec, 0, MEM_RELEASE); VirtualFree(sp, 0, MEM_RELEASE); return 0; }
-                memcpy(mat, (void*)gmat, 0x50);
-                *(DWORD*)(mat + 0x48) = (DWORD)rec;
-                *(DWORD*)(sp + 8) = (DWORD)mat;
-            } else { VirtualFree(rec, 0, MEM_RELEASE); VirtualFree(sp, 0, MEM_RELEASE); return 0; }
-        }
-        /* match the gold sprite's blend/alpha bytes (some drivers need the
-         * same flags to blend the scratch like the file texture) */
-        if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x4C), 4))
-            *(DWORD*)(sp + 0x4C) = *(DWORD*)(g_goldSprite + 0x4C);
-    }
-    *(DWORD*)(sp + 0xC8) = (DWORD)(w + 0.5f);                   /* box w (ints: renderer filds) */
-    *(DWORD*)(sp + 0xCC) = (DWORD)(h + 0.5f);                   /* box h */
-    return (DWORD)sp;
-}
-/* Call vortex_make_sprite using the ORIGINAL weasel's draw box so our
- * composite renders in exactly the weasel's spot/size.
- *
- * FIX (C, 2026-08-17): derive the sprite box from the ACTUAL canvas↔weasel
- * pixel ratio, not from `weaselBox x scale`. The canvas texture (g_vortexCaptW
- * / g_vortexCaptH) is POT-rounded in vortex_start_cycle, so it can be slightly
- * larger than `weaselW x scale`. If we sized the box by `weaselBox x scale`
- * while the texture held more pixels, the renderer (which maps the whole
- * texture over the whole box) would stretch the extra padding across the
- * original footprint — drifting the centered weasel away from the anchor by
- * the padding fraction. The correct box makes `weaselW` pixels map to exactly
- * `weaselBoxW` world units, centering the weasel precisely on the original
- * footprint regardless of POT padding:
- *     box_w = captW * (weaselBoxW / weaselW)
- * and the anchor (shifted by weaselBoxW/2 in vortex_patch_anchor) then lands
- * the weasel exactly. */
-static DWORD vortex_make_sprite_box(DWORD gfx, DWORD tex) {
-    float w, h;
+/* Composite sprite = the ctor-built gold fallback sprite, mutated in place:
+ * redirect its texture record at the scratch canvas texture and set its box
+ * to the canvas box. (Building a fresh sprite here trips GCC\'s i386 reload,
+ * and the old hand-built sprite + cloned record/material drew nothing, so the
+ * trophy vanished. The gold sprite is a proven-renderable ctor object.)
+ * Saved record/box state is restored at disarm/forget. */
+static DWORD vortex_gold_tex(DWORD gfx);   /* defined below */
+static DWORD g_mtSavedTex = 0, g_mtSavedW = 0, g_mtSavedH = 0;
+static DWORD g_mtSavedBoxW = 0, g_mtSavedBoxH = 0;
+static int   g_mtMutated = 0;
+static DWORD vortex_mutate_gold(DWORD gfx) {
+    DWORD rec;
+    float w = 0.0f, h = 0.0f;
+    if (!g_goldSprite) vortex_gold_tex(gfx);
+    if (!g_goldSprite || IsBadReadPtr((void*)g_goldSprite, 0xD4)) return 0;
+    if (!g_vortexTex) return 0;
     if (g_vortexWeaselW > 0 && g_vortexCaptW > 0 && g_vortexBoxW > 0.0f)
         w = (float)g_vortexCaptW * (g_vortexBoxW / (float)g_vortexWeaselW);
     else
@@ -1874,16 +1805,42 @@ static DWORD vortex_make_sprite_box(DWORD gfx, DWORD tex) {
         h = (float)g_vortexCaptH * (g_vortexBoxH / (float)g_vortexWeaselH);
     else
         h = g_vortexBoxH * VORTEX_CANVAS_SCALE;
-    if (w <= 0.0f || h <= 0.0f) {   /* fallback: canvas pixels (1px=1unit approx) */
-        w = (float)g_vortexCaptW; h = (float)g_vortexCaptH;
+    if (w <= 0.0f || h <= 0.0f) { w = (float)g_vortexCaptW; h = (float)g_vortexCaptH; }
+    rec = IsBadReadPtr((void*)(g_goldSprite + 0x50), 4) ? 0 : *(DWORD*)(g_goldSprite + 0x50);
+    if (!rec || IsBadReadPtr((void*)rec, 0x20)) return 0;
+    if (!g_mtMutated) {
+        g_mtSavedTex = *(DWORD*)(rec + 0x04);
+        g_mtSavedW = *(DWORD*)(rec + 0x14);
+        g_mtSavedH = *(DWORD*)(rec + 0x18);
+        g_mtSavedBoxW = *(DWORD*)(g_goldSprite + 0xC8);
+        g_mtSavedBoxH = *(DWORD*)(g_goldSprite + 0xCC);
+        g_mtMutated = 1;
     }
-    /* Box = canvas = weasel x scale. The anchored top-left (0x208,0x63) stays,
-     * and the weasel is centered in the canvas => the weasel's on-screen center
-     * = anchor + box/2 = anchor + (origBox x scale)/2. With scale=2 the weasel
-     * maps to the full original footprint centered at the original center: the
-     * canvas grows symmetrically around the weasel, so it stays put with no
-     * anchor patch. */
-    return vortex_make_sprite(gfx, tex, w, h);
+    *(DWORD*)(rec + 0x04) = g_vortexTex;
+    *(DWORD*)(rec + 0x14) = (DWORD)(g_vortexTexW ? g_vortexTexW : g_vortexCaptW);
+    *(DWORD*)(rec + 0x18) = (DWORD)(g_vortexTexH ? g_vortexTexH : g_vortexCaptH);
+    *(DWORD*)(g_goldSprite + 0xC8) = (DWORD)(w + 0.5f);
+    *(DWORD*)(g_goldSprite + 0xCC) = (DWORD)(h + 0.5f);
+    trace_logf("[vortex] gold-mutated sprite=%08X record=%08X -> scratch=%08X box=%.0fx%.0f",
+               g_goldSprite, rec, g_vortexTex, w, h);
+    return g_goldSprite;
+}
+static void vortex_unmutate_gold(void) {
+    DWORD rec;
+    if (!g_mtMutated || !g_goldSprite) return;
+    if (!IsBadReadPtr((void*)(g_goldSprite + 0x50), 4)) {
+        rec = *(DWORD*)(g_goldSprite + 0x50);
+        if (rec && !IsBadReadPtr((void*)rec, 0x20)) {
+            *(DWORD*)(rec + 0x04) = g_mtSavedTex;
+            *(DWORD*)(rec + 0x14) = g_mtSavedW;
+            *(DWORD*)(rec + 0x18) = g_mtSavedH;
+        }
+    }
+    if (!IsBadReadPtr((void*)(g_goldSprite + 0xC8), 8)) {
+        *(DWORD*)(g_goldSprite + 0xC8) = g_mtSavedBoxW;
+        *(DWORD*)(g_goldSprite + 0xCC) = g_mtSavedBoxH;
+    }
+    g_mtMutated = 0;
 }
 
 /* Composite the current reveal frame into the scratch, then ensure our
@@ -2043,7 +2000,7 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                         }
                     }
                 }
-                g_vortexSprite = vortex_make_sprite_box(gfx, g_vortexTex);
+                g_vortexSprite = vortex_mutate_gold(gfx);
             }
             if (!g_vortexSwapActive) {
                 if (!IsBadReadPtr((void*)(ctx + CTX_WEASEL), 4)) {
@@ -2082,7 +2039,7 @@ static void vortex_patch_anchor(int on) {
         int sy = (int)(g_vortexBoxH * 0.5f);
         int nx = ANCHOR_ORIG_X - sx;
         int ny = ANCHOR_ORIG_Y - sy;
-        if (nx < 0) nx = 0; if (ny < 0) ny = 0;   /* defensive clamp */
+        if (nx < 0) nx = 0; if (ny < -128) ny = -128;   /* Y imm8 is signed: anchor may sit above screen */
         if (nx > 0x7FFFFFFF) nx = 0x7FFFFFFF;
         if (ny > 0x7F) ny = 0x7F;                  /* imm8 range */
         patch_bytes((void*)xa, &(DWORD){ (DWORD)nx }, 4);   /* X imm32 */
@@ -2112,7 +2069,7 @@ static void vortex_swap_restore_write(void) {
     g_vortexSwapResults = 0;
 }
 static void vortex_free_all(void) {
-    if (g_vortexSprite) { VirtualFree((void*)g_vortexSprite,0,MEM_RELEASE); g_vortexSprite=0; }
+    if (g_vortexSprite && g_vortexSprite != g_goldSprite) { VirtualFree((void*)g_vortexSprite,0,MEM_RELEASE); } g_vortexSprite=0;
     if (g_vortexTex) {
         DWORD *rvt = *(DWORD**)g_vortexTex;
         if (rvt && !IsBadReadPtr((void*)(rvt + 0x08), 4)) {
@@ -2135,6 +2092,7 @@ static void vortex_free_all(void) {
 static void vortex_disarm(void) {
     vortex_patch_anchor(0);   /* restore the medal draw anchor (BEFORE diamond swap) */
     vortex_swap_restore_write();
+    vortex_unmutate_gold();
     vortex_free_all();
 }
 /* Forget an armed composite swap when the results object changed. The slot is
@@ -2153,6 +2111,7 @@ static void vortex_forget(void) {
     }
     g_vortexSwapActive = 0; g_vortexSwapCtx = 0; g_vortexSwapOrig = 0;
     g_vortexSwapResults = 0;
+    vortex_unmutate_gold();
     vortex_free_all();
 }
 
@@ -2327,7 +2286,7 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
      * or the driver round it up, so the canvas texture pixel count (what the
      * renderer maps over the box) disagreed with the box we derived from the
      * weasel — drifting the centered weasel off-anchor. Round W and H up to
-     * the next power of two here, and let vortex_make_sprite_box derive the
+     * the next power of two here, and the mutate step derives the
      * box from the ACTUAL (POT) canvas dims so the weasel still maps 1:1 onto
      * the original footprint. */
     g_vortexCaptW = (int)((float)g_vortexWeaselW * VORTEX_CANVAS_SCALE);
