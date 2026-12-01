@@ -25,6 +25,16 @@
  *   spawn; the hub return halves). 25u proximity, one LOAD per board.
  *   No event planes, no fade phases in v01.
  *
+ *   DYNAMIC HUB (C): N:GOAL(name) routes through slot 1 (rig-proven).
+ *   The game drops suffixed goals at parse (exact cmpsb incl. NUL at
+ *   0x40CEA8) and stores a junk tail, so a repair cave (0x40CEA2, NUL
+ *   byte 6, verify-or-skip, idempotent) gives the native path a clean
+ *   bare N:GOAL: native touch, win, results. The mod self-parses root
+ *   Level1 (S1 START-set verify), records N:GOAL* centers; SAVE snapshots
+ *   the ball pos and the tick resolver latches the nearest center within
+ *   100u. Return swaps the latched file over root, LOADs slot 1, restores
+ *   at spawn (disk pristine). Secret goals: several per level welcome.
+ *
  * Proven patterns only:
  *   - BASS proxy + DllMain/CreateThread/Sleep(2000) (portal/ice)
  *   - Tick host 0x46C1F1 5B JMP (sig 5E 83 C4 08 C3)
@@ -363,7 +373,10 @@ static void tick_handler(void) {
             g_destLogged = bi;
             diag_logf("DESTCHK ball=(%.0f,%.0f,%.0f) bi=%d bd=%.0f goals=%d",
                       bx, by, bz, bi, bd, g_fgoalN);
-            if (bi >= 0 && bd <= 250000.0f) {
+            /* 100u gate: the ball rests inside the trigger it touched.
+             * Anything farther is a pass-through/eject artifact (rig-proven:
+             * teleports tunnel through and respawn ~600u away). */
+            if (bi >= 0 && bd <= 10000.0f) {
                 diag_logf("DEST %s near=%.0f", g_fgoalName[bi], bd);
                 set_hub_file(g_fgoalName[bi]);
             } else {
@@ -522,6 +535,7 @@ static void walk_octree(Cursor *c, int depth) {
         const char *nm = cur_str(c, &nlen);
         paren = is_goal_paren(nm, nlen);
         if (paren && g_fgoalN < MAX_FILE_GOALS) {
+            /* record only; the tick resolver picks the touched one at SAVE */
             int L = nlen < 127 ? nlen : 127;
             gi = g_fgoalN;
             memcpy(g_fgoalName[gi], nm, L);
@@ -667,8 +681,12 @@ static void learn_level_file(DWORD board) {
     if (!mw || IsBadReadPtr((void*)mw, 0x1000)) { diag_logf("LEARN no MW"); return; }
     {
         char liveStarts[16][64];
-        int nLive = 0, ok = 1, k2;
+        char savedHub[256];
+        int savedArmed, nLive = 0, ok = 1, k2;
         snprintf(path, sizeof(path), "%s\\Level1.MESHWORLD", g_modDir);
+        strncpy(savedHub, g_hubFile, sizeof(savedHub) - 1);
+        savedHub[sizeof(savedHub) - 1] = 0;
+        savedArmed = g_hubArmed;
         self_parse_level(path);   /* fills g_fgoal* + g_fileStarts */
         do {
             DWORD s3, arr;
@@ -717,10 +735,17 @@ static void learn_level_file(DWORD board) {
         }
         if (ok && g_fileNStarts > 0) {
             diag_logf("LEARN verified slot1 (starts=%d)", g_fileNStarts);
+            /* fresh board, fresh destination: the tick resolver re-latches
+             * it from the next SAVE. (Mismatch boards keep the chain.) */
+            g_hubFile[0] = 0;
+            g_hubArmed = 0;
         } else {
             diag_logf("LEARN MISMATCH filestarts=%d livestarts=%d: goals OFF", g_fileNStarts, nLive);
             g_fgoalN = 0;
             g_learnArmed = 0;
+            strncpy(g_hubFile, savedHub, sizeof(g_hubFile) - 1);
+            g_hubFile[sizeof(g_hubFile) - 1] = 0;
+            g_hubArmed = savedArmed;
         }
     }
 }
