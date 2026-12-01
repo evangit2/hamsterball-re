@@ -2361,8 +2361,8 @@ static void vortex_update_streak(Diamond_VortexP *p, int frame) {
     L  = VORTEX_TEX_STRETCH * (float)g_vortexCaptW;
     cf = VORTEX_TEX_CENTER_FADE * (float)g_vortexCaptW;
     if (p->r - L <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }
-    if (p->born < 15) {
-        p->alpha = (BYTE)((p->born * 17) & 0xFF);
+    if (p->born < 13) {
+        p->alpha = (BYTE)(p->born * 20);   /* full white by born 13 (old 17-ramp never got there: ~6-frame lives) */
     } else if (frame >= (int)VORTEX_FRAMES) {
         int tail_elapsed = frame - (int)VORTEX_FRAMES;
         int rem = (int)VORTEX_TAIL - tail_elapsed;
@@ -2460,7 +2460,7 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
                      * Canvas is 2x the weasel, so the weasel disk is 0.26*captW;
                      * streaks fill 0.30..0.48 of the width and pull inward. */
                     p->r  = (0.30f + vortex_frand()*0.18f) * (float)g_vortexCaptW;
-                    p->vr = (4.4f + vortex_frand()*1.6f) * (1.0f/128.0f) * (float)g_vortexCaptW;
+                    p->vr = (2.2f + vortex_frand()*0.8f) * (1.0f/128.0f) * (float)g_vortexCaptW;
                     p->alpha = 0;
                 } else continue;
             }
