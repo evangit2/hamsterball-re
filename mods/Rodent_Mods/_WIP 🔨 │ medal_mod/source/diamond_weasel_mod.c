@@ -444,6 +444,7 @@ static DWORD  g_vortexTex = 0;          /* our scratch texture */
 static int    g_vortexTexW = 0, g_vortexTexH = 0;
 static DWORD  g_vortexSprite = 0;       /* our composite sprite */
 static DWORD  g_vortexOrigTex = 0;      /* the weasel texture we captured */
+static DWORD  g_vortexTexFmt = 0;        /* D3DFORMAT of the weasel texture (from probe) */
 /* ctx+0x37C swap state for the composite vortex (SEPARATE from the trophy
  * swap so the two don't fight: trophy swap is the glassy/swap at +240; this
  * is the during-white window). */
@@ -1633,7 +1634,9 @@ static int vortex_weasel_size(DWORD weaselTex, int *outW, int *outH) {
     {
         int w = (int)*(DWORD*)(desc + 0x18);
         int h = (int)*(DWORD*)(desc + 0x1C);
-        diag_logf("[diamond] PROBE sized hr=%d w=%d h=%d", (int)hr, w, h);
+        g_vortexTexFmt = *(DWORD*)desc;
+        diag_logf("[diamond] PROBE sized hr=%d w=%d h=%d fmt=%d pool=%d", (int)hr, w, h,
+                  (int)g_vortexTexFmt, (int)*(DWORD*)(desc + 0x0C));
         /* Accept any 32-bit or masked format; we read texels as 4-byte ARGB.
          * Even if the format is 16-bit, GetLevelDesc still gives us the true
          * dims (which is all we need for the in-bounds capture buffer). */
@@ -1757,8 +1760,11 @@ static int vortex_capture_weasel(DWORD device, DWORD weaselTex, int capW, int ca
          * transparent, the read lock failed silently (returned empty) — treat
          * as a failed capture and degrade to the safe default instead of
          * compositing transparent garbage over the weasel/near-black streaks. */
-        {   const BYTE *p = buf; int n = capW*capH;
-            for (x = 0; x < n; x++, p += 4) if (p[3] != 0) { anyAlpha = 1; break; }
+        {   const BYTE *p = buf; int n = capW*capH; int cnt = 0;
+            for (x = 0; x < n; x++, p += 4) if (p[3] != 0) cnt++;
+            trace_logf("[vortex] capture census pitch=%d fmt=%d alphaN=%d/%d first=%02X%02X%02X%02X",
+                       lr.pitch, (int)g_vortexTexFmt, cnt, n, buf[0], buf[1], buf[2], buf[3]);
+            anyAlpha = (cnt > 0);
         }
         if (!anyAlpha) { VirtualFree(buf,0,MEM_RELEASE); return 0; }
     }
@@ -2034,7 +2040,8 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                 PFN_TexUnlockRect UR2 = (PFN_TexUnlockRect)(*(void**)(vt2 + D3D_TEX_UNLOCKRECT));
                 if (LR2 && UR2 && is_exec_code((DWORD)LR2) && is_exec_code((DWORD)UR2)) {
                     Vortex_Locked lr2; memset(&lr2, 0, sizeof(lr2));
-                    if (LR2((void*)g_vortexTex, 0, &lr2, NULL, D3DLOCK_READONLY) == 0 && lr2.pBits) {
+                    if ((LR2((void*)g_vortexTex, 0, &lr2, NULL, D3DLOCK_READONLY) == 0 ||
+                         LR2((void*)g_vortexTex, 0, &lr2, NULL, 0) == 0) && lr2.pBits) {
                         BYTE *gc = (BYTE*)lr2.pBits + (size_t)(h/2)*lr2.pitch + (size_t)(w/2)*4;
                         BYTE *gk = (BYTE*)lr2.pBits;
                         trace_logf("[vortex] DIAG gpu center=%02X%02X%02X%02X corner=%02X%02X%02X%02X pitch=%d",
