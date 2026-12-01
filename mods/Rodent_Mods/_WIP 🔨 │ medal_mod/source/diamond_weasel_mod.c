@@ -953,10 +953,11 @@ __attribute__((used)) int diamond_block_skip(DWORD results) {
     race = get_race_index();
     if (race < 0 || race > 14) return 0;
     if (!g_hasSecret[race]) return 0;
-    if (g_won[race]) return 0;                 /* only on the FIRST earn */
+    /* Block skip iff the diamond time was met (and the reveal hasn't passed).
+     * TESTING: no won-flag check — replays block skip too while the buildup
+     * could still be missed. */
     cs = get_player_time_cs(app);
     thr = g_secret_cs[race];
-    /* Block skip iff the diamond time was met (and the reveal hasn't passed). */
     return (cs > 0 && cs <= thr) ? 1 : 0;
 }
 
@@ -1157,11 +1158,10 @@ __attribute__((used)) static int diamond_seq_frame(DWORD results) {
     return (frame < (gold + REVEAL_LEAD_IN)) ? 0 : (frame - gold - REVEAL_LEAD_IN);
 }
 
-/* True only while the diamond's FIRST-EARN reveal is running for the current
- * race: the diamond time was met AND the race hasn't been earned before.
- * The white-out, vortex, and trophy-swap reveal all gate on this so they play
- * only on the genuine first earn — on a replay the golden weasel renders
- * normal gold, then the diamond just swaps in at gold+240 with no buildup. */
+/* True while the diamond reveal is running for the current race: the
+ * diamond time was met. TESTING (RodentRacer): replays play the FULL
+ * buildup too (white + vortex + effects), so the won-flag is deliberately
+ * NOT consulted here — only the clock matters. */
 static int g_firstEarnLog[15] = {0};   /* one-shot diagnostic per race */
 __attribute__((used)) static int diamond_first_earn(DWORD results) {
     int race = -1, cs = 0, thr = 0;
@@ -1176,7 +1176,6 @@ __attribute__((used)) static int diamond_first_earn(DWORD results) {
     else { race = get_race_index();
            if (race < 0 || race > 14)     skip = "race-OOR";
            else if (!g_hasSecret[race])   skip = "no-secret";
-           else if (g_won[race])          skip = "already-won";
     }
     if (skip) { cave_enter(results, skip); return 0; }
     cs = get_player_time_cs(app);
@@ -2468,13 +2467,21 @@ __attribute__((used)) int diamond_trophy_swap(DWORD results) {
         }
     }
     if (!(cs > 0 && cs <= thr)) { diamond_trophy_restore(results); return 0; }
-    /* Atomic unlock commit on first reveal. */
+    /* Atomic unlock commit on first reveal. Effects fire on EVERY time-met
+     * swap (TESTING: replays get the full buildup too) — one-shot per
+     * results object so the per-frame swap doesn't re-fire them. */
     if (!g_won[race]) {
         if (!diamond_provision_unlock(race)) {
             trace_logf("[diamond] trophy swap unlock aborted for race %d", race);
             return 0;
         }
-        diamond_spawn_medal_effects(results, app);   /* pop + star ring */
+    }
+    {
+        static DWORD fxDone = 0;
+        if (results != fxDone) {
+            fxDone = results;
+            diamond_spawn_medal_effects(results, app);   /* pop + star ring */
+        }
     }
     /* Ensure the diamond icon is loaded, then draw it at the trophy spot.
      * FIX (2026-08-16): the ORIGINAL used the GLOBAL App manager (App+0x22C ->
