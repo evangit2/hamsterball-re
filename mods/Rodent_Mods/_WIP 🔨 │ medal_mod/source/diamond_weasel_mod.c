@@ -429,7 +429,7 @@ volatile int g_caveProbe = 0;        /* VEH-reading probe (0 = cave path untouch
  * centered weasel lands exactly where it was and only the annulus grows. */
 #define VORTEX_CANVAS_SCALE     2.0f
 /* Texture-relative streak geometry (fractions of captured tex width). */
-#define VORTEX_TEX_STRETCH      0.16f
+#define VORTEX_TEX_STRETCH      0.12f
 #define VORTEX_TEX_CENTER_FADE  0.04f
 #define VORTEX_TEX_WEASEL_R     0.26f   /* weasel clear-disk radius (frac of w) */
 static DWORD g_vortexDevice = 0;        /* device we created our texture with */
@@ -2454,7 +2454,7 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
                      * Canvas is 2x the weasel, so the weasel disk is 0.26*captW;
                      * streaks fill 0.30..0.48 of the width and pull inward. */
                     p->r  = (0.30f + vortex_frand()*0.18f) * (float)g_vortexCaptW;
-                    p->vr = (1.1f + vortex_frand()*0.4f) * (1.0f/128.0f) * (float)g_vortexCaptW;
+                    p->vr = (2.0f + vortex_frand()*0.7f) * (1.0f/128.0f) * (float)g_vortexCaptW;
                     p->alpha = 0;
                 } else continue;
             }
