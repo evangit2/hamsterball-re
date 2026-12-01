@@ -2020,6 +2020,31 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             }
         }
     }
+    /* One-shot content diagnostic per cycle (frame 100, mid-vortex): CPU
+     * buffer pixels + GPU scratch read-back. Distinguishes blank-capture
+     * from broken texture binding. */
+    if (frame == 100) {
+        BYTE *c = buf + ((size_t)(h/2)*w + w/2)*4;
+        trace_logf("[vortex] DIAG buf center=%02X%02X%02X%02X corner=%02X%02X%02X%02X",
+                   c[0],c[1],c[2],c[3], buf[0],buf[1],buf[2],buf[3]);
+        if (g_vortexTex && !IsBadReadPtr((void*)g_vortexTex, 4)) {
+            DWORD vt2 = *(DWORD*)g_vortexTex;
+            if (vt2 && !IsBadReadPtr((void*)(vt2 + D3D_TEX_LOCKRECT), 8)) {
+                PFN_TexLockRect LR2 = (PFN_TexLockRect)(*(void**)(vt2 + D3D_TEX_LOCKRECT));
+                PFN_TexUnlockRect UR2 = (PFN_TexUnlockRect)(*(void**)(vt2 + D3D_TEX_UNLOCKRECT));
+                if (LR2 && UR2 && is_exec_code((DWORD)LR2) && is_exec_code((DWORD)UR2)) {
+                    Vortex_Locked lr2; memset(&lr2, 0, sizeof(lr2));
+                    if (LR2((void*)g_vortexTex, 0, &lr2, NULL, D3DLOCK_READONLY) == 0 && lr2.pBits) {
+                        BYTE *gc = (BYTE*)lr2.pBits + (size_t)(h/2)*lr2.pitch + (size_t)(w/2)*4;
+                        BYTE *gk = (BYTE*)lr2.pBits;
+                        trace_logf("[vortex] DIAG gpu center=%02X%02X%02X%02X corner=%02X%02X%02X%02X pitch=%d",
+                                   gc[0],gc[1],gc[2],gc[3], gk[0],gk[1],gk[2],gk[3], lr2.pitch);
+                        UR2((void*)g_vortexTex, 0);
+                    } else trace_logf("[vortex] DIAG gpu lock failed");
+                }
+            }
+        }
+    }
     /* NOTE (D): do NOT VirtualFree(buf) here — buf is the persistent
      * g_vortexBuf reused across frames; it is released once in vortex_disarm.
      * A per-frame free here would release the shared buffer mid-cycle. */
@@ -2384,9 +2409,11 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
         g_vortexResults = results;
     }
     frame = diamond_seq_frame(results);
-    /* window: [WEASEL_WHITE_START, WEASEL_WHITE_START+VORTEX_FRAMES+VORTEX_TAIL) */
-    if (frame >= WEASEL_WHITE_START &&
-        frame <  WEASEL_WHITE_START + (int)(VORTEX_FRAMES + VORTEX_TAIL)) {
+    /* window: [WEASEL_WHITE_START, WEASEL_WHITE_TOTAL): the vortex tail ends
+     * at START+FRAMES+TAIL, but the composite keeps rendering the static
+     * full-white hold until the diamond swap at TOTAL. (Disarming at the tail
+     * end restored native gold for the hold — wrong.) */
+    if (frame >= WEASEL_WHITE_START && frame < WEASEL_WHITE_TOTAL) {
         if (!g_vortexActive) {
             if (IsBadReadPtr((void*)(results + RESULT_APP), 4)) return;
             app = *(DWORD*)(results + RESULT_APP);
