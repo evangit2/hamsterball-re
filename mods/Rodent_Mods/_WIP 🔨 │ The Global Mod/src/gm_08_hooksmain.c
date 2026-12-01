@@ -604,9 +604,10 @@ static void InstallHook(void) {
 /* BASS proxy exports handled by bass.def - DLL forwarding to bass_real.dll */
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * File fallback hook — if game can't find texture/sound/mesh in its
- * default folder, retry in g_levelDir (the folder containing the main
- * MESHWORLD for this race). Covers:
+ * File folder-first hook — on reads, the race folder (g_levelDir, the
+ * folder containing the main MESHWORLD) SHADOWS stock: a same-named file
+ * in the folder wins, stock is the fallback. Writes/creates always go to
+ * the stock path. Covers:
  *   textures\\foo.png      -> g_levelDir\\foo.png
  *   levels\\Level3-Water  -> g_levelDir\\Level3-Water  (+ .MESHWORLD/.MESH)
  *   sounds\\foo.ogg       -> g_levelDir\\foo.ogg
@@ -635,6 +636,42 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
                 DebugLog(dbgU);
                 InterlockedExchange(&g_inFileHookFallback, 0);
                 return hu;
+            }
+        }
+    }
+    /* Folder-first: the race folder shadows stock on reads (no GENERIC_WRITE),
+     * so a same-named mesh/texture/sound in the folder wins. Writes and
+     * creates always go to the stock path. */
+    if (g_levelDir[0] && !(dwDesiredAccess & 0x40000000) && lpFileName && lpFileName[0]) {
+        const char *fx = strrchr(lpFileName, '.');
+        const char *fs = strrchr(lpFileName, '\\');
+        const char *fs2 = strrchr(lpFileName, '/');
+        if (fs2 && (!fs || fs2 > fs)) fs = fs2;
+        const char *fb = fs ? fs + 1 : lpFileName;
+        if (fb && *fb && my_strnicmp(fb, "lfdebug", 7)!=0 && my_strnicmp(fb, "LevelFeatures", 13)!=0 && my_strnicmp(fb, "RaceFiles", 9)!=0) {
+            char ft[MAX_PATH];
+            int fl = strlen(g_levelDir); int bl = strlen(fb);
+            if (fl + bl < MAX_PATH) {
+                strcpy(ft, g_levelDir); strcat(ft, fb);
+                if (my_stricmp(ft, lpFileName) != 0) {
+                    HANDLE hf = g_origCreateFileA(ft, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                    if (hf != INVALID_HANDLE_VALUE) {
+                        char dbgF[1024]; wsprintfA(dbgF, "FolderFirst: '%s' -> '%s' (OK)", lpFileName, ft);
+                        DebugLog(dbgF); Gm_LogSkip(dbgF);
+                        InterlockedExchange(&g_inFileHookFallback, 0);
+                        return hf;
+                    }
+                    if (!fx && fl + bl + 10 < MAX_PATH) {
+                        strcpy(ft, g_levelDir); strcat(ft, fb); strcat(ft, ".MESHWORLD");
+                        HANDLE hf2 = g_origCreateFileA(ft, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                        if (hf2 != INVALID_HANDLE_VALUE) {
+                            char dbgF2[1024]; wsprintfA(dbgF2, "FolderFirst (+.MESHWORLD): '%s' -> '%s' (OK)", lpFileName, ft);
+                            DebugLog(dbgF2); Gm_LogSkip(dbgF2);
+                            InterlockedExchange(&g_inFileHookFallback, 0);
+                            return hf2;
+                        }
+                    }
+                }
             }
         }
     }
@@ -703,6 +740,46 @@ static HANDLE WINAPI Hook_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess,
                         DebugLog(dbgU);
                         InterlockedExchange(&g_inFileHookFallback, 0);
                         return hu;
+                    }
+                }
+            }
+        }
+    }
+    /* Folder-first (wide): same rule as the ANSI hook. */
+    if (g_levelDir[0] && !(dwDesiredAccess & 0x40000000) && lpFileName) {
+        char fa[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, fa, MAX_PATH, NULL, NULL);
+        fa[MAX_PATH-1] = 0;
+        const char *fx = strrchr(fa, '.');
+        const char *fs = strrchr(fa, '\\');
+        const char *fs2 = strrchr(fa, '/');
+        if (fs2 && (!fs || fs2 > fs)) fs = fs2;
+        const char *fb = fs ? fs + 1 : fa;
+        if (fb && *fb && my_strnicmp(fb, "lfdebug", 7)!=0 && my_strnicmp(fb, "LevelFeatures", 13)!=0 && my_strnicmp(fb, "RaceFiles", 9)!=0) {
+            char ft[MAX_PATH];
+            int fl = strlen(g_levelDir); int bl = strlen(fb);
+            if (fa[0] && fl + bl < MAX_PATH) {
+                strcpy(ft, g_levelDir); strcat(ft, fb);
+                if (my_stricmp(ft, fa) != 0) {
+                    WCHAR ftW[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, ft, -1, ftW, MAX_PATH);
+                    ftW[MAX_PATH-1] = 0;
+                    HANDLE hf = g_origCreateFileW(ftW, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                    if (hf != INVALID_HANDLE_VALUE) {
+                        char dbgF[640]; wsprintfA(dbgF, "FolderFirstW: '%s' -> '%s' (OK)", fa, ft);
+                        DebugLog(dbgF); Gm_LogSkip(dbgF);
+                        InterlockedExchange(&g_inFileHookFallback, 0);
+                        return hf;
+                    }
+                    if (!fx && fl + bl + 10 < MAX_PATH) {
+                        strcpy(ft, g_levelDir); strcat(ft, fb); strcat(ft, ".MESHWORLD");
+                        WCHAR ftW2[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, ft, -1, ftW2, MAX_PATH);
+                        ftW2[MAX_PATH-1] = 0;
+                        HANDLE hf2 = g_origCreateFileW(ftW2, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                        if (hf2 != INVALID_HANDLE_VALUE) {
+                            char dbgF2[640]; wsprintfA(dbgF2, "FolderFirstW (+.MESHWORLD): '%s' -> '%s' (OK)", fa, ft);
+                            DebugLog(dbgF2); Gm_LogSkip(dbgF2);
+                            InterlockedExchange(&g_inFileHookFallback, 0);
+                            return hf2;
+                        }
                     }
                 }
             }
