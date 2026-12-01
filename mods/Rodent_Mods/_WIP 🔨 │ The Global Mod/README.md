@@ -147,6 +147,12 @@ push order) redirect to the slot's folder -- ship the exact stock basename
 (tourney-beginner.png, practice-level1.png, ...) or the generic fallback
 (tourney.png / Practice.png, any case). Verified live: Loopy Race's
 tourney.png renders on the Tournament NEXT UP screen.
+Tournament menus (NEXT UP etc., vtable 0x4D83F0) always draw the race name
+stock white -- Name Color never applies there, TT flows keep it.
+Practice.png is wired the same way but unverified: the rig never saw the
+game request a practice-*.png file (TT list thumbnails look like live
+minimaps, not file loads), so if the practice list shows stock art, say
+which screen it is and it gets confirmed.
 
 Folder siblings (no config): Music.mo3 in the folder replaces
 music/music.mo3 while that race is loaded (in-race gated, menu music stays

@@ -539,7 +539,7 @@ int Ui_TryMenuPng(const char *req, char *out) {
                     const char *c = cands[i];
                     my_strncpy(trial, dir, MAX_PATH);
                     for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
-                    trial[L] = '\\0';
+                    trial[L] = '\0';
                     if (Ui_FileExists(trial)) {
                         my_strncpy(out, trial, MAX_PATH);
                         { char lg[320]; wsprintfA(lg, "Ui practice png: slot %d -> '%s'", slot, trial); DebugLog(lg); Gm_LogSkip(lg); }
@@ -1068,7 +1068,7 @@ void Ui_ClearRaceColors(void) {
  * asks Ui_MenuTextRGB() for the selected race's Name Color and swaps the
  * RGB slots. Stock white when absent. Same 5-for-5 verify-or-skip pattern. */
 
-float *Ui_MenuTextRGB(void) {
+float *Ui_MenuTextRGB(void *menu) {
     DWORD appPtrAddr;
     DWORD app;
     DWORD profile;
@@ -1077,12 +1077,17 @@ float *Ui_MenuTextRGB(void) {
     appPtrAddr = g_moduleBase ? g_moduleBase + 0x1341E0 : 0x005341E0;
     if (!VirtualQuery((void*)appPtrAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
     app = *(DWORD*)appPtrAddr;
-    if (!app || IsBadReadPtr((void*)app, 0x230)) return 0;
+    if (!app || IsBadReadPtr((void*)app, 0x240)) return 0;
     profile = *(DWORD*)((char*)app + 0x220);
     if (!profile || IsBadReadPtr((void*)profile, 12)) return 0;
     idx = *(int*)((char*)profile + 8);
     if (idx < 0 || idx > 14) return 0;
     if (!g_uiValid[idx + 1] || !g_hasNameSlot[idx + 1]) return 0;
+    /* Tourney Menu (NEXT UP etc., vtable 0x4D83F0) always stock white:
+     * the name there must not follow Name Color. TT flows keep it. */
+    if (menu && !IsBadReadPtr(menu, 4)
+        && *(DWORD*)menu == (g_moduleBase ? g_moduleBase + 0xD83F0 : 0x4D83F0))
+        return 0;
     return g_nameSlotRGB[idx + 1];
 }
 
@@ -1090,7 +1095,9 @@ __attribute__((naked)) static void Hook_MenuName(void) {
     __asm__ __volatile__(
         "pushl %%ecx\n\t"
         "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
         "call _Ui_MenuTextRGB\n\t"
+        "addl $4, %%esp\n\t"
         "testl %%eax, %%eax\n\t"
         "jz 1f\n\t"
         "movl (%%eax), %%edx\n\t"
