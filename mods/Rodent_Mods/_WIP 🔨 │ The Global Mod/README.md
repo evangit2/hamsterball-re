@@ -148,7 +148,7 @@ push order) redirect to the slot's folder -- ship the exact stock basename
 (tourney.png / Practice.png, any case). Verified live: Loopy Race's
 tourney.png renders on the Tournament NEXT UP screen.
 LevelFeatures.txt keys: Display Name, Name/Timer/Banner/UI Text Color, Time (=old Bonus Time, still accepted), Par, Cam, Bronze/Silver/Gold/Weasel Time, Level Description.
-Spawn rule: every slot tries START1-1 first; the old random START2-1/2-2 roll (Tower/Wobbly/Glass/Master only) now runs ONLY when 1-1 is missing.
+Spawn rule (all slots): every race tries START1-1 first; anything round 1 found is kept when 1-1 is missing, and the old random START2-1/2-2 roll runs only when nothing usable was found. So one spawn spot = ship only START1-1, two spots = add the 2-x pair. (Tower/Wobbly/Glass/Master natively forced the 2-x roll; now 1-1 wins there too.)
 Any key left out keeps the stock RaceData.xml value for that slot -- no field is ever reset to zero.
 Same-named files (meshes, textures, sounds) in the race folder shadow stock on reads -- the folder copy wins (verified: Levels\\Level3-Tipper.meshworld). Writes always go stock.
 Tournament menus (NEXT UP etc., vtable 0x4D83F0) always draw the race name
