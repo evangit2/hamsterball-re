@@ -1036,12 +1036,21 @@ __attribute__((used)) void diamond_spawn_medal_effects(DWORD results, DWORD app)
                 derivedCy = 0x63  + h * 0.5f;
             }
         }
-        /* PRIMARY: native weasel burst center (world coords, same transform as particles). */
-        g_ringCx = 227.0f; g_ringCy = 648.0f;
+        /* PRIMARY: sprite-derived center (same anchor+box the renderer uses
+         * for the trophy, so the burst coincides by construction). The old
+         * native-constant override (227,648) renders offscreen-bottom at
+         * 640x480 — misattributed constants. Native only as last resort. */
         if (derivedCx != 0.0f) {
-            trace_logf("[diamond] ring center NATIVE (227,648) r=74 vs sprite-derived (%.1f, %.1f) delta (%.1f, %.1f) — using NATIVE",
-                      derivedCx, derivedCy, derivedCx - 227.0f, derivedCy - 648.0f);
+            g_ringCx = derivedCx; g_ringCy = derivedCy;
+            trace_logf("[diamond] ring center SPRITE-DERIVED (%.1f, %.1f)",
+                       derivedCx, derivedCy);
+        } else if (g_vortexBoxW > 1.0f && g_vortexBoxH > 1.0f) {
+            g_ringCx = 0x208 + g_vortexBoxW * 0.5f;
+            g_ringCy = 0x63  + g_vortexBoxH * 0.5f;
+            trace_logf("[diamond] ring center FALLBACK-BOX (%.1f, %.1f)",
+                       g_ringCx, g_ringCy);
         } else {
+            g_ringCx = 227.0f; g_ringCy = 648.0f;
             trace_logf("[diamond] ring center NATIVE (227,648) r=74 (sprite unreadable)");
         }
     }
@@ -2257,6 +2266,8 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
     }
     else
         return;   /* no weasel texture -> can't composite; abort cycle */
+    vortex_gold_tex(gfx);   /* ensure built: the box fallback below reads it,
+                             * but on the live-texture path it doesn't exist yet */
     /* Live box unreadable (lazy slot was null at cycle start) -> take the
      * box from the file-loaded gold fallback sprite (same file, same ctor
      * -> same box). Without this the composite falls back to
@@ -3312,6 +3323,25 @@ static void __thiscall diamond_reveal_update(void *self) {
      *    white is baked by pixel control, so they would double-tint and fight
      *    the texture. We therefore call ONLY the composite vortex. */
     if (g_revealArmedVtbl) {
+        /* Delay click-to-continue until diamond+55: the skip latch drives the
+         * counter 10x/frame and a click would freeze straight past the reveal
+         * (port of the reveal_draw gate — that host is dead in this build). */
+        if (diamond_first_earn(results) &&
+            !IsBadReadPtr((void*)(results + RESULT_GOLD_MEDAL), 4) &&
+            !IsBadReadPtr((void*)(results + RESULT_CONTINUE), 4)) {
+            int gold = *(int*)(results + RESULT_GOLD_MEDAL);
+            int cont = *(int*)(results + RESULT_CONTINUE);
+            int desired = gold + WEASEL_WHITE_TOTAL + 55; /* 955+295=1250 */
+            if (cont < desired) {
+                static int logged_cont = 0;
+                *(int*)(results + RESULT_CONTINUE) = desired;
+                if (!logged_cont) {
+                    logged_cont = 1;
+                    trace_logf("[diamond] CONTINUE gate pushed %d -> %d (gold %d)",
+                               cont, desired, gold);
+                }
+            }
+        }
 #ifndef VORTEX_OFF
         diamond_vortex_tick(results);   /* composite: white-lerp + streaks in ONE texture */
 #endif
