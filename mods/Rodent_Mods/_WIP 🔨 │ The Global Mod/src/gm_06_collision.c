@@ -1101,10 +1101,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         *(int *)((char *)ball + 0x7F8) = 100;
     }
 
-    /* ── Odd: E:GROW (absorbed E:PIPEGROW) — grow + SAW1 arming + popout pop. */
+    /* ── Odd: E:GROW (absorbed E:PIPEGROW) — grow + popout pop. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_GROW)) && my_stricmp(name, "E:GROW") == 0) {
         if (g_BallGrow) g_BallGrow((int)ball);
-        if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
         /* Popout pop plays on the grow, not the branch (author call). */
             if (g_SoundPlay3D && app) {
                 DWORD snd = *(DWORD *)(app + 0x468);
@@ -1131,7 +1130,6 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     if (isPipeRandom || isChromeStart) {
       if (isPipeRandom) {
         if (g_BallGrow) g_BallGrow((int)ball);
-        if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
         /* Popout pop plays on the grow, not the branch (author call). */
             if (g_SoundPlay3D && app) {
                 DWORD snd = *(DWORD *)(app + 0x468);
