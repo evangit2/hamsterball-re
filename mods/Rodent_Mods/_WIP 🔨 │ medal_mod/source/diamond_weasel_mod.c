@@ -1852,8 +1852,7 @@ static void vortex_unmutate_gold(void) {
 /* Composite the current reveal frame into the scratch, then ensure our
  * sprite is swapped into ctx+0x37C. white t in [0,1]. */
 static void vortex_composite_render(DWORD results, float t, int frame) {
-    int w, h, x, y, cx, cy, i, wox, woy;
-    float wr;
+    int w, h, x, y, cx, cy, i;
     BYTE *buf;
     if (!g_vortexCaptured || g_vortexCaptW<=0 || g_vortexCaptH<=0) return;
     w = g_vortexCaptW; h = g_vortexCaptH;   /* canvas */
@@ -1877,7 +1876,6 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
     if (!buf) return;
     memset(buf, 0, (size_t)w*h*4);           /* transparent canvas */
     cx = w/2; cy = h/2;
-    wr  = VORTEX_TEX_WEASEL_R * (float)w;
     /* 1) weasel, lerped to white by t, drawn 1:1 CENTERED in the canvas.
      *    offset = (canvas - weasel)/2 so the sprite box (which maps the full
      *    canvas onto the weasel's footprint) centers the weasel in place. */
@@ -1905,14 +1903,9 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             }
         }
     }
-    /* 2) streaks in the annulus (outside the weasel), composited as
-     *    translucent white OVER the base pixels, and skipped wherever the
-     *    captured weasel pixel is opaque (exact test, not the old disk
-     *    approx whose corners covered the pedestal). Approved look:
-     *    thin white lines, slightly lifted opacity, never over the trophy. */
-    {
-        wox = (w - g_vortexWeaselW) / 2; woy = (h - g_vortexWeaselH) / 2;
-    }
+    /* 2) streaks run all the way to the CENTER, over the weasel, composited
+     *    as translucent white OVER the base pixels. No weasel skip, no disk
+     *    skip: the line ends at the middle (spent radii clamp at 0). */
     for (i = 0; i < VORTEX_MAX; i++) {
         Diamond_VortexP *p = &g_vortex[i];
         float L, ca, sa, ang;
@@ -1930,7 +1923,11 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             float x0=(float)cx+ca*r0, y0=(float)cy+sa*r0;
             float x1=(float)cx+ca*r1, y1=(float)cy+sa*r1;
             int steps=6, k, ox, oy;
-            if (r0 < wr && r1 < wr) continue;   /* fully inside weasel -> skip */
+            /* to the center: clamp spent radii at 0 so the line ends at
+             * the middle instead of stopping at the weasel edge. */
+            if (r0 < 0.0f) r0 = 0.0f;
+            if (r1 < 0.0f) r1 = 0.0f;
+            if (r0 <= 0.0f && r1 <= 0.0f) continue;
             for (k=0;k<=steps;k++){
                 float tt=(float)k/(float)steps;
                 float lx=x0+(x1-x0)*tt, ly=y0+(y1-y0)*tt;
@@ -1942,16 +1939,6 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                     for(oy=-1;oy<=1;oy++) for(ox=-1;ox<=1;ox++){
                         int px=ix+ox, py=iy+oy; BYTE *pix;
                         if(px<0||py<0||px>=w||py>=h) continue;
-                        /* skip where the captured weasel pixel is opaque
-                         * (exact test — the old disk approx covered the
-                         * pedestal corners, stamping streaks over them) */
-                        {
-                            int cxp = px - wox, cyp = py - woy;
-                            if (cxp >= 0 && cyp >= 0 && cxp < g_vortexWeaselW && cyp < g_vortexWeaselH) {
-                                const BYTE *cs = g_vortexCaptured + ((size_t)cyp*g_vortexWeaselW + cxp)*4;
-                                if (cs[3] || cs[0] || cs[1] || cs[2]) continue;
-                            }
-                        }
                         pix = buf + ((size_t)py*w + px)*4;
                         {
                             /* translucent white OVER (not opaque lerp — the
@@ -2353,11 +2340,9 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
 /* Advance one vortex streak (spiral-in + fade). Radii/stretch in TEXTURE
  * pixels (relative to captured width). Called every frame the cycle runs. */
 static void vortex_update_streak(Diamond_VortexP *p, int frame) {
-    float L;
     if (!p->active) return;
     p->r -= p->vr;                       /* inward pull */
-    L  = VORTEX_TEX_STRETCH * (float)g_vortexCaptW;
-    if (p->r - L <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }
+    if (p->r <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }   /* dies at the center */
     if (p->born < 13) {
         p->alpha = (BYTE)(p->born * 20);   /* full white by born 13 (old 17-ramp never got there: ~6-frame lives) */
     } else if (frame >= (int)VORTEX_FRAMES) {
