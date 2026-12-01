@@ -1030,7 +1030,8 @@ __attribute__((used)) void diamond_spawn_medal_effects(DWORD results, DWORD app)
     {
         float derivedCx = 0.0f, derivedCy = 0.0f;
         if (sprite && sprite > 0x10000 && !IsBadReadPtr((void*)(sprite + 0xC8), 8)) {
-            float w = *(float*)(sprite + 0xC8), h = *(float*)(sprite + 0xCC);
+            int iw4 = *(int*)(sprite + 0xC8), ih4 = *(int*)(sprite + 0xCC);
+            float w = (float)iw4, h = (float)ih4;
             if (w > 1.0f && h > 1.0f) {
                 derivedCx = 0x208 + w * 0.5f;
                 derivedCy = 0x63  + h * 0.5f;
@@ -1551,8 +1552,9 @@ static void vortex_compute_center(DWORD gfx, DWORD sprite) {
     if (!gfx) return;
     if (sprite) {
         if (!IsBadReadPtr((void*)(sprite + 0xC8), 8)) {
-            w = *(float*)(sprite + 0xC8);
-            h = *(float*)(sprite + 0xCC);
+            /* DWORD ints (renderer fild-loads them) */
+            w = (float)(*(int*)(sprite + 0xC8));
+            h = (float)(*(int*)(sprite + 0xCC));
         }
     }
     cxw = (float)VORTEX_WORLD_X + w * 0.5f;
@@ -1842,8 +1844,8 @@ static DWORD vortex_make_sprite(DWORD gfx, DWORD tex, float w, float h) {
         if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x4C), 4))
             *(DWORD*)(sp + 0x4C) = *(DWORD*)(g_goldSprite + 0x4C);
     }
-    *(float*)(sp + 0xC8) = w;                                  /* box w */
-    *(float*)(sp + 0xCC) = h;                                  /* box h */
+    *(DWORD*)(sp + 0xC8) = (DWORD)(w + 0.5f);                   /* box w (ints: renderer filds) */
+    *(DWORD*)(sp + 0xCC) = (DWORD)(h + 0.5f);                   /* box h */
     return (DWORD)sp;
 }
 /* Call vortex_make_sprite using the ORIGINAL weasel's draw box so our
@@ -2029,10 +2031,12 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                 if (!IsBadReadPtr((void*)(ctx + CTX_WEASEL), 4)) {
                     DWORD osp = *(DWORD*)(ctx + CTX_WEASEL);
                     if (osp && !IsBadReadPtr((void*)(osp + 0xC8), 8)) {
-                        float fw = *(float*)(osp + 0xC8), fh = *(float*)(osp + 0xCC);
+                        /* DWORD ints, not floats (see above) */
+                        int iw2 = *(int*)(osp + 0xC8), ih2 = *(int*)(osp + 0xCC);
+                        float fw = (float)iw2, fh = (float)ih2;
                         DWORD ovt = IsBadReadPtr((void*)osp, 4) ? 0 : *(DWORD*)osp;
-                        trace_logf("[vortex] arm-time box raw %.1f x %.1f (vt=%08X)",
-                                   fw, fh, ovt);
+                        trace_logf("[vortex] arm-time box raw %d x %d (vt=%08X)",
+                                   iw2, ih2, ovt);
                         if ((g_vortexBoxW <= 1.0f || g_vortexBoxH <= 1.0f) &&
                             fw > 1.0f && fh > 1.0f && fw < 10000.0f && fh < 10000.0f) {
                             g_vortexBoxW = fw; g_vortexBoxH = fh;
@@ -2263,8 +2267,12 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
             }
             if (sp && !IsBadReadPtr((void*)(sp + 0xC8), 8) &&
                 !IsBadReadPtr((void*)sp, 4) && *(DWORD*)sp == 0x4D8F84) {
-                float fw = *(float*)(sp + 0xC8), fh = *(float*)(sp + 0xCC);
-                if (fw > 1.0f && fh > 1.0f) { g_vortexBoxW = fw; g_vortexBoxH = fh; }
+                /* Box is DWORD ints (renderer fild-loads them at 0x45D346/
+                 * 0x45D361) — a float read decodes 256 as denormal ~0. */
+                int iw = *(int*)(sp + 0xC8), ih = *(int*)(sp + 0xCC);
+                if (iw > 1 && ih > 1 && iw < 10000 && ih < 10000) {
+                    g_vortexBoxW = (float)iw; g_vortexBoxH = (float)ih;
+                }
             }
         }
     }
@@ -2302,10 +2310,11 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
      * way off-screen (vanishes until disarm). */
     if ((g_vortexBoxW <= 1.0f || g_vortexBoxH <= 1.0f) && g_goldSprite &&
         !IsBadReadPtr((void*)(g_goldSprite + 0xC8), 8)) {
-        float fw = *(float*)(g_goldSprite + 0xC8), fh = *(float*)(g_goldSprite + 0xCC);
+        int iw3 = *(int*)(g_goldSprite + 0xC8), ih3 = *(int*)(g_goldSprite + 0xCC);
+        float fw = (float)iw3, fh = (float)ih3;
         if (fw > 1.0f && fh > 1.0f && fw < 10000.0f && fh < 10000.0f) {
             g_vortexBoxW = fw; g_vortexBoxH = fh;
-            trace_logf("[vortex] box from gold fallback %.1f x %.1f", fw, fh);
+            trace_logf("[vortex] box from gold fallback %d x %d", iw3, ih3);
         }
     }
     /* The composite CANVAS is the weasel x VORTEX_CANVAS_SCALE (weasel drawn
@@ -2557,8 +2566,8 @@ __attribute__((used)) int diamond_trophy_swap(DWORD results) {
                  * lands exactly where the weasel was (fixes slight offset
                  * vs the file-ctor default box). */
                 if (g_vortexBoxW > 1.0f && g_vortexBoxH > 1.0f) {
-                    *(float*)(sp + 0xC8) = g_vortexBoxW;
-                    *(float*)(sp + 0xCC) = g_vortexBoxH;
+                    *(DWORD*)(sp + 0xC8) = (DWORD)(g_vortexBoxW + 0.5f);
+                    *(DWORD*)(sp + 0xCC) = (DWORD)(g_vortexBoxH + 0.5f);
                 }
             }
         }
