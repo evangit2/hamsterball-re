@@ -20,6 +20,12 @@ What it does
 - Outbound: S1 warp points (time_warp's pattern, same offsets) — WARP(name)
   full-size LOAD, WARPMINI(name) mini leg (double on spawn). 25u proximity,
   one LOAD per board. No event planes.
+- Inbound default: S1 RETURN(name[,spawn]) — the level declares its own
+  exit. Win here -> native LOAD of that race (natural start; the spawn
+  number is parsed, stored and logged, dynamic spots come later).
+  Name space = display/short/tag/levelN/slot (Dizzy Race, dizzy, 4,
+  Warm-Up...), case-insensitive. Precedence: N:GOAL(name) file >
+  RETURN slot > static hub. Size carries as-is (warp-like).
 
 Dynamic hub: N:GOAL(name) (rig-proven 2026-12-01)
 - Author N:GOAL(levelname) anywhere (secret goals welcome, several per

@@ -23,7 +23,11 @@
  *   OUTBOUND: S1 warp points (time_warp's pattern, same offsets): WARP(name)
  *   fires a direct full-size LOAD, WARPMINI(name) a mini leg (double on
  *   spawn; the hub return halves). 25u proximity, one LOAD per board.
- *   No event planes, no fade phases in v01.
+ *   No event planes.
+ *   INBOUND DEFAULT: S1 RETURN(name[,spawn]) - the level declares its own
+ *   exit (win -> native LOAD of that race, natural start; spawn# parsed +
+ *   logged, dynamic spots later). Precedence: N:GOAL(name) file >
+ *   RETURN slot > static hub. Size carries (warp-like).
  *
  *   DYNAMIC HUB (C): N:GOAL(name) routes through slot 1 (rig-proven).
  *   Memory census: the parser truncates MB names to bare "N:GOAL" (all
@@ -114,7 +118,10 @@ static int g_restored = 0;
 static char g_hubFile[256] = { 0 }; /* N:GOAL(name) target: Levels\<name>.MESHWORLD */
 static int g_hubArmed = 0;        /* dynamic hub armed: LOAD slot 1 + redirect file */
 static DWORD g_dceSeenBoard = 0;   /* DCE-side one-save-per-board edge */
-static DWORD g_warpSeenBoard = 0;  /* one warp LOAD per board edge */
+static DWORD g_warpSeenBoard = 0;   /* one warp LOAD per board edge */
+static DWORD g_retSeenBoard = 0;    /* RETURN scan runs once per board */
+static int g_retSlot = 0;           /* this level's RETURN race (0 = none) */
+static int g_retSpawn = 0;          /* RETURN spawn# (parsed, deferred) */
 
 static int g_hubSlot = 1;          /* hub_return.txt HUB_SLOT, default Warm-Up slot */
 static int g_pendingLevel = 0;     /* >0 = LOAD this race index on next tick */
@@ -228,7 +235,136 @@ static int findRaceIndex(const char *levelName) {
     }
     return -1;
 }
+/* ---- S1 RETURN(name[,spawn]) -> race slot (native LOAD, no swap) ----
+ * The level declares its own exit: win here -> LOAD that race (natural
+ * start; the spawn number is parsed, stored and logged, dynamic spots
+ * come later). Name space = race display/short/tag/levelN/slot number,
+ * case-insensitive, trailing " Race" stripped, unicode dashes folded:
+ *   RETURN(Dizzy Race,3) / RETURN(dizzy) / RETURN(4) / RETURN(Warm-Up)
+ * Precedence at a win: N:GOAL(name) file (touch-specific) > RETURN slot
+ * (level default) > hub_return.txt slot (static hub). Size carries as-is
+ * (warp-like); only hub returns halve. */
+static int parse_return_args(const char *inner, char *raceOut, int raceCap, int *spawnOut) {
+    const char *comma;
+    int len;
+    *spawnOut = 0;
+    comma = strchr(inner, ',');
+    if (comma) {
+        *spawnOut = atoi(comma + 1);
+        len = (int)(comma - inner);
+    } else {
+        len = (int)strlen(inner);
+    }
+    while (len > 0 && (inner[len - 1] == ' ' || inner[len - 1] == '\t')) len--;
+    while (len > 0 && (*inner == ' ' || *inner == '\t')) { inner++; len--; }
+    if (len <= 0 || len >= raceCap) return -1;
+    memcpy(raceOut, inner, len);
+    raceOut[len] = 0;
+    return 0;
+}
+static int findRaceSlot(const char *race) {
+    /* normalize: UTF-8 en/em/hyphen dashes -> '-', strip trailing " race" */
+    char tmp[64];
+    int i, n = 0;
+    size_t L;
+    for (i = 0; race[i] && n < (int)sizeof(tmp) - 1; ) {
+        /* unsigned: plain (char)0x80 never == 0x80 (rig-harness caught) */
+        unsigned char c0 = (unsigned char)race[i];
+        unsigned char c1 = (unsigned char)race[i + 1];
+        unsigned char c2 = (unsigned char)race[i + 2];
+        if (c0 == 0xE2 && ((c1 == 0x80 && c2 >= 0x90 && c2 <= 0x94) ||
+                           (c1 == 0x88 && c2 == 0x92))) {
+            tmp[n++] = '-'; i += 3;
+        } else {
+            tmp[n++] = race[i++];
+        }
+    }
+    tmp[n] = 0;
+    while (n > 0 && (tmp[n - 1] == ' ' || tmp[n - 1] == '\t')) tmp[--n] = 0;
+    L = strlen(tmp);
+    if (L > 5 && _strnicmp(tmp + L - 5, " race", 5) == 0) {
+        tmp[L - 5] = 0;
+        n = (int)(L - 5);
+        while (n > 0 && (tmp[n - 1] == ' ' || tmp[n - 1] == '\t')) tmp[--n] = 0;
+    }
+    if (!tmp[0]) return -1;
+    return findRaceIndex(tmp);
+}
 
+/* S1 RETURN scan: same live-S1 walk as the warp scan (presence only,
+ * no proximity - the whole level declares one exit). First valid
+ * RETURN per board wins; unknown race names log and keep scanning. */
+static void scan_return_node(DWORD board) {
+    DWORD meshWorld, section3, nodeCount, nodeDataArray, entry;
+    const char *name;
+    int i;
+    if (board == g_retSeenBoard) return;
+    if (IsBadReadPtr((void*)(board + BOARD_MESHWORLD_PTR), 4)) return;
+    meshWorld = *(DWORD*)((char*)board + BOARD_MESHWORLD_PTR);
+    if (!meshWorld || IsBadReadPtr((void*)meshWorld, 0x1000)) return;
+    section3 = *(DWORD*)((char*)meshWorld + MW_SECTION3_PTR);
+    if (!section3 || IsBadReadPtr((void*)section3, 0x1000)) return;
+    nodeCount = *(DWORD*)((char*)section3 + MW_NODELIST_COUNT);
+    nodeDataArray = *(DWORD*)((char*)section3 + MW_NODELIST_DATA);
+    if (nodeCount <= 0 || nodeCount > 1000) return;
+    if (!nodeDataArray || IsBadReadPtr((void*)nodeDataArray, nodeCount * 4)) return;
+    for (i = 0; i < (int)nodeCount; i++) {
+        const char *start, *end;
+        char inner[64], race[64];
+        int len, slot, spawn;
+        entry = *(DWORD*)((char*)nodeDataArray + i * 4);
+        if (!entry || IsBadReadPtr((void*)entry, 16)) continue;
+        name = *(const char**)((char*)entry);
+        if (!name || IsBadReadPtr(name, 64)) continue;
+        if (_strnicmp(name, "RETURN(", 7) != 0) continue;
+        start = name + 7;
+        end = strchr(start, ')');
+        if (!end) continue;
+        len = (int)(end - start);
+        if (len <= 0 || len >= (int)sizeof(inner)) continue;
+        strncpy(inner, start, len);
+        inner[len] = 0;
+        if (parse_return_args(inner, race, sizeof(race), &spawn) != 0) continue;
+        slot = findRaceSlot(race);
+        if (slot < 1 || slot > 15) {
+            diag_logf("RETURN unknown race=%s (ignored)", race);
+            continue;
+        }
+        g_retSeenBoard = board;
+        g_retSlot = slot;
+        g_retSpawn = spawn;
+        diag_logf("RETURN race=%s slot=%d spawn=%d (native LOAD; spawn# deferred, natural start)",
+                  race, slot, spawn);
+        return;
+    }
+    g_retSeenBoard = board;   /* none on this board: stay silent */
+}
+
+/* Win-destination scheduler, shared by tournament DONE and TT dismiss:
+ * N:GOAL(name) file (touch-specific) > RETURN slot (level default) >
+ * static hub slot. Dyn/static hub returns halve on spawn (g_returning);
+ * RETURN carries size as-is (warp-like, g_returning=0). */
+static void schedule_win_destination(const char *why) {
+    if (g_hubFile[0]) {
+        g_pendingLevel = 1;
+        g_returning = 1;
+        g_hubExit = 0;
+        swap_root_in();   /* dyn target over root before slot-1 LOAD */
+        diag_logf("RETURN %s: dyn file=%s swap over root, LOAD 1 next tick",
+                  why, g_hubFile);
+    } else if (g_retSlot >= 1 && g_retSlot <= 15) {
+        g_pendingLevel = g_retSlot;
+        g_returning = 0;
+        g_hubExit = 0;
+        diag_logf("RETURN %s: race slot=%d spawn=%d (native LOAD, natural start)",
+                  why, g_retSlot, g_retSpawn);
+    } else {
+        g_pendingLevel = g_hubSlot;
+        g_returning = 1;
+        g_hubExit = 0;
+        diag_logf("RETURN %s: static hub slot=%d", why, g_hubSlot);
+    }
+}
 /* S1 warp-point scan (time_warp's pattern, verbatim offsets).
  * WARP(LevelName) = full-size warp (no transform, same as time_warp).
  * WARPMINI(LevelName) = mini leg (double on spawn; the hub return halves).
@@ -351,6 +487,7 @@ static void tick_handler(void) {
     }
 
     scan_warp_nodes(board, ball);
+    scan_return_node(board);
 
     /* Destination resolution (every frame while a SAVE is pending without
      * a hub file): the game repaired the name to bare N:GOAL, so match
@@ -676,6 +813,8 @@ static void learn_level_file(DWORD board) {
     DWORD mw;
     char path[MAX_PATH];
     g_fgoalN = 0;
+    g_retSlot = 0;
+    g_retSpawn = 0;
     g_learnArmed = 0;
     g_goalSeenBoard = 0;
     if (IsBadReadPtr((void*)(board + BOARD_MESHWORLD_PTR), 4)) return;
@@ -1243,11 +1382,7 @@ static int __cdecl results_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
         app = *(DWORD*)APP_PTR;
         mode = app ? *(DWORD*)(app + 0x23C) : 0;
         if (mode == 1 && !g_pendingLevel) {
-            g_pendingLevel = g_hubFile[0] ? 1 : g_hubSlot;
-            g_returning = 1;
-            g_hubExit = 0;
-            swap_root_in();   /* dyn target over root before slot-1 LOAD */
-            diag_logf("RETURN TT: hub=%d swap=%d file=%s next tick", g_pendingLevel, g_swapped, g_hubFile);
+            schedule_win_destination("TT");
         }
     }
     return 0;
@@ -1313,12 +1448,7 @@ static int __cdecl menu_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
     diag_logf("MENU fire obj=%08X armed=%d save=%.2f", obj, g_armed, g_savedRadius);
     (void)a1; (void)a2; (void)a3;
     if (g_armed) {
-        /* Dynamic hub (N:GOAL(name)) goes through slot 1 with the file
-         * redirect; static hub uses hub_return.txt's slot. */
-        g_pendingLevel = g_hubFile[0] ? 1 : g_hubSlot;
-        g_returning = 1;
-        g_hubExit = 0;
-        swap_root_in();   /* dyn target over root before slot-1 LOAD */
+        schedule_win_destination("armed: DONE swallowed");
         diag_logf("RETURN armed: DONE swallowed, hub=%d swap=%d file=%s next tick (save=%.2f)",
                   g_pendingLevel, g_swapped, g_hubFile, g_savedRadius);
         return 1;
