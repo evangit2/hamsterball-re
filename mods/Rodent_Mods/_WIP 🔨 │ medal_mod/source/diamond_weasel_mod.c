@@ -1879,8 +1879,8 @@ static DWORD vortex_make_sprite_box(DWORD gfx, DWORD tex) {
 /* Composite the current reveal frame into the scratch, then ensure our
  * sprite is swapped into ctx+0x37C. white t in [0,1]. */
 static void vortex_composite_render(DWORD results, float t, int frame) {
-    int w, h, x, y, cx, cy, i;
-    float wr, wr2;
+    int w, h, x, y, cx, cy, i, wox, woy;
+    float wr;
     BYTE *buf;
     if (!g_vortexCaptured || g_vortexCaptW<=0 || g_vortexCaptH<=0) return;
     w = g_vortexCaptW; h = g_vortexCaptH;   /* canvas */
@@ -1905,7 +1905,6 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
     memset(buf, 0, (size_t)w*h*4);           /* transparent canvas */
     cx = w/2; cy = h/2;
     wr  = VORTEX_TEX_WEASEL_R * (float)w;
-    wr2 = wr*wr;
     /* 1) weasel, lerped to white by t, drawn 1:1 CENTERED in the canvas.
      *    offset = (canvas - weasel)/2 so the sprite box (which maps the full
      *    canvas onto the weasel's footprint) centers the weasel in place. */
@@ -1933,8 +1932,14 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             }
         }
     }
-    /* 2) streaks in the annulus (outside weasel disk), alpha treated as
-     *    white additive on top of the base (already-white-lerped) pixels */
+    /* 2) streaks in the annulus (outside the weasel), composited as
+     *    translucent white OVER the base pixels, and skipped wherever the
+     *    captured weasel pixel is opaque (exact test, not the old disk
+     *    approx whose corners covered the pedestal). Approved look:
+     *    thin white lines, slightly lifted opacity, never over the trophy. */
+    {
+        wox = (w - g_vortexWeaselW) / 2; woy = (h - g_vortexWeaselH) / 2;
+    }
     for (i = 0; i < VORTEX_MAX; i++) {
         Diamond_VortexP *p = &g_vortex[i];
         float L, ca, sa, ang;
@@ -1960,23 +1965,31 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                 float lx=x0+(x1-x0)*tt, ly=y0+(y1-y0)*tt;
                 int a=(k<=steps/2)?a0:a1;
                 if (a<=0) continue;
+                a = (a*8)/5; if (a > 255) a = 255;   /* approved opacity lift */
                 {
                     int ix=(int)lx, iy=(int)ly;
                     for(oy=-1;oy<=1;oy++) for(ox=-1;ox<=1;ox++){
                         int px=ix+ox, py=iy+oy; BYTE *pix;
                         if(px<0||py<0||px>=w||py>=h) continue;
-                        /* skip the weasel disk entirely (no streaks over it) */
+                        /* skip where the captured weasel pixel is opaque
+                         * (exact test — the old disk approx covered the
+                         * pedestal corners, stamping streaks over them) */
                         {
-                            float dx=(float)(px-cx), dy=(float)(py-cy);
-                            if (dx*dx+dy*dy < wr2) continue;
+                            int cxp = px - wox, cyp = py - woy;
+                            if (cxp >= 0 && cyp >= 0 && cxp < g_vortexWeaselW && cyp < g_vortexWeaselH) {
+                                const BYTE *cs = g_vortexCaptured + ((size_t)cyp*g_vortexWeaselW + cxp)*4;
+                                if (cs[3] || cs[0] || cs[1] || cs[2]) continue;
+                            }
                         }
                         pix = buf + ((size_t)py*w + px)*4;
                         {
-                            unsigned aa=(unsigned)a;
-                            pix[0]=(BYTE)(pix[0]+((255-pix[0])*aa>>8));
-                            pix[1]=(BYTE)(pix[1]+((255-pix[1])*aa>>8));
-                            pix[2]=(BYTE)(pix[2]+((255-pix[2])*aa>>8));
-                            pix[3]=0xFF;
+                            /* translucent white OVER (not opaque lerp — the
+                             * old pix[3]=0xFF made dim stamps dark grey) */
+                            unsigned aa=(unsigned)a, inv=255-aa;
+                            pix[0]=(BYTE)((255*aa + pix[0]*inv + 127)/255);
+                            pix[1]=(BYTE)((255*aa + pix[1]*inv + 127)/255);
+                            pix[2]=(BYTE)((255*aa + pix[2]*inv + 127)/255);
+                            pix[3]=(BYTE)(aa + (pix[3]*inv + 127)/255);
                         }
                     }
                 }
