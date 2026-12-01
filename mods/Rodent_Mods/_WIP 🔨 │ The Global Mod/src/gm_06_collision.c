@@ -1101,9 +1101,15 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         *(int *)((char *)ball + 0x7F8) = 100;
     }
 
-    /* ── Odd: E:GROW ── */
+    /* ── Odd: E:GROW (absorbed E:PIPEGROW) — grow + SAW1 arming + popout pop. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_GROW)) && my_stricmp(name, "E:GROW") == 0) {
         if (g_BallGrow) g_BallGrow((int)ball);
+        if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
+        /* Popout pop plays on the grow, not the branch (author call). */
+            if (g_SoundPlay3D && app) {
+                DWORD snd = *(DWORD *)(app + 0x468);
+                if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)ball + 0x164), *(float *)((char *)ball + 0x168), *(float *)((char *)ball + 0x16C), 1.0f);
+            }
     }
 
     /* ── Odd: E:DROPLIFT — null-guarded: no DROPPER/bare-LIFTER S1 built
@@ -1115,15 +1121,15 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             g_DropLiftActivate(droper);
     }
 
-    /* ── Odd: E:PIPERANDOM split into three planes ──
-     * Legacy E:PIPERANDOM runs all three parts (stock Odd unchanged);
-     * each new plane runs its part only (presence-gated, absent = no-op). */
+    /* ── Odd: legacy E:PIPERANDOM (stock Odd unchanged) + E:CHROMESTART ──
+     * Legacy E:PIPERANDOM runs all three native parts (grow, chrome
+     * arming, RNG pipe branch). E:GROW (above) runs the grow part;
+     * E:CHROMESTART runs the chrome-arming part. (E:PIPEBRANCH retired —
+     * branch lives only in legacy now.) */
     int isPipeRandom = (*(BYTE*)((char*)ext + COLL_FLAG_PIPERANDOM)) && my_stricmp(name, "E:PIPERANDOM") == 0;
-    int isPipeGrow = (*(BYTE*)((char*)ext + COLL_FLAG_PIPEGROW)) && my_stricmp(name, "E:PIPEGROW") == 0;
-    int isPipeChrome = (*(BYTE*)((char*)ext + COLL_FLAG_PIPECHROME)) && my_stricmp(name, "E:PIPECHROME") == 0;
-    int isPipeBranch = (*(BYTE*)((char*)ext + COLL_FLAG_PIPEBRANCH)) && my_stricmp(name, "E:PIPEBRANCH") == 0;
-    if (isPipeRandom || isPipeGrow || isPipeChrome || isPipeBranch) {
-      if (isPipeRandom || isPipeGrow) {
+    int isChromeStart = (*(BYTE*)((char*)ext + COLL_FLAG_CHROMESTART)) && my_stricmp(name, "E:CHROMESTART") == 0;
+    if (isPipeRandom || isChromeStart) {
+      if (isPipeRandom) {
         if (g_BallGrow) g_BallGrow((int)ball);
         if (difficulty != 0) *(BYTE *)((char *)ext + UNI_SAW1_OBJ) = 1;
         /* Popout pop plays on the grow, not the branch (author call). */
@@ -1132,7 +1138,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)ball + 0x164), *(float *)((char *)ball + 0x168), *(float *)((char *)ball + 0x16C), 1.0f);
             }
       }
-      if (isPipeRandom || isPipeChrome) {
+      if (isPipeRandom || isChromeStart) {
         /* Chrome-ball arming — native OddBoard_CollisionHandler E:PIPERANDOM
          * (Ghidra-verified 2026-09-11): difficulty != 0 -> board+0x4370 = 1,
          * and board+0x4370 IS the Odd BadBall spawn flag (dword-idx 0x10DC
@@ -1151,7 +1157,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             if (BoardHasOffset(board, 0x4370, 1)) *(BYTE *)((char *)board + 0x4370) = 1;
         }
         }
-        if (isPipeRandom || isPipeBranch) {
+        if (isPipeRandom) {
         /* Random pipe selection */
         if (g_CPUIDRNG && g_AthenaHashTableLookup) {
             /* Native inits a stack list, feeds it to the hash lookup, and
