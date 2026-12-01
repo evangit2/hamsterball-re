@@ -2567,14 +2567,22 @@ __attribute__((used)) void diamond_trophy_restore(DWORD results) {
     g_trophySwapResults = 0; g_trophySwapActive = 0;
 }
 
-/* Forget an armed trophy swap WITHOUT writing anything back. Use when the
- * results object changed: the stored ctx belongs to a dead screen, so the
- * restore write would be a use-after-free (or clobber a reused ctx). The old
- * screen is gone — there is nothing to restore. (2026-10-26) */
+/* Forget an armed trophy swap when the results object changed. The slot is
+ * App-global (ctx is always App, never a dead screen), so the write-back is
+ * still required — otherwise the diamond leaks into the next race. (The old
+ * no-write premise was wrong for this slot; 2026-12-01.) */
 __attribute__((used)) void diamond_trophy_forget(void) {
+    /* NOTE: ctx here is always App (0x4FD680), which OUTLIVES every results
+     * screen — the old no-write premise ("dead screen, nothing to restore")
+     * is wrong for this slot. Without the write-back the diamond leaks into
+     * the next race's App+0x37C and shows even on slow runs. Restore it. */
     if (!g_trophySwapActive) return;
-    trace_logf("[diamond] TROPHY-SWAP forget (no write; ctx=%08X dead screen)",
-               g_trophySwapCtx);
+    if (g_trophySwapCtx && g_trophySwapCtx > 0x10000 &&
+        !IsBadReadPtr((void*)(g_trophySwapCtx + CTX_WEASEL), 4)) {
+        *(volatile DWORD*)(g_trophySwapCtx + CTX_WEASEL) = g_trophySwapOrig;
+    }
+    trace_logf("[diamond] TROPHY-SWAP forget+restore ctx=%08X restore=%08X",
+               g_trophySwapCtx, g_trophySwapOrig);
     g_trophySwapCtx = 0; g_trophySwapOrig = 0;
     g_trophySwapResults = 0; g_trophySwapActive = 0;
 }
