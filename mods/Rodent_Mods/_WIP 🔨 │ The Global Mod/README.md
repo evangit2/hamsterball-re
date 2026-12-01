@@ -124,13 +124,20 @@ What it drives: display name replaces the slot race title in-race
 (0x4F7080/0x4F7148); Bonus/Medal times overwrite the RaceData.xml values
 for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding).
 Timer color drives the level color (board+0x1508, the HUD timer/target
-source, priority Timer > Banner > Name). Banner Color replaces the yellow
-ready/set/go line (0x41B76C call hook, alpha kept). Name Color replaces the
-white banner title text (0x41B7E0 call hook). Both hooks are 5-for-5 call
-rewrites with verify-or-skip and restore on detach; stock yellow/white return
-when the race has no color. Menu lists re-read RaceFiles plus each folder
-file whenever tourney icons load (max once per 2s), so opening the TT menu
-picks up edits without a restart.
+source, priority Timer > Banner > Name, re-applied after Board_Setup which
+heap-dups the title and rewrites 0x1508 from slot stock). It also tints the
+timer digits + TARGET label/number: a white-gated wrapper on all 26 HUD
+color-struct sites plus scan-and-tint entry hooks on the two text renderers
+(only all-white triples match, alpha untouched). Banner Color replaces the
+yellow ready/set/go line (0x41B76C call hook, alpha kept). Name Color
+replaces the white banner title text (0x41B7E0 call hook). All hooks are
+verify-or-skip with restore on detach; stock colors return when the race has
+no color. UI Text Color drives the TT detail-pane selected name (0x451410
+hook). TT list rows follow each slot's Timer Color (15 row-color sites mapped
+in slot order); row TEXT strings are hardcoded in the exe, so Display Name
+shows in the race banner/title instead of the list. Menu lists re-read
+RaceFiles plus each folder file whenever tourney icons load (max once per
+2s), so opening the TT menu picks up edits without a restart.
 
 Folder siblings (no config): Music.mo3 in the folder replaces
 music/music.mo3 while that race is loaded (in-race gated, menu music stays

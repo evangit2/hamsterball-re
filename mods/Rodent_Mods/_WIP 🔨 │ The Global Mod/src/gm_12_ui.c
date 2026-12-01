@@ -66,6 +66,9 @@ typedef struct {
 
 static UiData g_uiCache[16];
 static int g_uiValid[16] = {0};
+/* TT-list row colors per slot (non-static: MinGW asm refs need the symbol). */
+float g_rowRGB[16][3];
+int g_hasRow[16];
 /* Menu detail text colors (defined at file end, used by Ui_RefreshAll). */
 static float g_uiTextRGB[16][3];
 static int g_hasUIText[16];
@@ -268,6 +271,12 @@ void Ui_RefreshAll(void) {
             g_uiTextRGB[slot][2] = u.uiText[2];
             g_hasUIText[slot] = 1;
         } else g_hasUIText[slot] = 0;
+        if (u.hasTimerColor) {
+            g_rowRGB[slot][0] = u.timerColor[0];
+            g_rowRGB[slot][1] = u.timerColor[1];
+            g_rowRGB[slot][2] = u.timerColor[2];
+            g_hasRow[slot] = 1;
+        } else g_hasRow[slot] = 0;
     }
     /* Patch menu tables to cached strings (verify-before-write). */
     {
@@ -467,6 +476,8 @@ void Ui_ApplyRace(void *board, int raceIndex) {
     /* Banner-line + title-text globals for the ready/set/go banner hooks. */
     Ui_SetRaceColors(u->hasBannerColor ? u->bannerColor : 0, u->hasBannerColor,
                      u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
+    /* HUD text (timer digits + TARGET label/number) follows Timer Color. */
+    Ui_SetHudText(u->hasTimerColor ? u->timerColor : 0, u->hasTimerColor);
 }
 
 /* ── Banner-line + title-text colors (ready/set/go banner) ──
@@ -486,6 +497,228 @@ int g_hasBannerRGB = 0;
 float g_nameRGB[3] = {0,0,0};
 int g_hasNameRGB = 0;
 DWORD g_colorFn = 0; /* absolute 0x453150 (g_moduleBase + 0x53150) */
+
+float g_hudTextRGB[3] = {0,0,0};
+int g_hasHudText = 0;
+void *g_digitBack = 0;
+static unsigned char g_digitOrig[7];
+static int g_digitSaved = 0;
+static const unsigned char g_wantDigit[7] = {0x6A,0xFF,0x68,0x00,0x95,0x4C,0x00};
+void *g_fontBack = 0;
+static unsigned char g_fontOrig[7];
+static int g_fontSaved = 0;
+static const unsigned char g_wantFont[7] = {0x6A,0xFF,0x68,0x30,0x91,0x4C,0x00};
+
+void Ui_SetHudText(float *rgb, int has) {
+    { char lg[96]; wsprintfA(lg, "Ui hudtext has=%d", has); Gm_LogSkip(lg); }
+    if (has && rgb) {
+        g_hudTextRGB[0] = rgb[0]; g_hudTextRGB[1] = rgb[1]; g_hudTextRGB[2] = rgb[2];
+        g_hasHudText = 1;
+    } else g_hasHudText = 0;
+}
+
+/* Scan-and-tint core: at a text-renderer entry, walk outer-frame dwords
+ * [entry esp+0x20 .. +0x48] for the first run of 3 consecutive white floats
+ * (0.75 or 1.0 -- the game's stock HUD text color) and replace with the
+ * race Timer Color. Self-adapting: works for every caller frame layout
+ * (the digit renderer and the font renderer inherit colors at different
+ * offsets). Only all-white triples match, so positions/pointers/tags can
+ * never false-positive; alpha slot untouched; bounded loop always ends. */
+#define HUD_SCAN_TINT \
+        "pushal\n\t" \
+        "movl _g_hasHudText, %%eax\n\t" \
+        "testl %%eax, %%eax\n\t" \
+        "jz 9f\n\t" \
+        "leal 0x40(%%esp), %%esi\n\t" \
+        "movl $9, %%ecx\n\t" \
+        "8:\n\t" \
+        "movl (%%esi), %%eax\n\t" \
+        "cmpl $0x3F400000, %%eax\n\t" \
+        "je 0f\n\t" \
+        "cmpl $0x3F800000, %%eax\n\t" \
+        "jne 7f\n\t" \
+        "0:\n\t" \
+        "movl 4(%%esi), %%eax\n\t" \
+        "cmpl $0x3F400000, %%eax\n\t" \
+        "je 0f\n\t" \
+        "cmpl $0x3F800000, %%eax\n\t" \
+        "jne 7f\n\t" \
+        "0:\n\t" \
+        "movl 8(%%esi), %%eax\n\t" \
+        "cmpl $0x3F400000, %%eax\n\t" \
+        "je 0f\n\t" \
+        "cmpl $0x3F800000, %%eax\n\t" \
+        "jne 7f\n\t" \
+        "0:\n\t" \
+        "movl _g_hudTextRGB, %%eax\n\t" \
+        "movl %%eax, (%%esi)\n\t" \
+        "movl _g_hudTextRGB+4, %%eax\n\t" \
+        "movl %%eax, 4(%%esi)\n\t" \
+        "movl _g_hudTextRGB+8, %%eax\n\t" \
+        "movl %%eax, 8(%%esi)\n\t" \
+        "7:\n\t" \
+        "addl $4, %%esi\n\t" \
+        "decl %%ecx\n\t" \
+        "jnz 8b\n\t" \
+        "9:\n\t" \
+        "popal\n\t"
+
+__attribute__((naked)) static void Hook_DigitText(void) {
+    __asm__ __volatile__(
+        HUD_SCAN_TINT
+        "pushl $0xFFFFFFFF\n\t"
+        "pushl $0x4C9500\n\t"
+        "jmpl *_g_digitBack\n\t"
+        ::: "memory");
+}
+
+__attribute__((naked)) static void Hook_FontText(void) {
+    __asm__ __volatile__(
+        HUD_SCAN_TINT
+        "pushl $0xFFFFFFFF\n\t"
+        "pushl $0x4C9130\n\t"
+        "jmpl *_g_fontBack\n\t"
+        ::: "memory");
+}
+
+/* White-struct blanket: every 0x453150 color-struct call in the HUD build
+ * function routes through one shared wrapper. It overwrites a1-a3 with the
+ * race Timer Color ONLY when all three currently read white-ish (0.75/1.0)
+ * -- stock HUD text (timer digits, TARGET label/number, countdown) -- and
+ * passes everything else (banner yellow, blot level color, panels, black
+ * shadows) through untouched. One hook covers all sites, including text
+ * draws whose exact call site was never individually mapped. */
+__attribute__((naked)) static void Hook_WhiteStruct(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "movl _g_hasHudText, %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl 8(%%esp), %%eax\n\t"
+        "cmpl $0x3F400000, %%eax\n\t"
+        "je 0f\n\t"
+        "cmpl $0x3F800000, %%eax\n\t"
+        "jne 1f\n\t"
+        "0:\n\t"
+        "movl 12(%%esp), %%eax\n\t"
+        "cmpl $0x3F400000, %%eax\n\t"
+        "je 0f\n\t"
+        "cmpl $0x3F800000, %%eax\n\t"
+        "jne 1f\n\t"
+        "0:\n\t"
+        "movl 16(%%esp), %%eax\n\t"
+        "cmpl $0x3F400000, %%eax\n\t"
+        "je 0f\n\t"
+        "cmpl $0x3F800000, %%eax\n\t"
+        "jne 1f\n\t"
+        "0:\n\t"
+        "movl _g_hudTextRGB, %%eax\n\t"
+        "movl %%eax, 8(%%esp)\n\t"
+        "movl _g_hudTextRGB+4, %%eax\n\t"
+        "movl %%eax, 12(%%esp)\n\t"
+        "movl _g_hudTextRGB+8, %%eax\n\t"
+        "movl %%eax, 16(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_colorFn\n\t"
+        ::: "memory");
+}
+
+/* All 0x453150 call sites in the HUD build fn (0x41Bxxx-0x41Cxxx), except
+ * the banner line/title (dedicated hooks). Verified static on test_env exe. */
+static DWORD g_whiteSites[] = {
+    0x41B7C3, 0x41B9D8, 0x41BA77, 0x41BA9C, 0x41BAD6, 0x41BAF3,
+    0x41BB61, 0x41BB86, 0x41BBC3, 0x41BBE0, 0x41BD10, 0x41BD5D,
+    0x41BDEA, 0x41BEB8, 0x41BEF6, 0x41BF1E, 0x41BF95, 0x41C058,
+    0x41C14E, 0x41C171, 0x41C1FA, 0x41C355, 0x41C386, 0x41C3CD,
+    0x41C40D, 0x41C496
+};
+
+
+
+/* --- TT race-list row colors ---
+ * The TT list builder (0x42EE80+) emits one 0x453150 color-struct call per
+ * row, then the row string + 0x4497F0 add-item. Static verification on the
+ * test_env exe (fixed base): 15 name-carrying sites in slot order 1..15,
+ * each preceded by float pushes (rows 2-15: 4x push-imm; row 1 has an extra
+ * movb between pushes and call but identical stack args). Stock RGB:
+ * row1 (1,0.75,1) pink, row2 (1,0.75,0.25) orange, row3 (0.75,0.75,1) pale,
+ * rows 4-15 (0.65,0.65,0.65) locked gray. Each wrapper overwrites a1-a3
+ * with that slot's Timer Color when present, else stock passthrough. */
+#define DEF_ROW_HOOK(n) \
+__attribute__((naked)) static void Hook_Row##n(void) { \
+    __asm__ __volatile__( \
+        "pushl %%eax\n\t" \
+        "movl _g_hasRow+" #n "*4, %%eax\n\t" \
+        "testl %%eax, %%eax\n\t" \
+        "jz 1f\n\t" \
+        "movl _g_rowRGB+" #n "*12, %%eax\n\t" \
+        "movl %%eax, 8(%%esp)\n\t" \
+        "movl _g_rowRGB+" #n "*12+4, %%eax\n\t" \
+        "movl %%eax, 12(%%esp)\n\t" \
+        "movl _g_rowRGB+" #n "*12+8, %%eax\n\t" \
+        "movl %%eax, 16(%%esp)\n\t" \
+        "1:\n\t" \
+        "popl %%eax\n\t" \
+        "jmpl *_g_colorFn\n\t" \
+        ::: "memory"); \
+}
+DEF_ROW_HOOK(1)
+DEF_ROW_HOOK(2)
+DEF_ROW_HOOK(3)
+DEF_ROW_HOOK(4)
+DEF_ROW_HOOK(5)
+DEF_ROW_HOOK(6)
+DEF_ROW_HOOK(7)
+DEF_ROW_HOOK(8)
+DEF_ROW_HOOK(9)
+DEF_ROW_HOOK(10)
+DEF_ROW_HOOK(11)
+DEF_ROW_HOOK(12)
+DEF_ROW_HOOK(13)
+DEF_ROW_HOOK(14)
+DEF_ROW_HOOK(15)
+
+static void Ui_PatchJmp7(DWORD site, void *wrapper, const char *tag,
+                          const unsigned char *want, unsigned char *save, int *saved,
+                          void **back) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)site;
+    DWORD oldP;
+    int k;
+    if (!g_moduleBase) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 7)) return;
+    if (p[0]==0xE9 && p[5]==0x90 && p[6]==0x90 &&
+        (DWORD)p+5+*(DWORD*)(p+1)==(DWORD)wrapper) return; /* already hooked */
+    for (k = 0; k < 7; k++) if (p[k] != want[k]) return; /* unknown bytes */
+    memcpy(save, p, 7); *saved = 1;
+    *back = (void*)(site + 7);
+    if (!VirtualProtect(p, 7, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    p[0]=0xE9; *(DWORD*)(p+1)=(DWORD)wrapper-((DWORD)p+5); p[5]=0x90; p[6]=0x90;
+    VirtualProtect(p,7,oldP,&oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 7);
+    { char lg[128]; wsprintfA(lg, "Ui %s hook at 0x%08X", tag, site); DebugLog(lg); }
+}
+
+static void Ui_RestoreJmp7(DWORD site, const char *tag, void *wrapper,
+                            unsigned char *save, int *saved) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)site;
+    DWORD oldP;
+    (void)tag;
+    if (!*saved) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 7)) return;
+    if (p[0]!=0xE9 || p[5]!=0x90 || p[6]!=0x90) return;
+    if ((DWORD)p+5+*(DWORD*)(p+1)!=(DWORD)wrapper) return;
+    if (!VirtualProtect(p, 7, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    memcpy(p, save, 7);
+    VirtualProtect(p,7,oldP,&oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 7);
+    *saved = 0;
+}
+
 
 __attribute__((naked)) static void Hook_BannerLine(void) {
     __asm__ __volatile__(
@@ -524,6 +757,10 @@ __attribute__((naked)) static void Hook_BannerTitle(void) {
 }
 
 static void Hook_MenuName(void);
+static void Hook_DigitText(void);
+static void Hook_WhiteStruct(void);
+static void Ui_InstallWhiteHooks(void);
+static void Ui_RestoreWhiteHooks(void);
 
 static void Ui_PatchCall(DWORD site, void *wrapper, const char *tag) {
     MEMORY_BASIC_INFORMATION mbi;
@@ -561,7 +798,17 @@ static void Ui_RestoreCall(DWORD site, const char *tag) {
     if (p[0] != 0xE8) return;
     {
         DWORD cur = (DWORD)p + 5 + *(DWORD *)(p + 1);
-        if (cur != (DWORD)Hook_BannerLine && cur != (DWORD)Hook_BannerTitle && cur != (DWORD)Hook_MenuName) return;
+        if (cur != (DWORD)Hook_BannerLine && cur != (DWORD)Hook_BannerTitle
+            && cur != (DWORD)Hook_MenuName
+            && cur != (DWORD)Hook_Row1 && cur != (DWORD)Hook_Row2
+            && cur != (DWORD)Hook_Row3 && cur != (DWORD)Hook_Row4
+            && cur != (DWORD)Hook_Row5 && cur != (DWORD)Hook_Row6
+            && cur != (DWORD)Hook_Row7 && cur != (DWORD)Hook_Row8
+            && cur != (DWORD)Hook_Row9 && cur != (DWORD)Hook_Row10
+            && cur != (DWORD)Hook_Row11 && cur != (DWORD)Hook_Row12
+            && cur != (DWORD)Hook_Row13 && cur != (DWORD)Hook_Row14
+            && cur != (DWORD)Hook_Row15
+            && cur != (DWORD)Hook_WhiteStruct) return;
     }
     if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
     *(DWORD *)(p + 1) = want - ((DWORD)p + 5);
@@ -573,12 +820,62 @@ void Ui_InstallBannerHooks(void) {
     Ui_PatchCall(0x41B76C, Hook_BannerLine, "banner-line");
     Ui_PatchCall(0x41B7E0, Hook_BannerTitle, "banner-title");
     Ui_PatchCall(0x451410, Hook_MenuName, "menu-name");
+    Ui_PatchJmp7(0x409B90, Hook_DigitText, "digit-text",
+                   g_wantDigit, g_digitOrig, &g_digitSaved, &g_digitBack);
+    Ui_PatchJmp7(0x4013A0, Hook_FontText, "font-text",
+                   g_wantFont, g_fontOrig, &g_fontSaved, &g_fontBack);
+    Ui_InstallWhiteHooks();
+    Ui_PatchCall(0x42EE9D, Hook_Row1, "ttrow01");
+    Ui_PatchCall(0x42EED7, Hook_Row2, "ttrow02");
+    Ui_PatchCall(0x42EF11, Hook_Row3, "ttrow03");
+    Ui_PatchCall(0x42EF94, Hook_Row4, "ttrow04");
+    Ui_PatchCall(0x42F00E, Hook_Row5, "ttrow05");
+    Ui_PatchCall(0x42F088, Hook_Row6, "ttrow06");
+    Ui_PatchCall(0x42F108, Hook_Row7, "ttrow07");
+    Ui_PatchCall(0x42F182, Hook_Row8, "ttrow08");
+    Ui_PatchCall(0x42F1F9, Hook_Row9, "ttrow09");
+    Ui_PatchCall(0x42F27C, Hook_Row10, "ttrow10");
+    Ui_PatchCall(0x42F2F6, Hook_Row11, "ttrow11");
+    Ui_PatchCall(0x42F370, Hook_Row12, "ttrow12");
+    Ui_PatchCall(0x42F3F3, Hook_Row13, "ttrow13");
+    Ui_PatchCall(0x42F46D, Hook_Row14, "ttrow14");
+    Ui_PatchCall(0x42F4E1, Hook_Row15, "ttrow15");
+}
+
+static void Ui_InstallWhiteHooks(void) {
+    unsigned i;
+    for (i = 0; i < sizeof(g_whiteSites)/sizeof(g_whiteSites[0]); i++)
+        Ui_PatchCall(g_whiteSites[i], Hook_WhiteStruct, "hudwhite");
+}
+
+static void Ui_RestoreWhiteHooks(void) {
+    unsigned i;
+    for (i = 0; i < sizeof(g_whiteSites)/sizeof(g_whiteSites[0]); i++)
+        Ui_RestoreCall(g_whiteSites[i], "hudwhite");
 }
 
 void Ui_RestoreBannerHooks(void) {
     Ui_RestoreCall(0x41B76C, "banner-line");
     Ui_RestoreCall(0x41B7E0, "banner-title");
     Ui_RestoreCall(0x451410, "menu-name");
+    Ui_RestoreJmp7(0x409B90, "digit-text", Hook_DigitText, g_digitOrig, &g_digitSaved);
+    Ui_RestoreJmp7(0x4013A0, "font-text", Hook_FontText, g_fontOrig, &g_fontSaved);
+    Ui_RestoreWhiteHooks();
+    Ui_RestoreCall(0x42EE9D, "ttrow01");
+    Ui_RestoreCall(0x42EED7, "ttrow02");
+    Ui_RestoreCall(0x42EF11, "ttrow03");
+    Ui_RestoreCall(0x42EF94, "ttrow04");
+    Ui_RestoreCall(0x42F00E, "ttrow05");
+    Ui_RestoreCall(0x42F088, "ttrow06");
+    Ui_RestoreCall(0x42F108, "ttrow07");
+    Ui_RestoreCall(0x42F182, "ttrow08");
+    Ui_RestoreCall(0x42F1F9, "ttrow09");
+    Ui_RestoreCall(0x42F27C, "ttrow10");
+    Ui_RestoreCall(0x42F2F6, "ttrow11");
+    Ui_RestoreCall(0x42F370, "ttrow12");
+    Ui_RestoreCall(0x42F3F3, "ttrow13");
+    Ui_RestoreCall(0x42F46D, "ttrow14");
+    Ui_RestoreCall(0x42F4E1, "ttrow15");
 }
 
 /* ── Menu-fresh throttle: menus load tourney PNGs at construction, which is
@@ -607,7 +904,23 @@ void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN) {
 void Ui_ClearRaceColors(void) {
     g_hasBannerRGB = 0;
     g_hasNameRGB = 0;
+    g_hasHudText = 0;
 }
+
+/* --- HUD text color (timer digits + TARGET label/number) ---
+ * The "Target:" label is drawn via 0x4013A0 after a white RGBA
+ * (0.75, 0.75, 1.0, alpha) struct built at 0x41BF1E (call 0x453150) --
+ * same convention as the banner hooks, so the same wrapper shape works.
+ * The timer digits go through the font-text renderer 0x409B90, which
+ * builds its color structs from INHERITED outer-frame slots
+ * (outer [esp+0x2C..0x38] == entry [esp+0x30..0x3C]). Those hold the
+ * white (1,1,1 or 0.75,0.75,1) text color. Hook_DigitText entry-patches
+ * 0x409B90 (7-byte JMP cave: the first 7 bytes are push -1 / push imm32,
+ * re-executed in the wrapper) and overwrites the RGB slots ONLY when
+ * they currently read white -- anything else passes through untouched,
+ * so a wrong frame guess can never corrupt positions or pointers.
+ * Both hooks are gated on g_hasHudText (Timer Color present for the
+ * loaded race); cleared on AdvanceRace/quit with the other globals. */
 
 /* ── TT menu detail-name color (UI Text Color) ──
  * The TT detail pane builds a white RGBA (1,1,1,1) struct at 0x451410 then

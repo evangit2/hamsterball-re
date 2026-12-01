@@ -49,6 +49,7 @@ void Ui_RestoreBannerHooks(void);
 void Ui_EnsureFresh(void);
 void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN);
 void Ui_ClearRaceColors(void);
+void Ui_SetHudText(float *rgb, int has);
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)
