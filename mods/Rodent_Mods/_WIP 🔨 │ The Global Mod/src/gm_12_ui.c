@@ -68,6 +68,8 @@ static UiData g_uiCache[16];
 static int g_uiValid[16] = {0};
 /* TT-list row colors per slot (non-static: MinGW asm refs need the symbol). */
 float g_rowRGB[16][3];
+static float g_nameSlotRGB[16][3];
+static int g_hasNameSlot[16];
 int g_hasRow[16];
 /* Menu detail text colors (defined at file end, used by Ui_RefreshAll). */
 static float g_uiTextRGB[16][3];
@@ -243,6 +245,71 @@ static const char *Ui_Basename(const char *p) {
 
 /* Non-static entry points (forward-declared in gm_00_core.c). */
 
+/* ── TT row TEXT from Display Name ──
+ * Each TT list row pushes its hardcoded name VA right after its color-struct
+ * call (push font, push name-VA, draw). Redirect that push's imm32 to the
+ * slot's live Display Name buffer (g_uiNameBuf, shared with board+0x29B4 and
+ * the name table). Stock VA restored when the slot has no display name.
+ * Shape verified per site (E8->builder, 68, 68); unknown layouts skipped. */
+static DWORD g_rowSites[15] = {
+    0x42EE9D, 0x42EED7, 0x42EF11, 0x42EF94, 0x42F00E,
+    0x42F088, 0x42F108, 0x42F182, 0x42F1F9, 0x42F27C,
+    0x42F2F6, 0x42F370, 0x42F3F3, 0x42F46D, 0x42F4E1
+};
+static DWORD g_rowStockStr[15] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+static int g_rowStrSaved = 0;
+
+static void Ui_RefreshRowText(void) {
+    int i;
+    DWORD expectBuilder = g_moduleBase ? g_moduleBase + 0x53150 : 0x453150;
+    if (!g_rowStrSaved) {
+        for (i = 0; i < 15; i++) {
+            unsigned char *q = (unsigned char *)g_rowSites[i];
+            MEMORY_BASIC_INFORMATION mbi;
+            g_rowStockStr[i] = 0;
+            if (!VirtualQuery(q, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) continue;
+            if (IsBadReadPtr(q, 15)) continue;
+            if (q[0] != 0xE8) continue;
+            if ((DWORD)q + 5 + *(DWORD*)(q + 1) != expectBuilder) continue;
+            if (q[5] != 0x68 || q[10] != 0x68) continue;
+            {
+                DWORD va = *(DWORD*)(q + 11);
+                if (IsBadReadPtr((void*)va, 4)) continue;
+                g_rowStockStr[i] = va;
+            }
+        }
+        g_rowStrSaved = 1;
+    }
+    for (i = 0; i < 15; i++) {
+        unsigned char *q = (unsigned char *)g_rowSites[i];
+        DWORD want;
+        DWORD oldP;
+        if (!g_rowStockStr[i]) continue;
+        want = (g_uiValid[i + 1] && g_uiCache[i + 1].hasDisplay)
+             ? (DWORD)g_uiNameBuf[i + 1] : g_rowStockStr[i];
+        if (*(DWORD*)(q + 11) == want) continue;
+        if (!VirtualProtect(q + 11, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
+        *(DWORD*)(q + 11) = want;
+        VirtualProtect(q + 11, 4, oldP, &oldP);
+        FlushInstructionCache(GetCurrentProcess(), q + 11, 4);
+    }
+}
+
+static void Ui_RestoreRowText(void) {
+    int i;
+    if (!g_rowStrSaved) return;
+    for (i = 0; i < 15; i++) {
+        unsigned char *q = (unsigned char *)g_rowSites[i];
+        DWORD oldP;
+        if (!g_rowStockStr[i]) continue;
+        if (*(DWORD*)(q + 11) == g_rowStockStr[i]) continue;
+        if (!VirtualProtect(q + 11, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
+        *(DWORD*)(q + 11) = g_rowStockStr[i];
+        VirtualProtect(q + 11, 4, oldP, &oldP);
+        FlushInstructionCache(GetCurrentProcess(), q + 11, 4);
+    }
+}
+
 void Ui_RefreshAll(void) {
     int slot;
     LoadRaceFiles();
@@ -271,14 +338,18 @@ void Ui_RefreshAll(void) {
             g_uiTextRGB[slot][2] = u.uiText[2];
             g_hasUIText[slot] = 1;
         } else g_hasUIText[slot] = 0;
-        if (u.hasUIText) {
-            g_rowRGB[slot][0] = u.uiText[0];
-            g_rowRGB[slot][1] = u.uiText[1];
-            g_rowRGB[slot][2] = u.uiText[2];
+        if (u.hasNameColor) {
+            g_rowRGB[slot][0] = u.nameColor[0];
+            g_rowRGB[slot][1] = u.nameColor[1];
+            g_rowRGB[slot][2] = u.nameColor[2];
             g_hasRow[slot] = 1;
-        } else g_hasRow[slot] = 0;
+            g_nameSlotRGB[slot][0] = u.nameColor[0];
+            g_nameSlotRGB[slot][1] = u.nameColor[1];
+            g_nameSlotRGB[slot][2] = u.nameColor[2];
+            g_hasNameSlot[slot] = 1;
+        } else { g_hasRow[slot] = 0; g_hasNameSlot[slot] = 0; }
     }
-    /* Patch menu tables to cached strings (verify-before-write). */
+/* Patch menu tables to cached strings (verify-before-write). */
     {
         DWORD *nameTbl = (DWORD *)0x4F7080;
         DWORD *descTbl = (DWORD *)0x4F7148;
@@ -318,6 +389,7 @@ void Ui_RefreshAll(void) {
             }
         }
     }
+    Ui_RefreshRowText();
     {
         char lg[128]; int n = 0, s;
         for (s = 1; s <= 15; s++) if (g_uiValid[s]) n++;
@@ -476,10 +548,11 @@ void Ui_ApplyRace(void *board, int raceIndex) {
     /* Banner-line + title-text globals for the ready/set/go banner hooks. */
     Ui_SetRaceColors(u->hasBannerColor ? u->bannerColor : 0, u->hasBannerColor,
                      u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
-    /* HUD text (banner title + timer digits + TARGET) follows Name Color,
-     * so blot (Timer), banner line (Banner), text (Name) and menu (UI Text)
-     * are four independent knobs. */
-    Ui_SetHudText(u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
+    /* Timer digits + TARGET label/number follow UI Text Color.
+     * Names (banner title, TT rows, detail name) follow Name Color, so
+     * blot (Timer), banner line (Banner), HUD text (UI Text) and names
+     * (Name) are four independent knobs. */
+    Ui_SetHudText(u->hasUIText ? u->uiText : 0, u->hasUIText);
 }
 
 /* ── Banner-line + title-text colors (ready/set/go banner) ──
@@ -878,6 +951,7 @@ void Ui_RestoreBannerHooks(void) {
     Ui_RestoreCall(0x42F3F3, "ttrow13");
     Ui_RestoreCall(0x42F46D, "ttrow14");
     Ui_RestoreCall(0x42F4E1, "ttrow15");
+    Ui_RestoreRowText();
 }
 
 /* ── Menu-fresh throttle: menus load tourney PNGs at construction, which is
@@ -924,11 +998,11 @@ void Ui_ClearRaceColors(void) {
  * Both hooks are gated on g_hasHudText (Timer Color present for the
  * loaded race); cleared on AdvanceRace/quit with the other globals. */
 
-/* ── TT menu detail-name color (UI Text Color) ──
+/* ── TT menu detail-name color (Name Color) ──
  * The TT detail pane builds a white RGBA (1,1,1,1) struct at 0x451410 then
  * draws the selected race name (GetLevelName 0x4264A0 reads [profile+8] as
  * the 0-based index). Hook rewrites that CALL rel32 to our wrapper, which
- * asks Ui_MenuTextRGB() for the selected race's UI Text Color and swaps the
+ * asks Ui_MenuTextRGB() for the selected race's Name Color and swaps the
  * RGB slots. Stock white when absent. Same 5-for-5 verify-or-skip pattern. */
 
 float *Ui_MenuTextRGB(void) {
@@ -945,8 +1019,8 @@ float *Ui_MenuTextRGB(void) {
     if (!profile || IsBadReadPtr((void*)profile, 12)) return 0;
     idx = *(int*)((char*)profile + 8);
     if (idx < 0 || idx > 14) return 0;
-    if (!g_uiValid[idx + 1] || !g_hasUIText[idx + 1]) return 0;
-    return g_uiTextRGB[idx + 1];
+    if (!g_uiValid[idx + 1] || !g_hasNameSlot[idx + 1]) return 0;
+    return g_nameSlotRGB[idx + 1];
 }
 
 __attribute__((naked)) static void Hook_MenuName(void) {
