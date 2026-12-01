@@ -917,6 +917,9 @@ __attribute__((naked)) static void Hook_BannerTitle(void) {
 static void Hook_MenuName(void);
 static void Spawn_InstallHook(void);
 static void Spawn_RestoreHook(void);
+static void Spawn_InstallHook2(void);
+static void Spawn_RestoreHook2(void);
+int Spawn_Check11(void *board, int group, unsigned b0, unsigned b1, unsigned b2);
 static void Hook_DigitText(void);
 static void Hook_WhiteStruct(void);
 static void Ui_InstallWhiteHooks(void);
@@ -986,6 +989,7 @@ void Ui_InstallBannerHooks(void) {
                    g_wantFont, g_fontOrig, &g_fontSaved, &g_fontBack);
     Ui_InstallWhiteHooks();
     Spawn_InstallHook();
+    Spawn_InstallHook2();
     Ui_PatchCall(0x42EE9D, Hook_Row1, "ttrow01");
     Ui_PatchCall(0x42EED7, Hook_Row2, "ttrow02");
     Ui_PatchCall(0x42EF11, Hook_Row3, "ttrow03");
@@ -1017,6 +1021,7 @@ static void Ui_RestoreWhiteHooks(void) {
 
 void Ui_RestoreBannerHooks(void) {
     Spawn_RestoreHook();
+    Spawn_RestoreHook2();
     Ui_RestoreCall(0x41B76C, "banner-line");
     Ui_RestoreCall(0x41B7E0, "banner-title");
     Ui_RestoreCall(0x451410, "menu-name");
@@ -1245,4 +1250,126 @@ static void Spawn_RestoreHook(void) {
     VirtualProtect(p, 5, oldP, &oldP);
     FlushInstructionCache(GetCurrentProcess(), p, 5);
     g_spawnSaved = 0;
+}
+
+/* -- Spawn round-1-miss fallback (ALL slots) --
+ * Site 0x41C68A (6B: mov eax,[edi+0x878]) sits right after round 1's
+ * START<g>-<i> lookup+copy. If group == 1 (min(count,2)) and the pos
+ * buffer is still all zeros, round 1 found nothing: re-execute the
+ * stolen mov, push the RNG args and enter the native 2-x roll at
+ * 0x41C729 (the slot branch tail -- for non-{5,11,12,14} slots this is
+ * reached fresh, which is exactly the wanted "1-1 else 2-x" rule).
+ * Otherwise restore and continue at 0x41C690. */
+static unsigned char g_spawnOrig2[6];
+static int g_spawnSaved2 = 0;
+/* non-static: MinGW file-scope asm cannot reference C statics. */
+void *g_spawnRound2 = 0;
+
+/* Returns 0 = native path, 1 = START1-1 copied to g_spawnOut (asm moves
+ * it to the pos slot), 2 = take the native 2-x RNG roll (round 1 found
+ * nothing and group == 1, i.e. no usable spawn yet). */
+int Spawn_Check11(void *board, int group, unsigned b0, unsigned b1, unsigned b2) {
+    typedef void *(__fastcall *LookupFn)(void *reg, void *edx0, void *out,
+                                         const char *name, unsigned char *flag);
+    LookupFn fn;
+    void *reg;
+    int g = (group < 2) ? group : 2; /* native min(count,2) at 0x41C637 */
+    int empty = ((b0 | b1 | b2) == 0);
+    if (!board || !g_spawnLookup) return 0;
+    if (IsBadReadPtr(board, 4)) return 0;
+    reg = *(void **)((char *)board + 0x8AC);
+    if (IsBadReadPtr(reg, 4)) return 0;
+    g_spawnFlag = 0;
+    g_spawnOut[0] = g_spawnOut[1] = g_spawnOut[2] = 0.0f;
+    fn = (LookupFn)g_spawnLookup;
+    fn(reg, 0, g_spawnOut, g_spawnName, &g_spawnFlag);
+    if (g_spawnFlag == 1) {
+        char lg[96]; wsprintfA(lg, "Spawn: START1-1 found (round1 group=%d)", g);
+        DebugLog(lg); Gm_LogSkip(lg);
+        return 1;
+    }
+    if (g == 1 && empty) {
+        char lg[96]; wsprintfA(lg, "Spawn: no START1-1, native 2-x roll");
+        DebugLog(lg); Gm_LogSkip(lg);
+        return 2;
+    }
+    { char lg[128]; wsprintfA(lg, "Spawn: keep round1 (group=%d buf=%s)", g,
+        empty ? "empty" : "full");
+      DebugLog(lg); Gm_LogSkip(lg); }
+    return 0;
+}
+
+__attribute__((naked)) static void Cave_SpawnMiss(void) {
+    __asm__ __volatile__(
+        "pushfl\n\t"
+        "pushal\n\t"
+        "pushl 64(%%esp)\n\t"
+        "pushl 60(%%esp)\n\t"
+        "pushl 56(%%esp)\n\t"
+        "pushl 46(%%esp)\n\t"
+        "pushl %%edi\n\t"
+        "call _Spawn_Check11\n\t"
+        "addl $20, %%esp\n\t"
+        "cmpl $2, %%eax\n\t"
+        "je 2f\n\t"
+        "cmpl $1, %%eax\n\t"
+        "jne 1f\n\t"
+        "popal\n\t"
+        "popfl\n\t"
+        "movl 0x878(%%edi), %%eax\n\t"
+        "pushl $0\n\t"
+        "movl $_g_spawnName, %%eax\n\t"
+        "jmpl *_g_spawnTail\n\t"
+        "1:\n\t"
+        "popal\n\t"
+        "popfl\n\t"
+        "movl 0x878(%%edi), %%eax\n\t"
+        "jmpl *_g_spawnRound2\n\t"
+        "2:\n\t"
+        "popal\n\t"
+        "popfl\n\t"
+        "movl 0x878(%%edi), %%eax\n\t"
+        "pushl $0\n\t"
+        "pushl $2\n\t"
+        "movl $0x4F7360, %%ecx\n\t"
+        "jmpl *_g_spawnNative\n\t"
+        ::: "memory");
+}
+
+static void Spawn_InstallHook2(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)0x41C68A;
+    static const unsigned char want[6] = {0x8B,0x87,0x78,0x08,0x00,0x00};
+    DWORD oldP;
+    int k;
+    if (!g_moduleBase) return;
+    if (g_spawnSaved2) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 6)) return;
+    if (p[0]==0xE9 && (DWORD)p+5+*(DWORD*)(p+1)==(DWORD)Cave_SpawnMiss) return;
+    for (k = 0; k < 6; k++) if (p[k] != want[k]) return;
+    memcpy(g_spawnOrig2, p, 6); g_spawnSaved2 = 1;
+    g_spawnRound2 = (void *)0x41C690;
+    if (!g_spawnNative) g_spawnNative = (void *)0x41C729;
+    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &oldP)) { g_spawnSaved2 = 0; return; }
+    p[0]=0xE9; *(DWORD*)(p+1)=(DWORD)Cave_SpawnMiss-((DWORD)p+5); p[5]=0x90;
+    VirtualProtect(p, 6, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 6);
+    { char lg[128]; wsprintfA(lg, "Ui spawnmiss hook at 0x%08X", 0x41C68A); DebugLog(lg); }
+}
+
+static void Spawn_RestoreHook2(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned char *p = (unsigned char *)0x41C68A;
+    DWORD oldP;
+    if (!g_spawnSaved2) return;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(p, 6)) return;
+    if (p[0]!=0xE9 || p[5]!=0x90) return;
+    if ((DWORD)p+5+*(DWORD*)(p+1)!=(DWORD)Cave_SpawnMiss) return;
+    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    memcpy(p, g_spawnOrig2, 6);
+    VirtualProtect(p, 6, oldP, &oldP);
+    FlushInstructionCache(GetCurrentProcess(), p, 6);
+    g_spawnSaved2 = 0;
 }
