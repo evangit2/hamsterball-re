@@ -1853,7 +1853,6 @@ static void vortex_unmutate_gold(void) {
  * sprite is swapped into ctx+0x37C. white t in [0,1]. */
 static void vortex_composite_render(DWORD results, float t, int frame) {
     int w, h, x, y, cx, cy, i, wox, woy;
-    float wr;
     BYTE *buf;
     if (!g_vortexCaptured || g_vortexCaptW<=0 || g_vortexCaptH<=0) return;
     w = g_vortexCaptW; h = g_vortexCaptH;   /* canvas */
@@ -1877,7 +1876,6 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
     if (!buf) return;
     memset(buf, 0, (size_t)w*h*4);           /* transparent canvas */
     cx = w/2; cy = h/2;
-    wr  = VORTEX_TEX_WEASEL_R * (float)w;
     /* 1) weasel, lerped to white by t, drawn 1:1 CENTERED in the canvas.
      *    offset = (canvas - weasel)/2 so the sprite box (which maps the full
      *    canvas onto the weasel's footprint) centers the weasel in place. */
@@ -1905,10 +1903,10 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             }
         }
     }
-    /* 2) streaks in the annulus (outside the weasel), composited as
-     *    translucent white OVER the base pixels, and skipped wherever the
-     *    captured weasel pixel is opaque (exact test). End-of-life fade
-     *    dissolves each spoke as its tip reaches the weasel. */
+    /* 2) streaks fly to the CENTER but render BEHIND the trophy: any pixel
+     *    where the captured weasel is opaque is skipped, so spokes slide
+     *    behind the body instead of painting over it. End-of-life fade
+     *    dissolves each spoke as its tip arrives. */
     {
         wox = (w - g_vortexWeaselW) / 2; woy = (h - g_vortexWeaselH) / 2;
     }
@@ -1929,7 +1927,7 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             float x0=(float)cx+ca*r0, y0=(float)cy+sa*r0;
             float x1=(float)cx+ca*r1, y1=(float)cy+sa*r1;
             int steps=6, k, ox, oy;
-            if (r0 < wr && r1 < wr) continue;   /* fully inside weasel -> skip */
+            /* no disk stop: spokes continue behind the body to the center */
             for (k=0;k<=steps;k++){
                 float tt=(float)k/(float)steps;
                 float lx=x0+(x1-x0)*tt, ly=y0+(y1-y0)*tt;
@@ -2355,7 +2353,7 @@ static void vortex_update_streak(Diamond_VortexP *p, int frame) {
     p->r -= p->vr;                       /* inward pull */
     L  = VORTEX_TEX_STRETCH * (float)g_vortexCaptW;
     cf = VORTEX_TEX_CENTER_FADE * (float)g_vortexCaptW;
-    if (p->r - L <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }
+    if (p->r <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }   /* dies at the center, behind the body */
     if (p->born < 13) {
         p->alpha = (BYTE)(p->born * 20);   /* full white by born 13 (old 17-ramp never got there: ~6-frame lives) */
     } else if (frame >= (int)VORTEX_FRAMES) {
