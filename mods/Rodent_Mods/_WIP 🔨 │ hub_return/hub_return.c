@@ -83,6 +83,7 @@ static HMODULE g_bassReal = NULL;
 static char g_modDir[MAX_PATH] = { 0 };
 
 static float g_savedRadius = 0.0f;   /* 0 = no save pending */
+static float g_spawnSize = 0.0f;    /* ball size right after spawn transform */
 static DWORD g_lastBoard = 0;
 static int g_restored = 0;
 static DWORD g_dceSeenBoard = 0;   /* DCE-side one-save-per-board edge */
@@ -92,6 +93,7 @@ static int g_hubSlot = 1;          /* hub_return.txt HUB_SLOT, default Warm-Up s
 static int g_pendingLevel = 0;     /* >0 = LOAD this race index on next tick */
 static int g_returning = 0;        /* LOAD was a hub return: halve on spawn */
 static int g_hubExit = 0;          /* LOAD was a hub exit: double on spawn */
+static int g_legMini = 0;         /* the current leg is a mini one (WARPMINI) */
 static int g_armed = 0;            /* results-dismiss seen with a win: DONE goes home */
 
 #define HOOK_TICK            0x0046C1F1
@@ -244,6 +246,7 @@ static void scan_warp_nodes(DWORD board, DWORD ball) {
         g_warpSeenBoard = board;
         g_pendingLevel = idx;
         g_hubExit = mini ? 1 : 0;
+        g_legMini = mini;
         g_returning = 0;
         diag_logf("WARP point level=%s race=%d mini=%d", levelName, idx, mini);
         return;
@@ -287,12 +290,19 @@ static void tick_handler(void) {
 
     /* Level start: transform the carried size for hub legs, then consume
      * the pending save exactly once and hand off. No save pending after
-     * transform = do nothing (game runs size normally). */
+     * transform = do nothing (game runs size normally). Leaving a mini
+     * race defaults to mini: the return halves ONLY if the win size still
+     * matches the spawn size; a win at a different size carries as-is. */
     if (!g_restored) {
         g_restored = 1;
         if (g_returning && g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
-            g_savedRadius /= MINI_MULT;
-            diag_logf("MINI return: halved to %.2f", g_savedRadius);
+            if (g_legMini && g_spawnSize > 0.0f && g_savedRadius == g_spawnSize) {
+                g_savedRadius /= MINI_MULT;
+                diag_logf("MINI return: halved to %.2f", g_savedRadius);
+            } else {
+                diag_logf("MINI return: win size %.2f kept (spawn was %.2f mini=%d)", g_savedRadius, g_spawnSize, g_legMini);
+            }
+            g_legMini = 0;   /* leg closed at the hub door */
         }
         if (g_hubExit && g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
             g_savedRadius *= MINI_MULT;
@@ -302,6 +312,7 @@ static void tick_handler(void) {
         g_hubExit = 0;
         if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
             float spd = g_savedRadius / 5.2f;   /* the game's line: 13->2.5, 26->5.0, 52->10.0 */
+            g_spawnSize = g_savedRadius;        /* remember for the return-half check */
             *(float*)(ball + BALL_RADIUS) = g_savedRadius;
             *(float*)(ball + BALL_SPEEDMULT) = spd;
             diag_logf("RESTORE radius=%.2f speed=%.1f consumed", g_savedRadius, spd);
