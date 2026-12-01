@@ -125,10 +125,10 @@ What it drives: display name replaces the slot race title in-race
 for that race (board+0x2998/94/A0/A4/A8, native 9 + sec*100 medal encoding).
 Timer color drives the level color (board+0x1508, the HUD timer/target
 source, priority Timer > Banner > Name, re-applied after Board_Setup which
-heap-dups the title and rewrites 0x1508 from slot stock). Names follow Name Color (banner title, TT rows, TT detail name); the
-timer digits + TARGET label/number follow UI Text Color -- so blot
+heap-dups the title and rewrites 0x1508 from slot stock). Names follow Name Color (TT rows, TT detail name); the
+timer digits + TARGET label/number + banner title follow UI Text Color -- so blot
 (Timer), banner line (Banner), HUD text (UI Text) and names (Name) are
-four independent knobs. TT row TEXT comes from each slot's Display Name
+four independent knobs (banner title matches the timer/target text). TT row TEXT comes from each slot's Display Name
 (the row's name-string push is redirected to the live buffer, stock
 restored when absent). Mechanically: a white-gated wrapper on all 26 HUD
 color-struct sites plus scan-and-tint entry hooks on the two text renderers

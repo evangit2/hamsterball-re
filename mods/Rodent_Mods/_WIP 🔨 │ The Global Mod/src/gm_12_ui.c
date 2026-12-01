@@ -476,7 +476,7 @@ int Ui_TryMenuPng(const char *req, char *out) {
     Ui_EnsureFresh();
     if (!req || !req[0]) return 0;
     b = Ui_Basename(req);
-    if (my_strnicmp(b, "tourney-", 8) != 0) return 0;
+    if (my_strnicmp(b, "tourney-", 8) != 0 && my_strnicmp(b, "practice-", 9) != 0) return 0;
     for (slot = 1; slot <= 15; slot++) {
         if (my_stricmp(b, g_stockTourneyPng[slot]) != 0) continue;
         {
@@ -879,14 +879,14 @@ __attribute__((naked)) static void Hook_BannerLine(void) {
 __attribute__((naked)) static void Hook_BannerTitle(void) {
     __asm__ __volatile__(
         "pushl %%eax\n\t"
-        "movl _g_hasNameRGB, %%eax\n\t"
+        "movl _g_hasHudText, %%eax\n\t"
         "testl %%eax, %%eax\n\t"
         "jz 1f\n\t"
-        "movl _g_nameRGB, %%eax\n\t"
+        "movl _g_hudTextRGB, %%eax\n\t"
         "movl %%eax, 8(%%esp)\n\t"
-        "movl _g_nameRGB+4, %%eax\n\t"
+        "movl _g_hudTextRGB+4, %%eax\n\t"
         "movl %%eax, 12(%%esp)\n\t"
-        "movl _g_nameRGB+8, %%eax\n\t"
+        "movl _g_hudTextRGB+8, %%eax\n\t"
         "movl %%eax, 16(%%esp)\n\t"
         "1:\n\t"
         "popl %%eax\n\t"
