@@ -1583,7 +1583,7 @@ static void vortex_compute_center(DWORD gfx, DWORD sprite) {
  *   4) Bind to our sprite +0x50, swap into ctx+0x37C; the render fn draws it
  *      with its existing single Sprite_DrawRect. No raw D3D in the draw.
  * ================================================================== */
-typedef struct { int w, h; DWORD pitch; BYTE *pBits; } Vortex_Locked;
+typedef struct { DWORD pitch; BYTE *pBits; } Vortex_Locked;   /* D3DLOCKED_RECT: Pitch(+0) pBits(+4), 8 bytes, no w/h */
 typedef HRESULT (__stdcall *PFN_CreateTexture)(void*, UINT,UINT,UINT,DWORD,DWORD,DWORD,void**);
 typedef HRESULT (__stdcall *PFN_TexLockRect)(void*, UINT, Vortex_Locked*, const RECT*, DWORD);
 typedef HRESULT (__stdcall *PFN_TexUnlockRect)(void*, UINT);
