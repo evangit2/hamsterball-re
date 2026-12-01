@@ -9,7 +9,9 @@ Name Color: #00FF00
 Timer Color: #00FF00
 Banner Color: #00FF00
 UI Text Color: #00FF00
-Bonus Time: 10.0
+Time: 10.0
+Par: 47.0
+Cam: -1.0
 Bronze Time: 100.0
 Silver Time: 75.0
 Gold Time: 50.0

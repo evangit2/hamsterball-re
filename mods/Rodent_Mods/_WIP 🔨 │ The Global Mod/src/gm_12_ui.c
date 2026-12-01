@@ -50,8 +50,12 @@ typedef struct {
     float bannerColor[3];
     int hasUIText;
     float uiText[3];
-    int hasBonus;
-    float bonus;
+    int hasTime;
+    float time;
+    int hasPar;
+    float par;
+    int hasCam;
+    float cam;
     int hasBronze;
     float bronze;
     int hasSilver;
@@ -189,8 +193,13 @@ static void Ui_ParseBuffer(UiData *u, char *buf) {
                     if (Ui_ParseColor(val, u->bannerColor)) u->hasBannerColor = 1;
                 } else if (my_stricmp(key, "UI Text Color") == 0) {
                     if (Ui_ParseColor(val, u->uiText)) u->hasUIText = 1;
-                } else if (my_stricmp(key, "Bonus Time") == 0) {
-                    u->bonus = Ui_Atof(val); u->hasBonus = 1;
+                } else if (my_stricmp(key, "Time") == 0 ||
+                           my_stricmp(key, "Bonus Time") == 0) {
+                    u->time = Ui_Atof(val); u->hasTime = 1;
+                } else if (my_stricmp(key, "Par") == 0) {
+                    u->par = Ui_Atof(val); u->hasPar = 1;
+                } else if (my_stricmp(key, "Cam") == 0) {
+                    u->cam = Ui_Atof(val); u->hasCam = 1;
                 } else if (my_stricmp(key, "Bronze Time") == 0) {
                     u->bronze = Ui_Atof(val); u->hasBronze = 1;
                 } else if (my_stricmp(key, "Silver Time") == 0) {
@@ -566,10 +575,20 @@ void Ui_ApplyRace(void *board, int raceIndex) {
             { char lg[192]; wsprintfA(lg, "Ui slot %d display='%s'", raceIndex, g_uiNameBuf[raceIndex]); DebugLog(lg); Gm_LogSkip(lg); }
         }
     }
-    /* Times: TIME raw centiseconds; medals 9 + centiseconds (native formula). */
-    if (u->hasBonus) {
-        int v = (int)(u->bonus * 100.0f + 0.5f);
+    /* Times: TIME raw centiseconds; medals 9 + centiseconds (native formula).
+     * Absent keys are left untouched, so stock RaceData.xml values stand. */
+    if (u->hasTime) {
+        int v = (int)(u->time * 100.0f + 0.5f);
         if (BoardHasOffset(board, 0x2998, 4)) *(int *)((char *)board + 0x2998) = v;
+    }
+    /* PAR native formula (LoadRaceData 0x40A217-0x40A22C): 9 - PAR*100. */
+    if (u->hasPar) {
+        int v = 9 - (int)(u->par * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x2990, 4)) *(int *)((char *)board + 0x2990) = v;
+    }
+    /* CAM float straight to board+0x299C (-1.0 = auto, the ctor default). */
+    if (u->hasCam) {
+        if (BoardHasOffset(board, 0x299C, 4)) *(float *)((char *)board + 0x299C) = u->cam;
     }
     if (u->hasWeasel) {
         int v = 9 + (int)(u->weasel * 100.0f + 0.5f);
