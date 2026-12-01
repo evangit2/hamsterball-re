@@ -537,6 +537,17 @@ BRIDGEn digit-routed to spinner path; all diag probes/audits removed
 - **v9** — `RaceFiles.txt` swappable races
 - **v8** — TURRET Timer-vtable fix, dedicated mesh slots
 
+## Custom event planes (Odd/Toob)
+
+- `E:GROW` — grow + popout pop (absorbed the old `E:PIPEGROW`).
+- `E:CHROMESTART` — chrome-ball arming (was `E:PIPECHROME`).
+- Legacy `E:PIPERANDOM` still runs all three parts (grow, chrome, pipe branch).
+- `E:ALERTSAW4` — arms the saw, no teleport. Pair it with a branch plane to get
+  both effects on one touch (see `Toob-BranchSaw.MESHWORLD`: stock Toob copy
+  with the `E:BRANCH(B)` quad duplicated as `E:ALERTSAW4` at the same spot).
+  Needs a SAW object in the level (stock Toob S1 has SAW/SAW2) and nonzero
+  difficulty, same as the old `(A)` arm.
+
 ## Testing notes
 
 - Crash test = launch on Wine/Xvfb, survive 35s past title (catches bad
