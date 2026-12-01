@@ -17,8 +17,35 @@ typedef struct {
     int enabled[16]; /* enabled[level] = 1 if active */
 } CollisionEventEntry;
 
+
 static CollisionEventEntry g_collisionEvents[MAX_COLLISION_EVENTS];
 static int g_collisionEventCount = 0;
+
+/* Toob branch self-diagnosis (temporary): touch-rate logging only, no
+ * per-frame I/O. One line per E:BRANCH, E:ALERTSAW2 or N:SAWTEETH touch plus
+ * one INIT line per process so the log proves which build produced it. */
+static int g_toobDiagInit = 0;
+void ToobDiag(const char *line) {
+    int first = !g_toobDiagInit;
+    HANDLE hf = CreateFileA("toob_branch_diag.log", GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        first ? CREATE_ALWAYS : OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    if (!first) SetFilePointer(hf, 0, NULL, FILE_END);
+    if (first) {
+        g_toobDiagInit = 1;
+        const char *initLine = "TOOB_DIAG build=2026-11-20-uniscene20 init\r\n";
+        DWORD bw = 0;
+        WriteFile(hf, initLine, 44, &bw, NULL);
+    }
+    {
+        DWORD bw = 0, nl = (DWORD)strlen(line);
+        WriteFile(hf, line, nl, &bw, NULL);
+        WriteFile(hf, "\r\n", 2, &bw, NULL);
+    }
+    CloseHandle(hf);
+}
 
 /* Default collision event assignments (matching original game behavior).
  * These are set on startup, then overridden by [COLLISION] section if present. */
@@ -95,7 +122,13 @@ static void LoadCollisionConfig(char *buf, DWORD bufSize) {
 }
 
 /* Collision handler function pointer types */
-typedef void (__thiscall *Sound_PlayChannel_t)(int channel);
+/* Native Sound_PlayChannel (0x4597B0): ECX=channel + pushed float volume
+ * (native pushes 0x3F800000), callee cleans 4 (RET 4). A 1-arg thiscall
+ * pushes nothing, so the callee's RET 4 shifts ESP+4 on return — every
+ * subsequent esp-relative read in the caller is off by 4 (proven Tower
+ * crash 0001:00008CD7 at the next flag check after a catapult touch).
+ * Always call with (channel, 1.0f). */
+typedef void (__thiscall *Sound_PlayChannel_t)(int channel, float volume);
 typedef void (__thiscall *Ball_DizzyImmunity_t)(int *ball, long time);
 typedef void (__fastcall *Ball_Grow_t)(int ball);
 typedef void (__fastcall *Ball_Shrink_t)(int ball);
@@ -122,6 +155,10 @@ typedef void (__fastcall *Hammer_ChaseStart_t)(int obj);
 typedef void (__thiscall *Pendulum_PlayCollisionSound_t)(void *obj, int ball);
 typedef void (__thiscall *Pendulum_AddIndex_t)(void *obj, int ball);
 typedef int (__thiscall *ScoreObject_ctor_t)(void *mem, int board, int timerOffset, const char *label);
+/* MWParser tag destructor: native (Odd 0x40EE29) calls vtable[0] as
+ * TagDtor(tag, 1) — ECX=tag pointer, flag 1 pushed. A bare (1) call would
+ * put 1 in ECX and push nothing (wrong this + stack shift). */
+typedef void (__thiscall *MWParser_TagDtor_t)(void *tag, int flags);
 typedef void (__fastcall *Timer_Decrement_t)(int obj);
 typedef void *__thiscall (*ArenaScoreParticle_ctor_t)(void *mem, int app);
 typedef float *(__thiscall *AthenaHashTable_Lookup_t)(void *hashTable, float *out, const char *key, char *found);
@@ -205,23 +242,220 @@ static CPUID_RNG_Fn_t              g_CPUIDRNG = NULL;
  * all 15 levels, then calls DispatchCollisionEvents for global events.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* E:BRANCH teleport driver — shared by the dispatcher touch path and the
+ * per-frame proximity path (native-ctor boards bypass dispatcher touches).
+ * Collects <branch>-POSxx/VECTORxx pairs, RNG-picks one, arms C3C/C40 and
+ * the phys launch velocity. Guarded by callers (C3C==0, prev-outside). */
+static void FireBranchTeleport(void *board, int *ball, const char *branchName, int isBranchB) {
+    if (!g_AthenaHashTableLookup || !g_Vec3NormalizeAndScale ||
+        !g_AthenaListInit || !g_AthenaListAppend || !g_AthenaListGetSize ||
+        !g_operatorNew)
+        return;
+    void *ht = *(void **)((char *)board + BOARD_MESHWORLD);
+    if (!ht) return;
+    /* Local AthenaList for position+vector pairs */
+    char listBuf[0x420]; /* AthenaList struct */
+    g_AthenaListInit(listBuf, 0);
+
+    /* Collect up to 5 POS/VECTOR pairs from hash table */
+    int i;
+    for (i = 1; i <= 5; i++) {
+        char posKey[64], vecKey[64];
+        sprintf(posKey, "%s-POS%.2d", branchName, i);
+        sprintf(vecKey, "%s-VECTOR%.2d", branchName, i);
+
+        float pos[3] = {0,0,0};
+        float vec[3] = {0,0,0};
+        char found1 = 0, found2 = 0;
+
+        g_AthenaHashTableLookup(ht, pos, posKey, &found1);
+        if (!found1) break;
+        g_AthenaHashTableLookup(ht, vec, vecKey, &found2);
+        if (!found2) break;
+
+        /* Allocate 0x18 bytes: pos[3] + vec[3] */
+        float *entry = (float *)g_operatorNew(0x18);
+        if (entry) {
+            entry[0] = pos[0]; entry[1] = pos[1]; entry[2] = pos[2];
+            entry[3] = vec[0]; entry[4] = vec[1]; entry[5] = vec[2];
+            g_AthenaListAppend(listBuf, (int)entry);
+        }
+    }
+
+    /* Pick a random entry and compute direction */
+    int count = g_AthenaListGetSize(listBuf);
+    if (count > 0) {
+        int rngIdx = RNG_call((void *)0x4F7360, 0, count, 0);
+        if (rngIdx < 0) rngIdx = 0;
+        if (rngIdx >= count) rngIdx = 0;
+
+        /* Get the entry at rngIdx — direct bounded index
+         * (the old stateful-iterator walk is the Tower-crash
+         * shape; a fresh local list needs no cursor). */
+        float *entry = NULL;
+        if (count >= 1 && rngIdx >= 0 && rngIdx < count) {
+            int *items = *(int **)(listBuf + 0x40C);
+            if (items && !IsBadReadPtr(items + rngIdx, 4))
+                entry = (float *)items[rngIdx];
+        }
+
+        if (entry) {
+            /* direction = vec - pos */
+            float dx = entry[3] - entry[0];
+            float dy = entry[4] - entry[1];
+            float dz = entry[5] - entry[2];
+            float dir[3] = {dx, dy, dz};
+            g_Vec3NormalizeAndScale(dir, 1.0f);
+
+            /* Double the direction */
+            dx = dir[0] + dir[0];
+            dy = dir[1] + dir[1];
+            dz = dir[2] + dir[2];
+
+            /* Set trajectory target = entry pos */
+            *(BYTE *)((char *)ball + 0xC3C) = 1;
+            *(float *)((char *)ball + 0xC40) = entry[0];
+            *(float *)((char *)ball + 0xC44) = entry[1] + *(float *)((char *)ball + 0x284) + 1.0f;
+            *(float *)((char *)ball + 0xC48) = entry[2];
+
+            /* For (B) branches, double direction again (4x total) */
+            if (isBranchB) {
+                dx += dx; dy += dy; dz += dz;
+            }
+
+            { char dl[192]; wsprintfA(dl, "BRANCH count=%d idx=%d dest=(%d,%d,%d) C3C=%d", count, rngIdx,
+                (int)entry[0], (int)(entry[1] + *(float *)((char *)ball + 0x284) + 1.0f),
+                (int)entry[2], (int)*(BYTE *)((char *)ball + 0xC3C)); ToobDiag(dl); }
+            /* Set ball velocity */
+            int phys = ball[0x69];
+            if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                *(float *)(phys + 0xCA4) = dx;
+                *(float *)(phys + 0xCA8) = dy;
+                *(float *)(phys + 0xCAC) = dz;
+            }
+        }
+    }
+
+    /* Free all allocated entries */
+    {
+        /* Bounded indexed free (no iterator cursor). */
+        typedef void (__cdecl *free_fn)(void *);
+        static free_fn g_free = NULL;
+        if (!g_free) g_free = (free_fn)(g_moduleBase + 0x000BA74D);
+        if (g_free) {
+            int n = g_AthenaListGetSize(listBuf);
+            int *items = *(int **)(listBuf + 0x40C);
+            if (n >= 1 && n <= 64 && items && !IsBadReadPtr(items, (unsigned)n * 4)) {
+                int fi;
+                for (fi = 0; fi < n; fi++) {
+                    void *p = (void *)items[fi];
+                    if (p && !IsBadReadPtr(p, 4)) g_free(p);
+                }
+            }
+        }
+    }
+    /* Vec3List_Free cleans up the AthenaList itself */
+    {
+        typedef void (__thiscall *Vec3List_Free_t)(void *list);
+        Vec3List_Free_t freeFn = (Vec3List_Free_t)g_Vec3ListFree;
+        if (freeFn) freeFn(listBuf);
+    }
+}
+
 void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair) {
+
     if (!board || !ball || !collPair) goto call_global;
     void* ext = GetBoardExt(board);
     /* Get-only: an ext-less board is mid-teardown (ext freed on race close).
      * Resurrecting one here would bind zombie state to a dying board. */
     if (!ext) goto call_global;
     int level = GetCurrentLevel(board);
+    /* Native-ctor fast path (contents 10-15): the board AND its S6
+     * collision were built by the native ctor, which owns E:BRANCH,
+     * N:SAWTEETH, E:ALERTSAW2, N:SPINNY, etc. natively. Run the NATIVE
+     * per-CONTENT slot-29 handler (orig by CONTENT, same pattern as
+     * render/create/racestate) instead of skipping to global — the old
+     * goto call_global silently dropped EVERY custom event on 10-15
+     * (branching, saws, teeth: the "can't play Toob" reports).
+     * The native handler falls through to global DispatchCollisionEvents
+     * itself, so return after (no call_global: avoids double globals). */
+    if (*(int *)((char *)ext + UNI_NATIVE_HANDLERS) &&
+        !*(int *)((char *)ext + UNI_FORCE_UNI_COLL)) {
+        int cslot = ContentFileId(ext);
+        int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
+        if (effSlot >= 1 && effSlot <= 15 && g_origDispatch[effSlot]) {
+
+            typedef void (__thiscall *NativeCollide_t)(void *, int *, int *);
+            ((NativeCollide_t)g_origDispatch[effSlot])(board, ball, collPair);
+            return;
+        }
+        goto call_global;
+    }
     if (level == 0 || level > 15) goto call_global;
 
     DWORD *cp = (DWORD *)collPair;
     char *name = NULL;
     DWORD meshBuf = cp[1]; /* collPair[1] = mesh buffer */
+    /* Universal Toob bumper fixup: stock Toob carries no bumper S1s/meshes —
+     * its 8 bumper slot structs (board+0x438C, 0x418 stride) are native-built
+     * and the touch buffer IS the slot, but no name was ever linked (native
+     * scene 0x40FA20 skipped). Identify bumper touches by buffer address and
+     * set lit directly: ext lit (replica render + decay) and the native lit
+     * (board+0x644C, same store the native render reads). Unnamed touches
+     * would otherwise hit `if (!name) goto call_global` below and stay dark.
+     * Idempotent; gated on native-built content-10 (slots exist). */
+    if (ContentFileId(ext) == 10 && *(int *)((char *)ext + UNI_NATIVE_CTOR)) {
+        DWORD bsl = (DWORD)board + 0x438C;
+        if (meshBuf >= bsl && meshBuf < bsl + 8 * 0x418 &&
+            BoardHasOffset(board, 0x438C + 7 * 0x418 + 0x410, 4)) {
+            int bidx = (int)((meshBuf - bsl) / 0x418);
+            if (bidx >= 0 && bidx < 8) {
+                *(float *)((char *)ext + UNI_BUMPER_LIT + bidx * 4) = 1.0f;
+                if (BoardHasOffset(board, 0x644C + 7 * 4, 4))
+                    *(float *)((char *)board + 0x644C + bidx * 4) = 1.0f;
+            }
+        }
+    }
     if (meshBuf && !IsBadReadPtr((void *)meshBuf, 0x868)) {
         name = *(char **)(meshBuf + 0x864);
         if (!name || IsBadReadPtr(name, 4)) name = NULL;
     }
     if (!name) goto call_global;
+
+    /* Name hardening (Tower 0xA8EA/0xAA4A crash): the gate below runs
+     * 60+ prefix compares + hash lookups on this pointer. A dangling or
+     * short name (readable first 4 bytes, garbage after) can pass a gate
+     * on recycled heap bytes and crash deep inside a block. Require the
+     * full 64-byte probe + NUL termination; anything less runs native
+     * collision only. A BADNAME line in last_touch.txt proves the touch
+     * that preceded a crash was garbage, not a real trigger. */
+    {
+        int nn = 0;
+        if (IsBadReadPtr(name, 64)) nn = -1;
+        else { while (nn < 63 && name[nn]) nn++; if (nn >= 63) nn = -1; }
+        if (nn < 0) {
+            memcpy(g_touchName, "BADNAME", 8);
+            g_touchDirty = 1;
+            goto call_global;
+        }
+    }
+
+    /* Crash-forensics (diag): record the last touched trigger name. The
+     * tiny file is rewritten only when the name CHANGES (resting on a
+     * plane costs one write, never per-frame I/O). After a crash this
+     * file names the exact touch that preceded it. */
+    {
+        static char s_lastTouch[64] = {0};
+        if (!IsBadReadPtr(name, 64) && my_stricmp(name, s_lastTouch) != 0) {
+            size_t nl = 0; while (nl < 63 && name[nl]) nl++;
+            memcpy(s_lastTouch, name, nl); s_lastTouch[nl] = 0;
+            /* No file I/O here (Tower crash forensics): record to a global,
+             * UniversalBoardUpdate flushes it to last_touch.txt on a clean
+             * stack. Pure memcpy in the hot path cannot fault. */
+            memcpy(g_touchName, s_lastTouch, 64);
+            g_touchDirty = 1;
+        }
+    }
 
     DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
     int difficulty = (app && !IsBadReadPtr((void *)app, 0x800)) ? *(int *)(app + APP_DIFFICULTY) : 0;
@@ -270,6 +504,10 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         // file uses bare N:BUMPER, so skipping the write is behavior-preserving.
         if (name[8] < '1' || name[8] > '8' || name[9] != '\0') goto call_global;
         bumperNum = name[8] - '0';
+        /* Toob-native bumper counter (Ghidra-verified 0x410020):
+         * board+0x6448+num*4 = 1.0 (content-driven, works in any slot). */
+        if (ContentFileId(ext) == 10 && BoardHasOffset(board, 0x6448 + bumperNum * 4, 4))
+            *(float *)((char *)board + 0x6448 + bumperNum * 4) = 1.0f;
         DWORD litBase = UNI_BUMPER_LIT;
         // BUMPER_LIT is unified -> ext ; adjust for 1-based naming: lit index = bumperNum-1
         *(DWORD *)((char *)ext + (bumperNum-1) * 4 + litBase) = 0x3F800000;
@@ -297,19 +535,23 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         float dx = *(float *)((char *)ball + 0x164) - *(float *)((char *)ext + UNI_WHEELEMBED_X);
         float dy = *(float *)((char *)ball + 0x168) - *(float *)((char *)ext + UNI_WHEELEMBED_Y);
         float dz = *(float *)((char *)ball + 0x16C) - *(float *)((char *)ext + UNI_WHEELEMBED_Z);
-        /* Transform via Gfx_ScaleY(-5.0) + Matrix_TransformVec3 */
+        /* Transform via ScaleY(-5.0) + Matrix_TransformVec3 — matrix composes
+         * into the fresh timerBuf, rel updated in place (native Dizzy
+         * rider pattern; the old code scaled gfx and transformed through
+         * a garbage matrix into a discarded buffer). */
         if (g_TimerInit && g_TimerCleanup && g_GfxScaleY && g_MatrixTransformVec3 && g_GfxSetPosition && app) {
             void *gfx = *(void **)(app + 0x174);
             if (gfx) {
             char timerBuf[68];
-            float transformed[16];
             g_TimerInit(timerBuf);
-            g_GfxScaleY(gfx, -5.0f);
-            g_MatrixTransformVec3(transformed, &dx);
+            g_GfxScaleY(timerBuf, -5.0f);
+            { float rel[3] = { dx, dy, dz };
+              g_MatrixTransformVec3(timerBuf, rel);
+              dx = rel[0]; dy = rel[1]; dz = rel[2]; }
             dx += *(float *)((char *)ext + UNI_WHEELEMBED_X);
             dy += *(float *)((char *)ext + UNI_WHEELEMBED_Y);
             dz += *(float *)((char *)ext + UNI_WHEELEMBED_Z);
-            g_TimerCleanup(timerBuf, timerBuf);
+            g_TimerCleanup(timerBuf);
             }
         }
         *(BYTE *)((char *)ball + 0xC3C) = 1;
@@ -333,27 +575,28 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             DWORD catList = UNI_CATAPULT_LIST;
             DWORD catCount = UNI_CATAPULT_COUNT;
             DWORD catData = UNI_CATAPULT_DATA;
-            int iter = g_AthenaListGetIterator((void *)((char *)ext + catList));
-            *(DWORD *)((char *)ext + catList + 8 + iter * 4) = 0;
+            /* Safe walk (no iterator scratch — see E:MACETRIGGER note). */
             int count = *(int *)((char *)ext + catCount);
-            int item = 0;
-            if (count > 0) {
-                item = **(int **)((char *)ext + catData);
-                *(DWORD *)((char *)ext + catList + 8 + iter * 4) = 1;
-            }
-            while (item) {
-                if (*(int *)(item + 0x10D4) == sceneObj) {
-                    *(int **)(item + 0x10EC) = ball;
-                    if (g_CatapultLaunch) g_CatapultLaunch(item);
-                    if (g_SoundPlayChannel && app) {
-                        int ch = *(int *)(app + 0x464);
-                        if (ch) g_SoundPlayChannel(ch);
+            int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + catData) : NULL;
+            if (data && !IsBadReadPtr(data, count * 4)) {
+                int ci;
+                for (ci = 0; ci < count; ci++) {
+                    int item = data[ci];
+                    if (!item || IsBadReadPtr((void *)item, 0x10F0)) continue;
+                    if (*(int *)(item + 0x10D4) == sceneObj) {
+                        *(int **)(item + 0x10EC) = ball;
+                        if (g_CatapultLaunch) g_CatapultLaunch(item);
+                        /* Dynamic fling power: CATAPULT<n> suffix stashed at
+                         * create. Launch always resets 0x10F4 to 50, so
+                         * re-apply ours right after (native update flings
+                         * with whatever 0x10F4 holds). No suffix = native. */
+                        { int pw = CatapultGetPower((void*)item); if (pw > 0) *(int*)(item + 0x10F4) = 50 * pw / 100; }
+                        if (g_SoundPlayChannel && app) {
+                            int ch = *(int *)(app + 0x464);
+                            if (ch) g_SoundPlayChannel(ch, 1.0f);
+                        }
                     }
                 }
-                int next = *(int *)((char *)ext + catList + 8 + iter * 4);
-                if (*(int *)((char *)ext + catCount) <= next) break;
-                item = *(int *)(*(int **)((char *)ext + catData) + next * 4);
-                *(int *)((char *)ext + catList + 8 + iter * 4) = next + 1;
             }
         }
     }
@@ -368,77 +611,69 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         }
     }
 
-    /* ── Tower: N:TRAPDOOR ── */
+    /* ── Tower: N:TRAPDOOR ── (safe walk, no iterator scratch) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_TRAPDOOR)) && my_stricmp(name, "N:TRAPDOOR") == 0) {
-        int iter = g_AthenaListGetIterator((void *)((char *)ext + UNI_TRAPDOOR_LIST));
-        *(DWORD *)((char *)ext + UNI_TRAPDOOR_LIST + 8 + iter * 4) = 0;
         int count = *(int *)((char *)ext + UNI_TRAPDOOR_COUNT);
-        int item = 0;
-        if (count >= 1) {
-            item = **(int **)((char *)ext + UNI_TRAPDOOR_DATA);
-            *(DWORD *)((char *)ext + UNI_TRAPDOOR_LIST + 8 + iter * 4) = 1;
-        }
-        while (item) {
-            if (*(int *)(item + 0x10D4) == sceneObj || *(int *)(item + 0x10DC) == sceneObj) {
-                if (g_TrapdoorActivate) g_TrapdoorActivate(item);
-            }
-            int next = *(int *)((char *)ext + UNI_TRAPDOOR_LIST + 8 + iter * 4);
-            if (*(int *)((char *)ext + UNI_TRAPDOOR_COUNT) <= next) break;
-            item = *(int *)(*(int **)((char *)ext + UNI_TRAPDOOR_DATA) + next * 4);
-            *(int *)((char *)ext + UNI_TRAPDOOR_LIST + 8 + iter * 4) = next + 1;
-        }
-    }
-
-    /* ── Tower: E:BITE ── */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_BITE)) && my_stricmp(name, "E:BITE") == 0) {
-        *(DWORD *)((char *)ext + UNI_BITE_STATE) = 0;
-        *(DWORD *)((char *)ext + UNI_BITE_SPEED) = 0x41C80000;
-    }
-
-    /* ── Tower: E:MACETRIGGER ── */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_MACETRIGGER)) && my_stricmp(name, "E:MACETRIGGER") == 0) {
-        int iter = g_AthenaListGetIterator((void *)((char *)ext + UNI_MACE_LIST));
-        *(DWORD *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = 0;
-        int count = *(int *)((char *)ext + UNI_MACE_COUNT);
-        int item = 0;
-        if (count >= 1) {
-            item = **(int **)((char *)ext + UNI_MACE_DATA);
-            *(DWORD *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = 1;
-        }
-        while (item) {
-            *(BYTE *)(item + 0x10F0) = 1;
-            int next = *(int *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4);
-            if (*(int *)((char *)ext + UNI_MACE_COUNT) <= next) break;
-            item = *(int *)(*(int **)((char *)ext + UNI_MACE_DATA) + next * 4);
-            *(int *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = next + 1;
-        }
-    }
-
-    /* ── Tower: N:MACE ── */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_MACE)) && my_stricmp(name, "N:MACE") == 0) {
-        int iter = g_AthenaListGetIterator((void *)((char *)ext + UNI_MACE_LIST));
-        *(DWORD *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = 0;
-        int count = *(int *)((char *)ext + UNI_MACE_COUNT);
-        int item = 0;
-        if (count >= 1) {
-            item = **(int **)((char *)ext + UNI_MACE_DATA);
-            *(DWORD *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = 1;
-        }
-        while (item) {
-            if (*(int *)(item + 0x10D4) == sceneObj &&
-                *(int *)(item + 0x10E8) != 0x42A00000 &&
-                *(int *)(item + 0x10F4) == 0) {
-                /* Call ball vtable[+0x20] (break) */
-                DWORD *vtbl = *(DWORD **)ball;
-                if (vtbl) {
-                    void (__thiscall *fn)(int *) = (void (__thiscall *)(int *))vtbl[8];
-                    if (fn) fn(ball);
+        int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_TRAPDOOR_DATA) : NULL;
+        if (data && !IsBadReadPtr(data, count * 4)) {
+            int ti;
+            for (ti = 0; ti < count; ti++) {
+                int item = data[ti];
+                if (!item || IsBadReadPtr((void *)item, 0x10E0)) continue;
+                if (*(int *)(item + 0x10D4) == sceneObj || *(int *)(item + 0x10DC) == sceneObj) {
+                    if (g_TrapdoorActivate) g_TrapdoorActivate(item);
                 }
             }
-            int next = *(int *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4);
-            if (*(int *)((char *)ext + UNI_MACE_COUNT) <= next) break;
-            item = *(int *)(*(int **)((char *)ext + UNI_MACE_DATA) + next * 4);
-            *(int *)((char *)ext + UNI_MACE_LIST + 8 + iter * 4) = next + 1;
+        }
+    }
+
+    /* ── Tower: E:BITE — exact native parity (0x40DE76/0x40DE7C): force
+     * the bite NOW by snapping the jaw to full-open in state 0 (25.0 in
+     * state 0 immediately trips the close transition = snap shut). The
+     * old ext-slot writes drove nothing (no reader) = touch never bit. */
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_BITE)) && my_stricmp(name, "E:BITE") == 0) {
+        if (BoardHasOffset(board, 0x43A8, 4)) *(int *)((char *)board + 0x43A8) = 0;
+        if (BoardHasOffset(board, 0x43A0, 4)) *(float *)((char *)board + 0x43A0) = 25.0f;
+    }
+
+    /* ── Tower: E:MACETRIGGER ──
+     * Activate every mace (f0 = 1). Native does the same via call_global;
+     * this covers file-swapped/custom levels. No iterator scratch: the old
+     * GetIterator index is stateful and unbounded (OOB write crash on some
+     * machines), and nothing ever reads those slots back. */
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_MACETRIGGER)) && my_stricmp(name, "E:MACETRIGGER") == 0) {
+        int count = *(int *)((char *)ext + UNI_MACE_COUNT);
+        int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_MACE_DATA) : NULL;
+        if (data && !IsBadReadPtr(data, count * 4)) {
+            int mi;
+            for (mi = 0; mi < count; mi++) {
+                int mitem = data[mi];
+                if (mitem && !IsBadReadPtr((void *)mitem, 0x10F4))
+                    *(BYTE *)(mitem + 0x10F0) = 1;
+            }
+        }
+    }
+
+    /* ── Tower: N:MACE ── (same iterator-scratch removal as E:MACETRIGGER) */
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_MACE)) && my_stricmp(name, "N:MACE") == 0) {
+        int count = *(int *)((char *)ext + UNI_MACE_COUNT);
+        int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_MACE_DATA) : NULL;
+        if (data && !IsBadReadPtr(data, count * 4)) {
+            int mi;
+            for (mi = 0; mi < count; mi++) {
+                int item = data[mi];
+                if (!item || IsBadReadPtr((void *)item, 0x10F8)) continue;
+                if (*(int *)(item + 0x10D4) == sceneObj &&
+                    *(int *)(item + 0x10E8) != 0x42A00000 &&
+                    *(int *)(item + 0x10F4) == 0) {
+                    /* Call ball vtable[+0x20] (break) */
+                    DWORD *vtbl = *(DWORD **)ball;
+                    if (vtbl) {
+                        void (__thiscall *fn)(int *) = (void (__thiscall *)(int *))vtbl[8];
+                        if (fn) fn(ball);
+                    }
+                }
+            }
         }
     }
 
@@ -477,12 +712,15 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             if (g_RotatorTriggerSound) g_RotatorTriggerSound(meshObj);
             if (app) {
                 int gameMode = *(int *)(app + 0x220);
-                if (gameMode && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
-                    *(DWORD *)(ball[6]*0xA0 + 0x5EC + app) = 500;
+                /* Score slots are app+pidx*0xA0 (4 HUD slots); badballs carry
+                 * [6]=-1 — never write a foreign slot. */
+                int pidxA = ball[6];
+                if (gameMode && pidxA >= 0 && pidxA <= 3 && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
+                    *(DWORD *)(pidxA*0xA0 + 0x5EC + app) = 500;
                     if (g_operatorNew && g_ScoreObjectCtor && g_TimerDecrement && g_AthenaListAppend) {
                         void *mem = g_operatorNew(0x30);
                         if (mem) {
-                            int so = g_ScoreObjectCtor(mem, (int)board, ball[6]*0xA0 + 0x5CC + app, "EXTRA TIME:");
+                            int so = g_ScoreObjectCtor(mem, (int)board, pidxA*0xA0 + 0x5CC + app, "EXTRA TIME:");
                             g_TimerDecrement(so);
                             g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                         }
@@ -584,19 +822,42 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     if ((*(BYTE*)((char*)ext + COLL_FLAG_CALLHAMMER)) && my_stricmp(name, "E:CALLHAMMER") == 0) {
         if (difficulty != 0 && g_CreateBonkPopup) {
             void *be = GetBoardExt(board); if (!be) be = ext;
-            int bonkObj = be ? *(int*)((char*)be + UNI_BONK_MESH) : *(int*)((char*)ext + UNI_BONK_MESH);
-            if (!bonkObj) bonkObj = be ? *(int*)((char*)be + UNI_BONK_STORE) : *(int*)((char*)ext + UNI_BONK_STORE);
-            g_CreateBonkPopup(bonkObj);
+            /* Canonical bonk slot board+0x540C (filled by BONK create on
+            * any level with a Bonk S1). Board slot ONLY — ext
+            * UNI_BONK_MESH/STORE hold MeshNodes/meshworlds, never bonk
+            * objects; feeding those to natives corrupts heap
+            * (0001:00037B87). Skip when the slot is empty. */
+            int bonkObj = BoardHasOffset(board, 0x540C, 4) ? *(int*)((char*)board + 0x540C) : 0;
+            if (bonkObj) g_CreateBonkPopup(bonkObj);
         }
     }
 
     /* ── Expert/Master: E:HAMMERCHASE ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_HAMMERCHASE)) && my_stricmp(name, "E:HAMMERCHASE") == 0) {
         if (difficulty != 0 && g_HammerChaseStart) {
-            void *be2 = GetBoardExt(board); if (!be2) be2 = ext;
-            int bonkObj2 = be2 ? *(int*)((char*)be2 + UNI_BONK_MESH) : *(int*)((char*)ext + UNI_BONK_MESH);
-            if (!bonkObj2) bonkObj2 = be2 ? *(int*)((char*)be2 + UNI_BONK_STORE) : *(int*)((char*)ext + UNI_BONK_STORE);
-            g_HammerChaseStart(bonkObj2);
+            /* Canonical bonk slot board+0x540C (same heap guard). */
+            int bonkObj2 = BoardHasOffset(board, 0x540C, 4) ? *(int*)((char*)board + 0x540C) : 0;
+            if (bonkObj2) g_HammerChaseStart(bonkObj2);
+        }
+    }
+
+    /* ── Master: BONKPOPUP breaks the halves (native 0x412f80) ──
+     * Native matches the bare name (strcmp-style, no E: prefix) and calls
+     * the BreakBridge break on board+0x5418 (arg 0) + board+0x541C (arg 1).
+     * Stock Level10 carries no BONKPOPUP S6 event — the popup spawned by
+     * E:CALLHAMMER carries the name at runtime. This replaces the old
+     * proximity-to-Bonk break (90u radius fired early); the popup touch is
+     * the native-correct timing. Ext slots are fallback where the board
+     * does not extend to the native slots. */
+    if (my_stricmp(name, "BONKPOPUP") == 0 || my_stricmp(name, "E:BONKPOPUP") == 0) {
+        if (difficulty != 0 && g_BreakBridgeBreak) {
+            void *be3 = GetBoardExt(board); if (!be3) be3 = ext;
+            int h1 = BoardHasOffset(board, 0x5418, 4) ? *(int*)((char*)board + 0x5418) : 0;
+            int h2 = BoardHasOffset(board, 0x541C, 4) ? *(int*)((char*)board + 0x541C) : 0;
+            if (!h1 && be3) h1 = *(int*)((char*)be3 + UNI_BBRIDGE1_OBJ);
+            if (!h2 && be3) h2 = *(int*)((char*)be3 + UNI_BBRIDGE2_OBJ);
+            if (h1 && !IsBadReadPtr((void *)h1, 0x1100)) g_BreakBridgeBreak((void *)h1, 0);
+            if (h2 && !IsBadReadPtr((void *)h2, 0x1100)) g_BreakBridgeBreak((void *)h2, 1);
         }
     }
 
@@ -605,24 +866,35 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         if (difficulty != 0 && g_SawAlertActivate) {
             int saw1 = *(int *)((char *)ext + UNI_SAWBLADE1_OBJ);
             if (!saw1) saw1 = *(int *)((char *)ext + UNI_SAW1_OBJ);
-            g_SawAlertActivate(saw1);
+            if (saw1) g_SawAlertActivate(saw1);
         }
     }
 
-    /* ── Expert: E:ALERTSAW2 ── */
+    /* ── Expert: E:ALERTSAW2 ── (narrow veto: skip only when the Toob pipe
+     * saw owns this level AND no Expert saw exists — legacy files that used
+     * ALERTSAW2 for the pipe saw. With both saws present, ALERTSAW2 drives
+     * the Expert saw and ALERTSAW3 drives the pipe; sharing one name could
+     * never run both (SawAlertActivate on the wrong object = crash). */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW2)) && my_stricmp(name, "E:ALERTSAW2") == 0) {
-        if (difficulty != 0 && g_SawAlertActivate) {
-            int saw2 = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
-            if (!saw2) saw2 = *(int *)((char *)ext + UNI_SAW2_OBJ);
-            g_SawAlertActivate(saw2);
+        { char dl[160]; wsprintfA(dl, "ALERTSAW2 blade=%d saw2=%d toob2=%d", (int)*(int *)((char *)ext + UNI_SAWBLADE2_OBJ),
+            (int)*(int *)((char *)ext + UNI_SAW2_OBJ), (int)*(int *)((char *)ext + UNI_SAW2_TOOB_OBJ)); ToobDiag(dl); }
+        int toobSaw = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
+        int expertSaw = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
+        if (!expertSaw) expertSaw = *(int *)((char *)ext + UNI_SAW2_OBJ);
+        if (difficulty != 0 && g_SawAlertActivate && (!toobSaw || expertSaw)) {
+            if (expertSaw) g_SawAlertActivate(expertSaw);
         }
     }
 
-    /* ── Toob: E:ALERTSAW2 vanilla + E:ALERTSAW3 renamed ── — vanilla Toob files use ALERTSAW2 */
-    if ((((*(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW3)) && my_stricmp(name, "E:ALERTSAW3") == 0)) || (GetCurrentLevel(board) == 10 && my_stricmp(name, "E:ALERTSAW2") == 0)) {
+    /* ── Toob pipe saw: E:ALERTSAW3 only ── ALERTSAW2 is the Expert saw's
+     * name; the old content-10 ALERTSAW2 alias is gone (one name can never
+     * drive both saws). Rename the trigger in the file. Object comes from
+     * the post-Setup native-slot fill (board+0x4384, validated). */
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW3)) && my_stricmp(name, "E:ALERTSAW3") == 0) {
         if (difficulty != 0) {
             int saw2Obj = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
-            if (saw2Obj) *(BYTE *)(saw2Obj + 0x110C) = 1;
+            { char dl[128]; wsprintfA(dl, "ALERTSAW3 saw=0x%08X", saw2Obj); ToobDiag(dl); }
+            if (saw2Obj && !IsBadReadPtr((void *)saw2Obj, 0x1110)) *(BYTE *)(saw2Obj + 0x110C) = 1;
         }
     }
 
@@ -631,55 +903,46 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         if (difficulty != 0 && g_SawActivate) {
             int saw1 = *(int *)((char *)ext + UNI_SAWBLADE1_OBJ);
             if (!saw1) saw1 = *(int *)((char *)ext + UNI_SAW1_OBJ);
-            g_SawActivate(saw1);
+            if (saw1) g_SawActivate(saw1);
         }
     }
 
-    /* ── Expert: E:ACTIVATESAW2 ── */
+    /* ── Expert: E:ACTIVATESAW2 ── (same narrow veto as ALERTSAW2 above) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ACTIVATESAW2)) && my_stricmp(name, "E:ACTIVATESAW2") == 0) {
-        if (difficulty != 0 && g_SawActivate) {
-            int saw2 = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
-            if (!saw2) saw2 = *(int *)((char *)ext + UNI_SAW2_OBJ);
-            g_SawActivate(saw2);
+        int toobSawA = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
+        int expertSawA = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
+        if (!expertSawA) expertSawA = *(int *)((char *)ext + UNI_SAW2_OBJ);
+        if (difficulty != 0 && g_SawActivate && (!toobSawA || expertSawA)) {
+            if (expertSawA) g_SawActivate(expertSawA);
         }
     }
 
-    /* ── Expert: E:ALERTJUDGES ── */
+    /* ── Expert: E:ALERTJUDGES ── (safe walk, no iterator scratch) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ALERTJUDGES)) && my_stricmp(name, "E:ALERTJUDGES") == 0) {
-        int iter = g_AthenaListGetIterator((void *)((char *)ext + UNI_JUDGE_LIST));
-        *(DWORD *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = 0;
         int count = *(int *)((char *)ext + UNI_JUDGE_COUNT);
-        int item = 0;
-        if (count >= 1) {
-            item = **(int **)((char *)ext + UNI_JUDGE_DATA);
-            *(DWORD *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = 1;
-        }
-        while (item) {
-            if (g_JudgeReset) g_JudgeReset(item);
-            int next = *(int *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4);
-            if (*(int *)((char *)ext + UNI_JUDGE_COUNT) <= next) break;
-            item = *(int *)(*(int **)((char *)ext + UNI_JUDGE_DATA) + next * 4);
-            *(int *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = next + 1;
+        int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_JUDGE_DATA) : NULL;
+        if (data && !IsBadReadPtr(data, count * 4)) {
+            int ji;
+            for (ji = 0; ji < count; ji++) {
+                int item = data[ji];
+                if (!item || IsBadReadPtr((void *)item, 4)) continue;
+                if (g_JudgeReset) g_JudgeReset(item);
+            }
         }
     }
 
-    /* ── Expert: E:SCORE ── */
+    /* ── Expert: E:SCORE ── (safe walk, no iterator scratch) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SCORE)) && my_strnicmp(name, "E:SCORE", 7) == 0) {
-        int iter = g_AthenaListGetIterator((void *)((char *)ext + UNI_JUDGE_LIST));
-        *(DWORD *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = 0;
         int count = *(int *)((char *)ext + UNI_JUDGE_COUNT);
-        void *item = NULL;
-        if (count >= 1) {
-            item = (void *)**(int **)((char *)ext + UNI_JUDGE_DATA);
-            *(DWORD *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = 1;
-        }
-        while (item) {
-            long score = atol(name + 7);
-            if (g_ScoreDisplaySetTime) g_ScoreDisplaySetTime(item, score);
-            int next = *(int *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4);
-            if (*(int *)((char *)ext + UNI_JUDGE_COUNT) <= next) break;
-            item = *(void **)(*(int **)((char *)ext + UNI_JUDGE_DATA) + next * 4);
-            *(int *)((char *)ext + UNI_JUDGE_LIST + 8 + iter * 4) = next + 1;
+        int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_JUDGE_DATA) : NULL;
+        if (data && !IsBadReadPtr(data, count * 4)) {
+            int ji;
+            for (ji = 0; ji < count; ji++) {
+                void *item = (void *)data[ji];
+                if (!item || IsBadReadPtr(item, 4)) continue;
+                long score = atol(name + 7);
+                if (g_ScoreDisplaySetTime) g_ScoreDisplaySetTime(item, score);
+            }
         }
     }
 
@@ -691,12 +954,13 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         if (g_BellActivate && *(int *)((char *)ext + UNI_BELL_OBJ)) g_BellActivate(*(int *)((char *)ext + UNI_BELL_OBJ));
         if (app) {
             int gameMode = *(int *)(app + 0x220);
-            if (gameMode && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
-                *(DWORD *)(ball[6]*0xA0 + 0x5EC + app) = 500;
+            int pidxB = ball[6];
+            if (gameMode && pidxB >= 0 && pidxB <= 3 && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
+                *(DWORD *)(pidxB*0xA0 + 0x5EC + app) = 500;
                 if (g_operatorNew && g_ScoreObjectCtor && g_TimerDecrement && g_AthenaListAppend) {
                     void *mem = g_operatorNew(0x30);
                     if (mem) {
-                        int so = g_ScoreObjectCtor(mem, (int)board, ball[6]*0xA0 + 0x5CC + app, "EXTRA TIME:");
+                        int so = g_ScoreObjectCtor(mem, (int)board, pidxB*0xA0 + 0x5CC + app, "EXTRA TIME:");
                         g_TimerDecrement(so);
                         g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                     }
@@ -705,28 +969,26 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         }
     }
 
-    /* ── Odd: E:GRAVITY ── */
+    /* ── Odd: E:GRAVITY ── (direct tag parse; the SceneObject/MWParser
+     * round-trip per touch is suspected in the repeated-flip crash, so the
+     * type is read straight from the event name: E:GRAVITY<TYPE>X</TYPE>*.
+     * Same native fns, same latching semantics, zero parser objects.) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_GRAVITY)) && my_strnicmp(name, "E:GRAVITY", 9) == 0) {
-        if (g_SceneObjectSub1Ctor && g_AthenaStringSet && g_MWParserReadTag && g_StreamReaderDtor) {
-            char strObj[64];
-            g_SceneObjectSub1Ctor(strObj);
-            g_AthenaStringSet(strObj, name);
-            DWORD *tag;
-            while ((tag = (DWORD *)g_MWParserReadTag(strObj)) != NULL) {
-                if (my_stricmp((char *)tag[1], "TYPE") == 0) {
-                    if (my_stricmp((char *)tag[2], "NORMAL") == 0 && g_NormalGravityReset)
-                        g_NormalGravityReset((int)ball);
-                    if (my_stricmp((char *)tag[2], "X") == 0 && g_BallSetTiltedGravity)
-                        g_BallSetTiltedGravity((int)ball);
-                    if (my_stricmp((char *)tag[2], "Z") == 0 && g_BallSetFlatGravity)
-                        g_BallSetFlatGravity((int)ball);
-                }
-                /* Original game: (**(code **)*puVar4)(1) — double dereference.
-                 * tag[0] is a pointer to a vtable; vtable[0] is the destructor. */
-                (*(void (__thiscall **)(DWORD))(*(DWORD*)tag[0]))(1);
+        const char *tp = name;
+        int gtype = -1, scanned = 0;
+        while (scanned < 64 && *tp) {
+            if (tp[0]=='<' && tp[1]=='T' && tp[2]=='Y' && tp[3]=='P' && tp[4]=='E' && tp[5]=='>') {
+                char c0 = tp[6], c1 = tp[7];
+                if (c0=='N') gtype = 0;                 /* NORMAL */
+                else if (c0=='X' && c1=='<') gtype = 1;
+                else if (c0=='Z' && c1=='<') gtype = 2;
+                break;
             }
-            g_StreamReaderDtor(strObj);
+            tp++; scanned++;
         }
+        if (gtype == 0 && g_NormalGravityReset) g_NormalGravityReset((int)ball);
+        else if (gtype == 1 && g_BallSetTiltedGravity) g_BallSetTiltedGravity((int)ball);
+        else if (gtype == 2 && g_BallSetFlatGravity) g_BallSetFlatGravity((int)ball);
     }
 
     /* ── Odd: N:JUMPFIRST / N:JUMPSECOND ── */
@@ -791,7 +1053,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         if (*(int *)((char *)ball + 0x7F8) == 0) {
             if (g_SoundPlayChannel && app) {
                 int ch = *(int *)(app + 0x4D8);
-                if (ch) g_SoundPlayChannel(ch);
+                if (ch) g_SoundPlayChannel(ch, 1.0f);
             }
         }
         *(int *)((char *)ball + 0x7F8) = 100;
@@ -802,9 +1064,13 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         if (g_BallGrow) g_BallGrow((int)ball);
     }
 
-    /* ── Odd: E:DROPLIFT ── */
+    /* ── Odd: E:DROPLIFT — null-guarded: no DROPPER/bare-LIFTER S1 built
+     * means UNI_BONK_STORE is 0 (invisible lifter); calling the native
+     * activate on 0/garbage = touch crash. Skip instead. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_DROPLIFT)) && my_stricmp(name, "E:DROPLIFT") == 0) {
-        if (g_DropLiftActivate) g_DropLiftActivate(*(int *)((char *)ext + UNI_BONK_STORE));
+        int droper = *(int *)((char *)ext + UNI_BONK_STORE);
+        if (droper && !IsBadReadPtr((void *)droper, 4) && g_DropLiftActivate)
+            g_DropLiftActivate(droper);
     }
 
     /* ── Odd: E:PIPERANDOM (complex — simplified to core behavior) ── */
@@ -816,10 +1082,18 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
          * and board+0x4370 IS the Odd BadBall spawn flag (dword-idx 0x10DC
          * in the decomp = byte 0x4370). Same write lands on SAW1's slot in
          * other levels (offset reuse) — hence both slots are written here. */
-        if (difficulty != 0 && level == 9)
+        if (difficulty != 0 && level == 9) {
             *(char *)((char *)ext + BRD_BB_FLAG) = 1;
+            /* Native also sets board+0x4370 (the spawner enable the Odd
+             * update reads). Mirror it (preload-gap pattern). */
+            if (BoardHasOffset(board, 0x4370, 1)) *(BYTE *)((char *)board + 0x4370) = 1;
+        }
         /* Random pipe selection */
         if (g_CPUIDRNG && g_AthenaHashTableLookup) {
+            /* Native inits a stack list, feeds it to the hash lookup, and
+             * frees it after (leak-free). Replicate the lifecycle. */
+            char listBuf[0x410];
+            if (g_AthenaListInit) g_AthenaListInit(listBuf, 0);
             void *ht = *(void **)((char *)board + BOARD_MESHWORLD);
             int rng = RNG_call((void *)0x4F7360, 0, 2, 0);
             float pos[3] = {0,0,0};
@@ -848,6 +1122,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 DWORD snd = *(DWORD *)(app + 0x468);
                 if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)ball + 0x164), *(float *)((char *)ball + 0x168), *(float *)((char *)ball + 0x16C), 1.0f);
             }
+            /* Free the lookup list (native Vec3List_Free — ECX-only). */
+            if (g_Vec3ListFree) ((void (__thiscall *)(void *))g_Vec3ListFree)((void *)listBuf);
         }
     }
 
@@ -864,6 +1140,18 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             DWORD mgObj = *(DWORD *)((char *)ext + UNI_MAGNIFYING_GLASS);
             if (mgObj) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (int)ball);
         }
+        /* Native Odd (0x40F206+) returns via its epilogue for E:LIMIT
+         * touches and NEVER calls global DispatchCollisionEvents, while
+         * the global E:LIMIT handler (0x40C74B) kills UNGATED
+         * (ball+0x768=0, +0x2E9=1, no gravity check). Falling through to
+         * call_global re-armed the plane in the wrong gravity — the
+         * reported wrong-gravity kill. UNIVERSAL presence rule (no
+         * content/slot IDs anywhere): boards that HAVE gravity planes
+         * (COLL_FLAG_GRAVITY, same flag that gates the handler above)
+         * own this touch — suppress global. All other boards (Sky with
+         * its magnifier, plain levels, customs without gravity) fall
+         * through to the legacy global behavior exactly as before. */
+        if (*(BYTE*)((char*)ext + COLL_FLAG_GRAVITY)) return;
     }
     if ((*(BYTE*)((char*)ext + COLL_FLAG_LIMITX)) && my_stricmp(name, "E:LIMITX") == 0) {
         if (*(int *)((char *)ball + 0x748) == 1) {
@@ -899,132 +1187,25 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Toob: E:BRANCH (pipe branching system) ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BRANCH)) && my_strnicmp(name, "E:BRANCH", 8) == 0) {
-        if (g_AthenaHashTableLookup && g_CPUIDRNG && g_Vec3NormalizeAndScale &&
-            g_AthenaListInit && g_AthenaListAppend && g_AthenaListGetSize &&
-            g_AthenaListGetIterator && g_operatorNew) {
-            void *ht = *(void **)((char *)board + BOARD_MESHWORLD);
-            if (ht) {
-                /* Local AthenaList for position+vector pairs */
-                char listBuf[0x420]; /* AthenaList struct */
-                g_AthenaListInit(listBuf, 0);
-
-                char *branchName = name + 2; /* skip "E:" prefix */
-                int isBranchB = (my_stricmp(name + 8, "(B)") == 0);
-
-                /* Collect up to 5 POS/VECTOR pairs from hash table */
-                int i;
-                for (i = 1; i <= 5; i++) {
-                    char posKey[64], vecKey[64];
-                    sprintf(posKey, "%s-POS%.2d", branchName, i);
-                    sprintf(vecKey, "%s-VECTOR%.2d", branchName, i);
-
-                    float pos[3] = {0,0,0};
-                    float vec[3] = {0,0,0};
-                    char found1 = 0, found2 = 0;
-
-                    g_AthenaHashTableLookup(ht, pos, posKey, &found1);
-                    if (!found1) break;
-                    g_AthenaHashTableLookup(ht, vec, vecKey, &found2);
-                    if (!found2) break;
-
-                    /* Allocate 0x18 bytes: pos[3] + vec[3] */
-                    float *entry = (float *)g_operatorNew(0x18);
-                    if (entry) {
-                        entry[0] = pos[0]; entry[1] = pos[1]; entry[2] = pos[2];
-                        entry[3] = vec[0]; entry[4] = vec[1]; entry[5] = vec[2];
-                        g_AthenaListAppend(listBuf, (int)entry);
-                    }
-                }
-
-                /* Pick a random entry and compute direction */
-                int count = g_AthenaListGetSize(listBuf);
-                if (count > 0) {
-                    int rngIdx = RNG_call((void *)0x4F7360, 0, count, 0);
-                    if (rngIdx < 0) rngIdx = 0;
-                    if (rngIdx >= count) rngIdx = 0;
-
-                    /* Get the entry at rngIdx */
-                    int iter = g_AthenaListGetIterator(listBuf);
-                    *(int *)(listBuf + 8 + iter * 4) = 0;
-                    float *entry = NULL;
-                    if (count >= 1) {
-                        entry = *(float **)(*(int **)(listBuf + 0x40C));
-                        *(int *)(listBuf + 8 + iter * 4) = 1;
-                    }
-                    /* Walk to the rngIdx-th entry */
-                    int idx;
-                    for (idx = 0; idx < rngIdx && entry; idx++) {
-                        int next = *(int *)(listBuf + 8 + iter * 4);
-                        if (count <= next) break;
-                        entry = *(float **)(*(int **)(listBuf + 0x40C) + next * 4);
-                        *(int *)(listBuf + 8 + iter * 4) = next + 1;
-                    }
-
-                    if (entry) {
-                        /* direction = vec - pos */
-                        float dx = entry[3] - entry[0];
-                        float dy = entry[4] - entry[1];
-                        float dz = entry[5] - entry[2];
-                        float dir[3] = {dx, dy, dz};
-                        g_Vec3NormalizeAndScale(dir, 1.0f);
-
-                        /* Double the direction */
-                        dx = dir[0] + dir[0];
-                        dy = dir[1] + dir[1];
-                        dz = dir[2] + dir[2];
-
-                        /* Set trajectory target = entry pos */
-                        *(BYTE *)((char *)ball + 0xC3C) = 1;
-                        *(float *)((char *)ball + 0xC40) = entry[0];
-                        *(float *)((char *)ball + 0xC44) = entry[1] + *(float *)((char *)ball + 0x284) + 0.0078125f;
-                        *(float *)((char *)ball + 0xC48) = entry[2];
-
-                        /* For (B) branches, double direction again (4x total) */
-                        if (isBranchB) {
-                            dx += dx; dy += dy; dz += dz;
-                        }
-
-                        /* Set ball velocity */
-                        int phys = ball[0x69];
-                        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
-                            *(float *)(phys + 0xCA4) = dx;
-                            *(float *)(phys + 0xCA8) = dy;
-                            *(float *)(phys + 0xCAC) = dz;
-                        }
-                    }
-                }
-
-                /* Free all allocated entries */
-                {
-                    int iter2 = g_AthenaListGetIterator(listBuf);
-                    int *iterSlot = (int *)(listBuf + 8 + iter2 * 4);
-                    *iterSlot = 0;
-                    if (g_AthenaListGetSize(listBuf) >= 1) {
-                        void *p = *(void **)(*(int **)(listBuf + 0x40C));
-                        *iterSlot = 1;
-                        while (p) {
-                            /* Free is at 0x4BA74D (free) — but we don't have a pointer.
-                             * The original game calls _free directly. We can use our
-                             * operator's free or just leak (the game does this too
-                             * if Vec3List_Free fails). For safety, use the game's free. */
-                            typedef void (__cdecl *free_fn)(void *);
-                            static free_fn g_free = NULL;
-                            if (!g_free) g_free = (free_fn)(g_moduleBase + 0x000BA74D);
-                            if (g_free) g_free(p);
-                            int next = *iterSlot;
-                            if (g_AthenaListGetSize(listBuf) <= next) break;
-                            p = *(void **)(*(int **)(listBuf + 0x40C) + next * 4);
-                            *iterSlot = next + 1;
-                        }
-                    }
-                }
-                /* Vec3List_Free cleans up the AthenaList itself */
-                {
-                    typedef void (__thiscall *Vec3List_Free_t)(void *list);
-                    Vec3List_Free_t freeFn = (Vec3List_Free_t)g_Vec3ListFree;
-                    if (freeFn) freeFn(listBuf);
-                }
-            }
+        { char dl[160]; wsprintfA(dl, "TOUCH name=%s ball=(%d,%d,%d) diff=%d", name,
+            (int)*(float *)((char *)ball + 0x164), (int)*(float *)((char *)ball + 0x168),
+            (int)*(float *)((char *)ball + 0x16C), difficulty); ToobDiag(dl); }
+        /* Native (A)-arm (Ghidra-verified 0x410020): tourney-gated, sets the
+         * SAW obj (board+0x4380) +0x110C=1. Native slot first (mirrored at
+         * create), ext fallback. */
+        if (difficulty != 0 && my_stricmp(name + 8, "(A)") == 0) {
+            int sawObj = BoardHasOffset(board, 0x4380, 4) ? *(int *)((char *)board + 0x4380) : 0;
+            if (!sawObj) sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+            if (sawObj) *(BYTE *)(sawObj + 0x110C) = 1;
+        }
+        /* Native teleports on BOTH (A) and (B) touches (0x410020: the suffix
+         * compare only selects the (A) saw-arm above; both suffixes fall
+         * into the shared POS/VECTOR teleport, keyed by the touched name).
+         * Shared driver with the proximity path; no-op when C3C armed. */
+        if (*(BYTE *)((char *)ball + 0xC3C) == 0) {
+            char *branchName = name + 2; /* skip "E:" prefix */
+            int isBranchB = (my_stricmp(name + 8, "(B)") == 0);
+            FireBranchTeleport(board, ball, branchName, isBranchB);
         }
     }
 
@@ -1035,6 +1216,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Toob: N:SAWTEETH ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SAWTEETH)) && my_strnicmp(name, "N:SAWTEETH", 10) == 0) {
+        { char dl[160]; wsprintfA(dl, "SAWTEETH meshObj=%d m10F4=%d b7DC=%d",
+            (int)meshObj, meshObj ? *(int *)(meshObj + 0x10F4) : -999,
+            *(int *)((char *)ball + 0x7DC)); ToobDiag(dl); }
         if (meshObj && *(int *)(meshObj + 0x10F4) == 0 && *(int *)((char *)ball + 0x7DC) < 1) {
             *(int *)((char *)ball + 0x7DC) = 0x32;
             float vx = *(float *)(meshObj + 0x1100);
@@ -1133,25 +1317,35 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         *(int *)((char *)ball + 0xC5C) = 0xF;
     }
 
-    /* ── Glass: N:TENBONUS1 / N:TENBONUS2 ── */
+    /* ── Glass: N:TENBONUS1 / N:TENBONUS2 ──
+     * Native-exact trigger (re-derived 0x417760/0x41791D 2026-11-20): fires
+     * on ANY touch with a readable phys block. The old mag < 3.75 / 2.0
+     * gates were a misread (both fcompl targets are 0.0 with a NaN-only
+     * skip) and silently vetoed every real touch, so the smashers never
+     * smashed. Once-per-race board flags +0x438C/+0x438D. Sound channels
+     * are asymmetric in the binary: TB1 = App+0x52C, TB2 = App+0x4D0.
+     * Positions from native board slots (+0x436C/70 ch +0x436C for TB1;
+     * +0x4380/7C ch +0x4378 for TB2); ext copies kept for render. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_TENBONUS1)) && my_strnicmp(name, "N:TENBONUS1", 11) == 0) {
         int phys = ball[0x69];
-        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
-            float speed = sqrtf(*(float*)(phys+0xCA4)**(float*)(phys+0xCA4) + *(float*)(phys+0xCA8)**(float*)(phys+0xCA8) + *(float*)(phys+0xCAC)**(float*)(phys+0xCAC));
-            if (speed >= 2.0f && *(char *)((char *)ext + REND_GLASS_FLAG1) == 0) {
+        if (phys && !IsBadReadPtr((void *)phys, 0xCB0) &&
+            BoardHasOffset(board, 0x436C, 16)) {
+            if (*(char *)((char *)board + 0x438C) == 0) {
+                *(BYTE *)((char *)board + 0x438C) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG1) = 1;
                 if (g_SoundPlay3D && app) {
                     DWORD snd = *(DWORD *)(app + 0x52C);
-                    if (snd) g_SoundPlay3D((void *)snd, *(float*)((char*)ext+REND_GLASS_S1_X), *(float*)((char*)ext+REND_GLASS_S1_Y), *(float*)((char*)ext+REND_GLASS_S1_Z), 1.0f);
+                    if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x436C), *(float *)((char *)board + 0x4370), *(float *)((char *)board + 0x4374), 1.0f);
                 }
                 if (app) {
                     int gameMode = *(int *)(app + 0x220);
-                    if (gameMode && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
-                        *(DWORD *)(ball[6]*0xA0 + 0x5EC + app) = 1000;
+                    int pidxC = ball[6];
+                    if (gameMode && pidxC >= 0 && pidxC <= 3 && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
+                        *(DWORD *)(pidxC*0xA0 + 0x5EC + app) = 1000;
                         if (g_operatorNew && g_ScoreObjectCtor && g_TimerDecrement && g_AthenaListAppend) {
                             void *mem = g_operatorNew(0x30);
                             if (mem) {
-                                int so = g_ScoreObjectCtor(mem, (int)board, ball[6]*0xA0 + 0x5CC + app, "EXTRA TIME:");
+                                int so = g_ScoreObjectCtor(mem, (int)board, pidxC*0xA0 + 0x5CC + app, "EXTRA TIME:");
                                 g_TimerDecrement(so);
                                 g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                             }
@@ -1163,22 +1357,27 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     }
     if ((*(BYTE*)((char*)ext + COLL_FLAG_TENBONUS2)) && my_strnicmp(name, "N:TENBONUS2", 11) == 0) {
         int phys = ball[0x69];
-        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
-            float speed = sqrtf(*(float*)(phys+0xCA4)**(float*)(phys+0xCA4) + *(float*)(phys+0xCA8)**(float*)(phys+0xCA8) + *(float*)(phys+0xCAC)**(float*)(phys+0xCAC));
-            if (speed >= 2.0f && *(char *)((char *)ext + REND_GLASS_FLAG2) == 0) {
+        if (phys && !IsBadReadPtr((void *)phys, 0xCB0) &&
+            BoardHasOffset(board, 0x4378, 16)) {
+            if (*(char *)((char *)board + 0x438D) == 0) {
+                *(BYTE *)((char *)board + 0x438D) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG2) = 1;
                 if (g_SoundPlay3D && app) {
+                    /* Both panes play the GlassBonus smash (0x52C). Native
+                     * TB2 uses 0x4D0 (whose head is "ting"), but the smash
+                     * effect is the GlassBonus crash — user-confirmed. */
                     DWORD snd = *(DWORD *)(app + 0x52C);
-                    if (snd) g_SoundPlay3D((void *)snd, *(float*)((char*)ext+REND_GLASS_S2_X), *(float*)((char*)ext+REND_GLASS_S2_Y), *(float*)((char*)ext+REND_GLASS_S2_Z), 1.0f);
+                    if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x4378), *(float *)((char *)board + 0x437C), *(float *)((char *)board + 0x4380), 1.0f);
                 }
                 if (app) {
                     int gameMode = *(int *)(app + 0x220);
-                    if (gameMode && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
-                        *(DWORD *)(ball[6]*0xA0 + 0x5EC + app) = 1000;
+                    int pidxD = ball[6];
+                    if (gameMode && pidxD >= 0 && pidxD <= 3 && *(char *)(gameMode + 0x10) == 0 && *(char *)(gameMode + 0x11) == 0) {
+                        *(DWORD *)(pidxD*0xA0 + 0x5EC + app) = 1000;
                         if (g_operatorNew && g_ScoreObjectCtor && g_TimerDecrement && g_AthenaListAppend) {
                             void *mem = g_operatorNew(0x30);
                             if (mem) {
-                                int so = g_ScoreObjectCtor(mem, (int)board, ball[6]*0xA0 + 0x5CC + app, "EXTRA TIME:");
+                                int so = g_ScoreObjectCtor(mem, (int)board, pidxD*0xA0 + 0x5CC + app, "EXTRA TIME:");
                                 g_TimerDecrement(so);
                                 g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                             }
@@ -1241,9 +1440,20 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 float vz = *(float *)(phys + 0xCAC) * 2.0f;
                 float vy = 0.0f;
                 float speed = sqrtf(vx*vx + vz*vz);
-                if (speed < 1.25f) g_Vec3NormalizeAndScale((float[]){vx,vy,vz}, 1.25f);
+                /* NOTE: NormalizeAndScale(vec, s) rewrites vec in place —
+                 * the old code passed a compound-literal temp and kept the
+                 * stale vx/vy/vz, so the clamp never applied. */
+                if (speed < 1.25f) {
+                    float dir[3] = {vx, vy, vz};
+                    g_Vec3NormalizeAndScale(dir, 1.25f);
+                    vx = dir[0]; vy = dir[1]; vz = dir[2];
+                }
                 speed = sqrtf(vx*vx + vy*vy + vz*vz);
-                if (speed > 3.0f) g_Vec3NormalizeAndScale((float[]){vx,vy,vz}, 3.0f);
+                if (speed > 3.0f) {
+                    float dir[3] = {vx, vy, vz};
+                    g_Vec3NormalizeAndScale(dir, 3.0f);
+                    vx = dir[0]; vy = dir[1]; vz = dir[2];
+                }
                 *(float *)(phys + 0xCA4) = vx;
                 *(float *)(phys + 0xCA8) = vy;
                 *(float *)(phys + 0xCAC) = vz;

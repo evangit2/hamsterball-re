@@ -34,6 +34,8 @@ typedef unsigned long long QWORD;
  * Debug logging (forward declaration — defined later, used by hook functions)
  * ═══════════════════════════════════════════════════════════════════════════ */
 void DebugLog(const char *msg);
+void SkyDiag(const char *msg);
+void ImpDiag(const char *msg);
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)
@@ -68,6 +70,7 @@ void DebugLog(const char *msg);
 /* CreateDynamicObjects ctor RVAs */
 #define RVA_Tipper_ctor              0x00037960
 #define RVA_TipperVisual_ctor        0x000661a0
+#define RVA_Tipper_Update            0x00037A40 /* tipper slot-11 update (FUN_00437A40, Ghidra-created 2026-11-03): 4-state fire/hold/blink machine + pose tail */
 #define RVA_Gluebie_ctor             0x00037cb0
 #define RVA_Catapult_ctor            0x00037e10
 #define RVA_Mace_ctor                0x00038750
@@ -103,6 +106,7 @@ void DebugLog(const char *msg);
 #define RVA_Gear_ctor                0x00037590
 #define RVA_Pendulum_ctor            0x00037700
 #define RVA_BreakBridge_ctor         0x00036d70
+#define RVA_BreakBridge_break        0x00036e70
 #define RVA_Level_FindObjectByName   0x00060530
 #define RVA_Sound_InitChannels       0x00034580
 
@@ -336,6 +340,15 @@ typedef enum {
     FEAT_BUMPER_DECAY  = 1 << 4,  /* Beginner/Toob/Master bumper lit decay */
     FEAT_NEON_CAM      = 1 << 5,  /* Neon ball-following camera */
     FEAT_SKY_POPCYL    = 1 << 6,  /* Sky popcylinder activator */
+    FEAT_EXPERT_LISTS  = 1 << 7,  /* Expert spinner lists 4380/4798 inited */
+    FEAT_TOWER_LISTS   = 1 << 8,  /* Tower lists 43B8/47D0/4BE8/5000 inited (cross-level) */
+    FEAT_TIPPER_VIS    = 1 << 10, /* Draw tipper visuals (universal boards;
+                                     native render skips our 0x2578 objs) */
+    FEAT_EXPERT_JUDGE  = 1 << 9,  /* Expert judge list 4BBC inited (own bit:
+                                     4380/4798 may be inited first by the
+                                     spinner branch, which must NOT mark 4BBC
+                                     done order-independently) */
+    FEAT_POP_LISTS     = 1 << 11, /* Master pop list 5428 inited (own bit) */
 } UpdateFeature;
 
 /* Render feature flags — separate from update features.
@@ -369,13 +382,22 @@ typedef enum {
  * g_extFeat is per-board auto-enable bitmask (replaces g_updateFeatures[level]).
  * ═══════════════════════════════════════════════════════════════════════════ */
 #define MAX_EXT_MAP 32
-typedef struct { void* board; void* ext; DWORD feat; DWORD extSize; } ExtEntry;
+typedef struct { void* board; void* ext; DWORD feat; DWORD extSize; DWORD boardSize; } ExtEntry;
 static ExtEntry g_extMap[32] = {{0}};
 
 /* Board bounds check via VirtualQuery — IsBadWritePtr only checks page
  * writability, not HeapAlloc bounds. This checks committed region size. */
 static int BoardHasOffset(void* board, DWORD offset, DWORD need) {
     if (!board) return 0;
+    /* Precise check when the ctor recorded this board's real alloc size.
+     * (VirtualQuery over-estimates: game heaps commit in large regions, and
+     * game boards are not on the process heap so the HeapSize branch below
+     * never fires for them.) */
+    { int i; for (i = 0; i < MAX_EXT_MAP; i++)
+        if (g_extMap[i].board == board && g_extMap[i].boardSize) {
+            if (offset + need > g_extMap[i].boardSize) return 0;
+            return 1;
+        } }
     MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery(board, &mbi, sizeof(mbi))) return 0;
     if (mbi.State != MEM_COMMIT) return 0;
@@ -415,7 +437,22 @@ static void* GetBoardExt(void* board) {
     for (i = 0; i < MAX_EXT_MAP; i++) {
         if (g_extMap[i].board == board && g_extMap[i].ext) {
             /* Validate ext is still a live HeapAlloc block, not freed */
-            if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext)) return g_extMap[i].ext;
+            if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext)) {
+                /* HeapValidate passes on freed-but-committed corpses (proven
+                 * Tower crash 0001:00008C77: ext+0xB956 faulted after earlier
+                 * flag reads hit committed garbage — tail page uncommitted).
+                 * Probe the full range; a dangling ext falls back to native
+                 * instead of faulting. Clear the stale entry so the next
+                 * EnsureBoardExt rebuilds fresh. */
+                if (IsBadReadPtr(g_extMap[i].ext, EXT_SIZE)) {
+                    HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
+                    g_extMap[i].board = NULL; g_extMap[i].ext = NULL;
+                    g_extMap[i].extSize = 0; g_extMap[i].feat = 0;
+                    g_extMap[i].boardSize = 0;
+                    return NULL;
+                }
+                return g_extMap[i].ext;
+            }
         }
     }
     /* NOTE: board+EXT_PTR (0xAB00) is BEYOND vanilla board alloc (~0x4400 for
@@ -437,13 +474,16 @@ static int SweepStaleExts(void) {
     for (i = 0; i < MAX_EXT_MAP; i++) {
         if (!g_extMap[i].board && !g_extMap[i].ext) continue;
         /* Only reap when the BOARD is dead. A live board with NULL ext is a
-         * feat-only entry (scan ran before Ensure) — keep its feat bits. */
-        int bok = g_extMap[i].board && HeapValidate(GetProcessHeap(), 0, g_extMap[i].board);
+         * feat-only entry (scan ran before Ensure) — keep its feat bits.
+         * Fix 2026-10-20: HeapValidate on the process heap cannot judge game
+         * boards (foreign heap, always FALSE) — use page-commit instead. */
+        MEMORY_BASIC_INFORMATION smbi;
+        int bok = g_extMap[i].board && VirtualQuery(g_extMap[i].board, &smbi, sizeof(smbi)) && smbi.State == MEM_COMMIT;
         if (!bok) {
             if (g_extMap[i].ext && HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext))
                 HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
             g_extMap[i].board = NULL; g_extMap[i].ext = NULL;
-            g_extMap[i].extSize = 0; g_extMap[i].feat = 0;
+            g_extMap[i].extSize = 0; g_extMap[i].feat = 0; g_extMap[i].boardSize = 0;
             freed = 1;
         }
     }
@@ -482,6 +522,7 @@ static void FreeBoardExt(void* board) {
             if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext)) HeapFree(GetProcessHeap(),0,g_extMap[i].ext);
             g_extMap[i].ext=NULL;
             g_extMap[i].extSize=0;
+            g_extMap[i].boardSize=0;
         }
         g_extMap[i].feat=0;
         g_extMap[i].board=NULL;
@@ -523,8 +564,26 @@ typedef void (__thiscall *RenderContext_Init_t)(void *out);
 typedef void (__thiscall *Matrix4_Identity_t)(void *out); /* native 0x457FD0: ECX-only (movl $0x4D8E68,(%ecx); ret) */
 typedef void (__thiscall *Gfx_ScaleFn_t)(void *gfx, float val);
 typedef void (__thiscall *Gfx_SetPosition_t)(void *gfx, float x, float y, float z);
+/* Catapult per-instance fling power (percent, 100 = native 50). Set at
+ * create from the CATAPULT<n> S1 suffix (any level); applied after Launch
+ * in the E:CATAPULTBOTTOM handler (Launch always resets 0x10F4 to 50). */
+#define CATAPULT_PWR_MAX 16
+static void *g_catPwrObj[CATAPULT_PWR_MAX];
+static int g_catPwrVal[CATAPULT_PWR_MAX];
+static int g_catPwrCount = 0;
+static void CatapultSetPower(void *obj, int pct) {
+    int i;
+    if (!obj || pct <= 0) return;
+    for (i = 0; i < g_catPwrCount; i++) if (g_catPwrObj[i] == obj) { g_catPwrVal[i] = pct; return; }
+    if (g_catPwrCount < CATAPULT_PWR_MAX) { g_catPwrObj[g_catPwrCount] = obj; g_catPwrVal[g_catPwrCount] = pct; g_catPwrCount++; }
+}
+static int CatapultGetPower(void *obj) {
+    int i;
+    for (i = 0; i < g_catPwrCount; i++) if (g_catPwrObj[i] == obj) return g_catPwrVal[i];
+    return 0;
+}
 typedef void (__fastcall *Timer_Init_t)(void *out);
-typedef void (__thiscall *Timer_Cleanup_t)(void *timer, void *arg); /* native 0x457A50: ret $0x4, reads struct from stack */
+typedef void (__fastcall *Timer_Cleanup_t)(void *timer); /* native 0x457A40: ECX-only, re-stamps vtable */
 typedef void (__stdcall *Matrix_TransformVec3_t)(float *out, float *in);
 typedef void (__fastcall *Matrix44_Zero_t)(int *out);
 typedef void (__thiscall *Scene_ForEachBall_SetVelocity_t)(void *board, float x, float y, float z);
@@ -572,6 +631,18 @@ static Board_UpdateRaceState_t    g_BoardUpdateRaceState = NULL;
  * once (orig IS base on shared levels; customs self-delegate). */
 typedef void (__fastcall *RaceState_t)(void *board);
 static RaceState_t g_origRaceState[16] = { NULL }; /* index 1-15 */
+static void *g_origUpdate[16] = { NULL };   /* slot 1 orig (for DETACH restore) */
+static void *g_origDispatch[16] = { NULL }; /* slot 29 orig (for DETACH restore) */
+/* Saved original vtable[33] (CreateDynamicObjects) per level — used by the
+ * native-ctor fast path (UNI_NATIVE_CTOR): native-built boards get native
+ * objects via the orig create instead of our replicating handler. */
+typedef void (__thiscall *CreateDynamic_t)(void *board, char *name, void *out1, void *out2, int *s1data);
+static CreateDynamic_t g_origCreate[16] = { NULL }; /* index 1-15 */
+/* Saved original vtable[24] (render) for patched levels {2,5,10,12,13,14}.
+ * Native-ctor fast path calls these (native custom scenes) instead of the
+ * shared base render. __thiscall(board, gfx), callee-cleans 4 (RET 4). */
+typedef void (__thiscall *Render_t)(void *board, int gfx);
+static Render_t g_origRender[16] = { NULL }; /* index 1-15 */
 static Level_RenderDynamicObjects_t g_RenderDynamicObjects = NULL;
 static Graphics_SetProjection_t  g_GraphicsSetProjection = NULL;
 static Graphics_SetCullMode2_t    g_GraphicsSetCullMode2 = NULL;
@@ -585,6 +656,24 @@ static Gfx_SetPosition_t          g_GfxSetPosition = NULL;
 static Timer_Init_t               g_TimerInit = NULL;
 static Timer_Cleanup_t            g_TimerCleanup = NULL;
 static Matrix_TransformVec3_t     g_MatrixTransformVec3 = NULL;
+/* Site-exact Scale call frames (plain C calls leave the callee's mode slot as
+ * stack garbage and the built matrix scrambles). Old proven shape: 4 regs.
+ * Bridge: dword mode @call-esp+0xC0 (carry 0x41CF17-2B mode 0, pose mode 1).
+ * Wheel (Dizzy 0x41DCC7-DF): byte 3 @call-esp+0x118. Swirl (0x41DDFE-0C):
+ * no mode write (zeroed scratch). Buffers must be >= 0x100. */
+static void ScaleZ_Native(void *timer, float angle, int mode) {
+    union { float f; int i; } u; u.f = angle;
+    __asm__ volatile (
+        "subl $0x100, %%esp\n\t"
+        "movl $0, (%%esp)\n\t"
+        "movl %2, 0xBC(%%esp)\n\t"   /* = call-esp+0xC4 (native 0x41CF20/0x41CFCA slot) */
+        "pushl %1\n\t"
+        "movl %0, %%ecx\n\t"
+        "call *%3\n\t"
+        "addl $0x104, %%esp\n\t"
+        : : "r"(timer), "r"(u.i), "r"(mode), "r"(g_GfxScaleZ)
+        : "ecx", "memory", "cc");
+}
 static Matrix44_Zero_t            g_Matrix44Zero = NULL;
 static Scene_ForEachBall_SetVelocity_t g_SceneForEachBallSetVelocity = NULL;
 static FUN_0044fa90_t             g_CreateTarBubble = NULL;
@@ -620,8 +709,8 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define RVA_Gfx_ScaleY                0x00057C90
 #define RVA_Gfx_ScaleX                0x00057C60
 #define RVA_Gfx_SetPosition           0x00057B50
-#define RVA_Timer_Init                0x00057A40
-#define RVA_Timer_Cleanup             0x00057A50
+#define RVA_Timer_Init                0x00057AD0
+#define RVA_Timer_Cleanup             0x00057A40
 #define RVA_Matrix_TransformVec3      0x0000A0B0
 #define RVA_Matrix44_Zero             0x00057B10
 #define RVA_Scene_ForEachBall_SetVel  0x00019B70
@@ -669,6 +758,7 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define RVA_Pendulum_PlayCollisionSound 0x00036B70
 #define RVA_Pendulum_AddIndex         0x00036390
 #define RVA_ScoreObject_ctor          0x0004BE80
+#define RVA_ToobClampZoom             0x00041F7E0
 #define RVA_Timer_Decrement           0x0004BEF0
 #define RVA_ArenaScoreParticle_ctor   0x0004AD50
 #define RVA_AthenaHashTable_Lookup    0x000605E0
@@ -881,6 +971,9 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define UNI_SAW_MESH         0x86CC  /* Saw mesh (Toob) */
 #define UNI_FALLOUT_MESH     0x86D0  /* Fallout mesh (Toob) */
 #define UNI_GLUEBIE_MESH     0x86D4  /* Gluebie mesh (Dizzy) */
+#define UNI_TIPPER_POSES     0xBB00  /* 8 tipper poses x,y,z,yaw (16B each) */
+#define UNI_TIPPER_POSE_N    0xBB80  /* tipper pose count */
+#define UNI_PUMP_SKIP        0xBBA8  /* v13.28: 0=unscanned 1=skip(native walks) 2=pump */
 #define UNI_LOOPER_MESH      0x86D8  /* Looper mesh (Impossible) */
 #define UNI_GEAR_MESH        0x86DC  /* Gear mesh (Impossible) */
 #define UNI_BIGGEAR_MESH     0x86E0  /* BigGear mesh (Impossible) */
@@ -916,6 +1009,7 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define UNI_POPCYL_MESH_BASE 0xB940  /* PopCylinder meshes (2*4) */
 #define UNI_BBRIDGE1_MESH    0xB948  /* BBridge1 mesh (Master) */
 #define UNI_BBRIDGE2_MESH    0xB94C  /* BBridge2 mesh (Master) */
+#define UNI_YELLOWLINK_MESH  0xB950  /* YellowLink chain MeshNode (Tower +0x4374) */
 
 /* ── Clobber-fix: dedicated slots in free tail 0xB990+ (were sharing 0x85E8/85F0/8638/863C/8640) ──
  * FALLOUT1 was storing at BRIDGE_COUNTER (0x863C), Toob Saw2 at BRIDGE_STATE (0x8638),
@@ -943,6 +1037,31 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define UNI_NEON_GLOW_ACTIVE 0xBA00  /* byte: 1 = lf_10 built follower lights (S3-gap gate passed) */
 #define UNI_NEON_HAS_NATIVE  0xBA04  /* byte: cached S3 scan — 1 = file has its own light(s) */
 /* Next free: 0xBA08, tail to 0xC000 remaining */
+#define UNI_CONTENT_FILE  0xBA08  /* dword: stock-file content id 1..15 (0=custom/unknown), from level filename — NEVER slot */
+#define UNI_NATIVE_CTOR   0xBA0C  /* dword: 1 = board built by NATIVE level ctor (fast path: native objects/slots exist). Handler delegation is UNI_NATIVE_HANDLERS below. */
+#define UNI_NATIVE_HANDLERS 0xBA2C /* dword: 1 = create/collide/racestate/update/render delegate to native orig; 0 = universal handlers. Follows CTOR except content-10 (universal Toob: native build, universal handlers). */
+#define UNI_FORCE_UNI_CREATE 0xBA30 /* dword: sky_uni_create.txt present -> create mirrors run even when native-owned (Sky handler bisect 2026-11-21) */
+#define UNI_FORCE_UNI_RACE   0xBA34 /* dword: sky_uni_race.txt present -> universal racestate even when HANDLERS=1 */
+#define UNI_FORCE_UNI_RENDER 0xBA38 /* dword: sky_uni_render.txt present -> universal render even when HANDLERS=1 */
+#define UNI_FORCE_UNI_COLL   0xBA3C /* dword: sky_uni_coll.txt present -> universal collision even when HANDLERS=1 */
+/* proximity branch driver (native boards bypass dispatcher touches): */
+#define OFF_BRANCH_QUAD_VALID 0xBA10  /* dword: 1 = E:BRANCH(B) trigger quad parsed */
+#define OFF_BRANCH_QUAD_MIN   0xBA14  /* 3 floats: trigger AABB min */
+#define OFF_BRANCH_QUAD_MAX   0xBA20  /* 3 floats: trigger AABB max */  /* dword: 1 = board built by NATIVE level ctor (fast path); our create/collide/racestate delegate to native orig */
+/* proximity hammer drivers (S6 trigger-volume touches never arrive
+ * post-load — only the load-time sweep dispatches — so E:CALLHAMMER /
+ * E:HAMMERCHASE would never fire; per-frame AABB entry runs the natives) */
+#define OFF_HAMMER_TRIG_VALID 0xBBC8  /* dword bits: bit0=CALLHAMMER quad, bit1=HAMMERCHASE quad */
+#define OFF_CALLHAMMER_MIN    0xBBCC  /* 3 floats: E:CALLHAMMER AABB min */
+#define OFF_CALLHAMMER_MAX    0xBBD8  /* 3 floats: E:CALLHAMMER AABB max */
+#define OFF_HAMMERCHASE_MIN   0xBBE4  /* 3 floats: E:HAMMERCHASE AABB min */
+#define OFF_HAMMERCHASE_MAX   0xBBF0  /* 3 floats: E:HAMMERCHASE AABB max */
+#define OFF_HAMMER_TRIG_STATE 0xBBFC  /* dword bits: bit0=CALLHAMMER armed, bit1=CHASE#1 armed, bit2=CHASE#2 armed */
+#define OFF_HAMMERCHASE2_MIN  0xBC00  /* 3 floats: 2nd E:HAMMERCHASE AABB min */
+#define OFF_HAMMERCHASE2_MAX  0xBC0C  /* 3 floats: 2nd E:HAMMERCHASE AABB max */
+/* Odd gravity zones (E:GRAVITY volumes, same dead-touch disease): */
+#define OFF_GRAV_ZONE_COUNT   0xBC18  /* dword: parsed E:GRAVITY zone count (max 16) */
+#define OFF_GRAV_ZONES        0xBC1C  /* 16 x {min[3], max[3], type} 28B each; type 0=NORMAL,1=X,2=Z */
 /* Next free: 0xBA00, tail to 0xC000 = 0x600 bytes remaining */
 
 /* Sky popcyl array (16 × 4 = 64 bytes) */
@@ -1109,7 +1228,7 @@ static LevelData g_levelData[16] = {
      {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0},{0},0,UNI_BRIDGE_ANGLE},
     /* 4=Dizzy */
     {"Dizzy",0x004D0890,"Board (Dizzy)","DIZZY RACE","DIZZYRACE","Dizzy!",{0.0f,1.0f,0.0f},"levels\\level3",{"0x85E0:Levels\\Level3-WaterWheel","0x85E4:RENDER","0x85F8:Levels\\Level3-Swirl","0x860C:RENDER","0x86C0:Levels\\Level3-Tipper","0x86C4:RENDER","0x86D4:Levels\\Level3-Gluebie"},7,0x851,
-     {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0,0,0},{0},0,0},
+     {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0,0,0},{0},0x4BDC,0},
     /* 5=Tower */
     {"Tower",0x004D0A08,"Board (Tower)","TOWER RACE","TOWERRACE","Happy Rush",{1.0f,0.75f,0.0f},"levels\\level4",{"0x8620:Levels\\Level4-Catapult","0x8628:Levels\\Level4-Drawbridge","0x85F4:MESH:Meshes\\YellowLink","0x85EC:Levels\\Level4-Mace","0x85F0:Levels\\Level4-Windmill","0x8600:MESH:Meshes\\Chomper","0x861C:Levels\\Level4-Turret"},7,0x852,
      {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{UNI_BITE_SPEED,UNI_BITE_STATE,0},{0},0,0},
@@ -1142,7 +1261,7 @@ static LevelData g_levelData[16] = {
      * are handled by their standard level implementations, not Master special cases.
      * BBRIDGE1/2 are the Master-specific breaking bridge pieces. */
     {"Master",0x004D12B0,"Board (Master)","MASTER RACE","MASTERRACE","Master Theme",{0.5f,0.5f,0.5f},"levels\\level10",{"0x8620:Levels\\Level2-Bridge","0x8628:RENDER","0xB948:Levels\\Level10-Bridge1","0xB94C:Levels\\Level10-Bridge2"},4,0x859,
-     {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0},{0},0,UNI_BRIDGE_COUNTER,0,0,0x29C0,0x449C4000},
+     {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0},{0},0,UNI_BRIDGE_ANGLE,0,0,0x29C0,0x449C4000},
     /* 15=Impossible */
     {"Impossible",0x004D21C0,"Board (Impossible)","IMPOSSIBLE RACE","IMPOSSIBLERACE","Impossible Theme",{1.0f,0.0f,0.0f},"levels\\levelimpossible",{"0x86D8:Levels\\LevelImpossible-Looper","0x86DC:Levels\\LevelImpossible-Gear","0x86E0:Levels\\LevelImpossible-BigGear","0xB90C:Levels\\LevelImpossible-Rotator","0xB9DC:Levels\\LevelImpossible-Pendulum"},5,0,
      {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0},{0},0,0,0x4348,1,0,0},
@@ -1172,6 +1291,10 @@ static char g_configPath[MAX_PATH] = "";
 static char g_raceFilesPath[MAX_PATH] = "";
 static char g_raceFiles[16][MAX_PATH] = {{0}}; // 1..15, each holds mesh path like "levels\\level1"
 static char g_levelDir[MAX_PATH] = ""; // fallback dir for textures/sounds/sub-meshworlds (e.g. "levels\\MyLevel\\")
+/* Tower crash forensics: dispatcher records the last touch here (memory
+ * only, no I/O); UniversalBoardUpdate flushes it to last_touch.txt. */
+static char g_touchName[64] = {0};
+static int g_touchDirty = 0;
 
 /* Pending race index for board constructor thunks */
 /* Must be non-static for asm reference */
@@ -1190,6 +1313,43 @@ static int my_strnicmp(const char *a, const char *b, int n) {
         if (ca != cb) return (unsigned char)ca - (unsigned char)cb;
         if (ca == 0) return 0;
     }
+    return 0;
+}
+
+/* S1 kind taxonomy — the single place S1 names are classified. All
+ * routing decisions (delegate bypass, mirrors, features) use the KIND
+ * enum and the per-board presence mask, never raw name compares in the
+ * dispatch path and never slot/content IDs. */
+typedef enum { K_UNKNOWN = 0, K_TIPPER = 1, K_BRIDGE = 2, K_BRIDGESPIN = 3, K_BBRIDGE = 4 } S1Kind;
+#define UNI_S1_PRESENT 0xBBC0  /* dword presence mask, see S1P_* below */
+#define UNI_BONK_SAVE    0xBBC4  /* bonk obj for the breakable-bridge feature (any level with Bonk S1) */
+#define S1P_TIPPER    (1 << 0)
+#define S1P_BRIDGE    (1 << 1)
+#define S1P_BRIDGESPIN (1 << 2)
+#define S1P_BBRIDGE   (1 << 3)
+static int S1KindFor(const char *name) {
+    if (!name || IsBadReadPtr((void *)name, 8)) return 0; /* K_UNKNOWN */
+    if (my_strnicmp(name, "TIPPER", 6) == 0) return 1; /* K_TIPPER */
+    if (my_strnicmp(name, "BBRIDGE", 7) == 0 && name[7] >= '1' && name[7] <= '2') return 4; /* K_BBRIDGE */
+    if (my_strnicmp(name, "BRIDGE", 6) == 0) {
+        if (name[6] >= '0' && name[6] <= '9') return 3; /* K_BRIDGESPIN (Expert spinners) */
+        return 2; /* K_BRIDGE (drawbridge, incl NOCOLLIDE variants) */
+    }
+    return 0; /* K_UNKNOWN */
+}
+/* Native board-field ownership: some boards' ctors build live objects at
+ * +0x4374/+0x4378 (Master: 0x420870/0x4208A6 store heap objects). LFL
+ * mirrors must not overwrite those slots with xyz floats — that orphans
+ * the native objects AND feeds float-bits to the native scene tail as
+ * pointers (junk rendered at the origin). Boards with NULL/garbage there
+ * (Intermediate: ctor never touches them) keep the mirror xyz writes.
+ * Object-presence test, never a slot/content ID. */
+static int NativeOwnsBoardFields(void *board) {
+    if (!board || IsBadReadPtr(board, 0x4390)) return 0;
+    void *a = *(void **)((char *)board + 0x4374);
+    void *b = *(void **)((char *)board + 0x4378);
+    if (a && !IsBadReadPtr(a, 16)) return 1;
+    if (b && !IsBadReadPtr(b, 16)) return 1;
     return 0;
 }
 
@@ -1234,6 +1394,43 @@ static int GetCurrentLevel(void *board) {
             return i;
     }
     return 0;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Content identity — which stock level FILE is loaded, NEVER which slot.
+ * A file-swapped level (Tower in Warm-Up's slot, custom in any slot) carries
+ * its own identity. Board CLASS (GetCurrentLevel, vtable) answers memory
+ * layout; this answers file content. Stored per-board at UNI_CONTENT_FILE
+ * (set here from the resolved path) + global for ctor-time (pre-ext) use.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+int g_loadingContentId = 0; /* set per load in UniversalConstructor */
+int g_lastAppParam = 0; /* app captured in UniversalBoardCtorLogic (board+0x878 is 0 on native-ctor boards) */
+
+static int ContentIdFromPath(const char *path) {
+    /* basename, lowercase, no extension → stock race number */
+    static const char *names[16] = { "", "level1", "levelcascade", "level2",
+        "level3", "level4", "levelup", "leveldark", "level5", "level6",
+        "level8", "level7", "levelglass", "level9", "level10", "levelimpossible" };
+    char base[64];
+    int n = 0, i;
+    const char *p;
+    if (!path || !*path) return 0;
+    p = path;
+    { const char *s = path; while (*s) { if (*s == '\\' || *s == '/') p = s + 1; s++; } }
+    while (*p && *p != '.' && n < 63) {
+        char c = *p++;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        base[n++] = c;
+    }
+    base[n] = '\0';
+    for (i = 1; i <= 15; i++)
+        if (my_stricmp(base, names[i]) == 0) return i;
+    return 0;
+}
+
+static int ContentFileId(void *ext) {
+    if (!ext) return 0;
+    return *(int *)((char *)ext + UNI_CONTENT_FILE);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1336,6 +1533,16 @@ static void NormalizeRaceFile(char *out, const char *in) {
     for (k=0;tmp[k];k++) if (tmp[k]=='\\' || tmp[k]=='/') hasSep=1;
     if (!hasSep) { my_strncpy(out, "levels\\", MAX_PATH); strncat(out, tmp, MAX_PATH-strlen(out)-1); }
     else { my_strncpy(out, tmp, MAX_PATH); }
+    /* Squeeze separator runs (user-typed "levels\\x", mixed "levels//x"):
+     * single backslash. Relative game paths only (no UNC to preserve). */
+    { char *r = out, *w = out; int lastSep = 0;
+      while (*r) {
+          int isSep = (*r == '\\' || *r == '/');
+          if (isSep) { if (!lastSep) *w++ = '\\'; lastSep = 1; }
+          else { *w++ = *r; lastSep = 0; }
+          r++;
+      }
+      *w = '\0'; }
 }
 
 static int RaceFileExists(const char *base) {

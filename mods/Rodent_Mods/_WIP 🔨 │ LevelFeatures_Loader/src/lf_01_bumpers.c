@@ -36,7 +36,7 @@ typedef void *__thiscall (*Ctor4f_t)(void *mem, int board, float x, float y, flo
 typedef void *__thiscall (*Ctor5f_t)(void *mem, int board, float x, float y, float z, float f);  /* Fan, Spinner_Level */
 typedef void *__thiscall (*Ctor3f_t)(void *mem, int board, float x, float y, float z, int meshPtr);  /* Rotator_Impossible, Fallout, NeonPlatform, ArenaStands, Looper, Pendulum, Lifter */
 typedef void *__thiscall (*Ctor6f_t)(void *mem, int board, float x, float y, float z, int meshPtr, int pathObj);  /* Saw, Saw2, Blockdawg */
-typedef void *__thiscall (*Ctor7f_t)(void *mem, int board, float x, float y, float z, int x2, int y2, int z2, int meshPtr);  /* Gear */
+typedef void *__thiscall (*Ctor7f_t)(void *mem, int board, float x, float y, float z, float x2, float y2, float z2, int meshPtr);  /* Gear (Impossible dual-position: x2/y2/z2 are FLOATS — int truncates -90.0 to -90 = NaN, v13.40 root cause) */
 typedef void *__thiscall (*Ctor_Str_t)(void *mem, int board, float x, float y, float z, const char *path);  /* Wavy */
 typedef void *__thiscall (*Ctor_Lifter_t)(void *mem, int board, float x, float y, float z, int meshPtr, long num);  /* Lifter (Up) */
 typedef void *__thiscall (*Ctor_SpeedCyl_t)(void *mem, int board, float x, float y, float z, int num, int meshPtr);  /* SpeedCylinder */
@@ -75,9 +75,19 @@ static void *g_Vec3ListFree = NULL;
 /* CreateDynamicObjects ctor pointers */
 static Ctor3_t g_TipperCtor = NULL;
 static TipperVisual_ctor_t g_TipperVisualCtor = NULL;
+/* Plan A (2026-11-03): drive the native tipper slot-11 update (0x437A40,
+ * __fastcall ECX=obj, returns 1). Native owns the 0-3 fire/hold/blink state
+ * machine + the Append/Remove of vis on board+0x8B0 + the pose tail. */
+typedef int (__fastcall *TipperUpdate_t)(void *obj);
+static TipperUpdate_t g_TipperUpdate = NULL;
 static Ctor3_t g_GluebieCtor = NULL;
 static Ctor3_t g_CatapultCtor = NULL;
 static Ctor3_t g_MaceCtor = NULL;
+static Ctor3_t g_MaceTowerCtor = NULL; /* Tower MACE S1 -> 0x438750, not 0x437CB0 (own class) */
+/* Tower native ctor (0x41E340: lists+meshes+renders) + native render (0x40DFA0).
+ * Called for level 5 only; replaces base ctor + our Tower mirrors. */
+static void *__thiscall (*g_TowerBoardCtor)(void *mem, int app) = NULL;
+static void *__thiscall (*g_TowerRender)(void *board, int unk) = NULL;
 static Ctor3_t g_GlassLevelCtor = NULL;
 static Ctor2_t g_TrapdoorCtor = NULL;
 static Stands_ctor_t g_StandsCtor = NULL;
@@ -110,6 +120,10 @@ static Ctor3f_t g_LooperCtor = NULL;
 static Ctor7f_t g_GearCtor = NULL;
 static Ctor3f_t g_PendulumCtor = NULL;
 static Ctor3f_t g_BreakBridgeCtor = NULL;
+/* Native BreakBridge break (0x436e70, __thiscall ECX=obj, dir selects
+ * (+5,20,0) for 0 / (-5,20,0) for 1 — Master calls halves with 0/1). */
+typedef void (__thiscall *BreakBridge_Break_t)(void *obj, int dir);
+static BreakBridge_Break_t g_BreakBridgeBreak = NULL;
 static Level_FindObjectByName_t g_LevelFindObjectByName = NULL;
 static Sound_InitChannels_t g_SoundInitChannels = NULL;
 

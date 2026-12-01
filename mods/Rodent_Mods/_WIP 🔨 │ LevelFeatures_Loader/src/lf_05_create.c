@@ -8,10 +8,51 @@
   * level can be used on any other level, driven by the loaded file's S1 refs.
   * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* Board app pointer with fallback: native per-level ctors leave board+0x878
+ * as 0 at runtime, so create-time loaders use the app captured in Logic. */
+static DWORD GetBoardApp(void *board) {
+    extern int g_lastAppParam;
+    DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+    if (!app) app = (DWORD)g_lastAppParam;
+    return app;
+}
+
+/* Board object-slot validation. IsBadReadPtr alone is unreliable: malloc
+ * garbage that happens to be mapped passes it (Tower +0x4378 = 0x03000000
+ * hung Stands_ctor in a 4-billion-iteration clone loop, 2026-10-22).
+ * Real game objects have a vtable in the exe image; garbage does not.
+ * Tower content (no native ctor) never trusts board slots — ext owns them. */
+/* Ship-shape feature gates (Expert slot-1 stabilization 2026-11-01):
+ * - EXPERT_FANS_ON = 0 (deferred): LFL fans update + render fine in
+ *   isolation, but crash post-Scene_Update render when combined with the
+ *   full Expert set ( combinatorial, still open; needs Windows RE ).
+ * - EXPERT_MIRRORS_ON = 0 (deferred): mirroring LFL objs into WarmUp
+ *   board slots (+0x436C/+0x4370/+0x4374/+0x4FD4) crashes shared-code
+ *   readers that expect WarmUp's occupants; WarmUp's values are safe.
+ * All other Expert classes build unconditionally (presence-gated inits). */
+static int g_enableExpertFans = 1;
+static int g_enableExpertMirrors = 0;
+static int BoardMeshOrZero(void *board, DWORD slotOff) {
+    /* v13.26: universal (replicated) boards never ran the native static
+     * preload, so their slots hold allocator garbage that can pass
+     * IsBadReadPtr — always ext-load there (CATAPULT pattern). Keyed on the
+     * native-ctor flag, not on FEAT_WINDMILL (which is now armed only by
+     * actual WINDMILL/CHOMPER S1s). Native-built boards keep trusting
+     * their preloads. The old content==5 gate missed file-swapped Tower
+     * (content reads 1), trusting Warm-Up-replicated garbage. */
+    { void *be = GetBoardExt(board);
+      if (!be || !*(int *)((char *)be + UNI_NATIVE_CTOR)) return 0; }
+    int v = *(int *)((char *)board + slotOff);
+    if (!v || IsBadReadPtr((void *)v, 4)) return 0;
+    { int vt = *(int *)v;
+      if (vt < 0x400000 || vt >= 0x500000) return 0; }
+    return v;
+}
+
 static void* S1EnsureMeshWorld(void* board, void* ext, DWORD offset, const char* path) {
     void* cur = *(void**)((char*)ext + offset);
     if (cur) return cur;
-    DWORD app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+    DWORD app = GetBoardApp(board);
     if (!app || IsBadReadPtr((void*)app, 0x200)) return NULL;
     void* gfx = *(void**)((char*)app + 0x174);
     if (!gfx || !g_operatorNew || !g_LevelMeshWorldCtor) return NULL;
@@ -35,7 +76,7 @@ static void* S1EnsureRender(void* board, void* ext, DWORD renderOff, DWORD meshO
 static void* S1EnsureMeshNode(void* board, void* ext, DWORD offset, const char* path) {
     void* cur = *(void**)((char*)ext + offset);
     if (cur) return cur;
-    DWORD app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+    DWORD app = GetBoardApp(board);
     if (!app || IsBadReadPtr((void*)app, 0x200)) return NULL;
     void* gfx = *(void**)((char*)app + 0x174);
     if (!gfx || !g_operatorNew || !g_MeshNodeCtor) return NULL;
@@ -48,7 +89,7 @@ static void* S1EnsureMeshNode(void* board, void* ext, DWORD offset, const char* 
 static void* S1EnsureSprite(void* board, void* ext, DWORD offset, const char* path) {
     void* cur = *(void**)((char*)ext + offset);
     if (cur) return cur;
-    DWORD app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+    DWORD app = GetBoardApp(board);
     if (!app || IsBadReadPtr((void*)app, 0x200)) return NULL;
     void* gfx = *(void**)((char*)app + 0x174);
     if (!gfx || !g_operatorNew || !g_SpriteCtor) return NULL;
@@ -59,12 +100,47 @@ static void* S1EnsureSprite(void* board, void* ext, DWORD offset, const char* pa
     return spr;
 }
 
-void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out1, void *out2, int *s1data) {
+void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void *out1, void *out2, int *s1data) {
+    /* OUT-PARAM RULE (binary-verified 2026-11-10, objdump Tower 0x40D7C0):
+     * mirror the native create's tail stores verbatim. Tower sets out-params
+     * for CATAPULT/MACE/DRAWBRIDGE (out1=obj, out2=obj+0x10D4) and WINDMILL
+     * (out1=board+0x437C mesh, out2=render); only CHOMPER leaves them zero.
+     * Zeroing a native-set out-param drops the object from CD4 =
+     * invisible-but-audible (Up lifters, Tower windmill). */
     if (!name || !out1 || !out2 || !s1data) return;
     int level = GetCurrentLevel(board);
     if (level == 0 || level > 15) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
     void* ext = EnsureBoardExt(board);
     if (!ext) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
+    /* Single classification per S1: all downstream routing uses KIND
+     * (delegate bypass, mirrors), never raw name compares. */
+    int skind = S1KindFor(name);
+    if (my_stricmp(name, "SAW") == 0 || my_stricmp(name, "SAW2") == 0) {
+        char md[128]; wsprintfA(md, "SAWSEE name=%s level=%d", name, level); ToobDiag(md);
+    }
+
+    /* Native-ctor fast path: native-built boards get NATIVE objects via the
+     * saved orig create (our replicating handler misses engine fields).
+     * Origs are looked up by CONTENT (native slot for that content), so
+     * cross-slot swaps delegate to the content's own native handler.
+     * LFL-owned kinds (tipper/drawbridge) are NEVER delegated — the
+     * mirrors below own them on every race, presence-routed via
+     * S1Inventory, never slot-gated. */
+    int nativeOwned = *(int *)((char *)ext + UNI_NATIVE_CTOR) &&
+        !*(int *)((char *)ext + UNI_FORCE_UNI_CREATE) &&
+        skind != K_TIPPER && skind != K_BRIDGE && skind != K_BBRIDGE &&
+        my_strnicmp(name, "POPDOOR", 7) != 0;
+    /* Glass render-gap bisect (2026-11-20): force-delegate REMOVED —
+     * mirrors exonerated (native render + mirrors loads). Native render
+     * stays until the render gap is mapped. */
+    if (nativeOwned) {
+        int cslot = ContentFileId(ext);
+        int effSlot = (cslot >= 10 && cslot <= 15) ? cslot : level;
+        if (effSlot >= 1 && effSlot <= 15 && g_origCreate[effSlot]) {
+            g_origCreate[effSlot](board, name, out1, out2, s1data);
+            return;
+        }
+    }
 
     {
         char dbg[256];
@@ -72,7 +148,7 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         DebugLog(dbg);
     }
 
-    DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+    DWORD app = GetBoardApp(board);
     int difficulty = (app && !IsBadReadPtr((void*)app, 0x500)) ? *(int *)(app + APP_DIFFICULTY) : 0;
     int meshWorld = *(int *)((char *)board + BOARD_MESHWORLD);
 
@@ -84,6 +160,16 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
     float y2 = *(float *)(s1data + 5);
     float z2 = *(float *)(s1data + 6);
     float fparam = *(float *)(s1data + 5);  /* same as y2 for some ctors */
+    /* S1X2 diag (v13.40): log the raw triple2 + next 3 dwords as ints to
+     * identify the runtime S1 layout at +0x10 (NaN axle mystery). */
+    {
+        char xb[160];
+        wsprintfA(xb, "S1X2 %s s1=%d,%d,%d n1=%d n2=%d n3=%d",
+            name, *(int *)(s1data + 4), *(int *)(s1data + 5),
+            *(int *)(s1data + 6), *(int *)(s1data + 7),
+            *(int *)(s1data + 8), *(int *)(s1data + 9));
+        ImpDiag(xb);
+    }
 
     void *obj = NULL;
     int renderOut = 0;
@@ -128,10 +214,10 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         return;
     }
 
-    /* ── TIPPER (Dizzy) ── */
+    /* ── TIPPER (any race carrying TIPPER S1s) ── */
     // S1 ensure for swapped files
 
-    if (my_strnicmp(name, "TIPPER", 6) == 0 && difficulty != 0) {
+    if (skind == K_TIPPER && difficulty != 0) {
         S1EnsureMeshWorld(board, ext, UNI_TIPPER_MESH, "Levels\\Level3-Tipper");
         S1EnsureRender(board, ext, UNI_TIPPER_RENDER, UNI_TIPPER_MESH);
         int meshOff = UNI_TIPPER_MESH;
@@ -140,12 +226,32 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (!meshVal) { DebugLog("TIPPER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         {
             char dbg[256];
-            wsprintfA(dbg, "TIPPER: meshOff=0x%X meshVal=0x%X renderOff=0x%X renderVal=0x%X level=%d rot=%.1f,%.1f,%.1f",
-                      meshOff, meshVal, renderOff, *(int*)((char*)ext + renderOff), level, x2,y2,z2);
+            wsprintfA(dbg, "TIPPER: meshOff=0x%X meshVal=0x%X renderOff=0x%X renderVal=0x%X level=%d rot=%d,%d,%d",
+                      meshOff, meshVal, renderOff, *(int*)((char*)ext + renderOff), level, (int)x2,(int)y2,(int)z2);
             DebugLog(dbg);
+        }
+        /* The RenderCtor product's +0x434 node is NULL, so the bridge-style
+         * [0x16]/[0x15] trampoline draw no-ops on it. Share the mesh's node
+         * (MeshWorldCtor inits it) so the render actually draws. */
+        {
+            DWORD rObj = *(DWORD *)((char *)ext + UNI_TIPPER_RENDER);
+            DWORD mObj = *(DWORD *)((char *)ext + UNI_TIPPER_MESH);
+            if (rObj && mObj && !IsBadReadPtr((void *)rObj, 0x440) && !IsBadReadPtr((void *)mObj, 0x440)) {
+                DWORD mNode = *(DWORD *)((char *)mObj + 0x434);
+                DWORD rNode = *(DWORD *)((char *)rObj + 0x434);
+                if (mNode && !rNode && !IsBadReadPtr((void *)mNode, 4))
+                    *(DWORD *)((char *)rObj + 0x434) = mNode;
+            }
         }
         void *mem = g_operatorNew(0x1104);
         if (mem) {
+            /* Mirror into the native mesh slot first (native Dizzy create
+             * reads board+0x436C as the Tipper_ctor mesh arg). */
+            if (BoardHasOffset(board, 0x436C, 4)) {
+                int natM = *(int *)((char *)board + 0x436C);
+                if (!natM || IsBadReadPtr((void *)natM, 4))
+                    *(int *)((char *)board + 0x436C) = meshVal;
+            }
             obj = g_TipperCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
@@ -157,14 +263,48 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             }
             void *vmem = g_operatorNew(0x10D0);
             if (vmem) {
-                void *vis = g_TipperVisualCtor(vmem, *(int*)((char*)ext + renderOff));
+                /* NATIVE-EXACT (2026-11-03): Dizzy_CreateDynamicObjects passes
+                 * board+0x4370 (the Level3-Tipper RENDER) to TipperVisual_ctor,
+                 * not the mesh. The render carries the tree/S6 arrangement the
+                 * clone + collision expect; mesh-sourced visses render but stay
+                 * hollow (ball passes through). Fall back to mesh only if the
+                 * render is missing. */
+                DWORD rVal = *(DWORD *)((char *)ext + UNI_TIPPER_RENDER);
+                void *visSrc = (rVal && !IsBadReadPtr((void *)rVal, 0x440))
+                    ? (void *)rVal : meshVal;
+                if (BoardHasOffset(board, 0x4370, 4)) {
+                    int natR = *(int *)((char *)board + 0x4370);
+                    if ((!natR || IsBadReadPtr((void *)natR, 4)) && visSrc == (void *)rVal)
+                        *(int *)((char *)board + 0x4370) = (int)rVal;
+                }
+                void *vis = g_TipperVisualCtor(vmem, visSrc);
                 o[0x435] = (DWORD)vis;
                 g_TipperVisualAttach(vis, (void*)obj);
+                /* ENGINE REGISTRATION PULLED (tip18): appending vis to
+                 * board+0x8B0+0x18 lets the base render draw it, but the vis
+                 * as built (trees cloned from the minimal Level3-Tipper)
+                 * crashes the engine renderer. Do NOT re-enable without a
+                 * drawable vis. */
             }
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Store pose for the mesh draw (no 0x2578 walk at draw time). */
+            if (ext) {
+                int pn = *(int *)((char *)ext + UNI_TIPPER_POSE_N);
+                if (pn >= 0 && pn < 8) {
+                    float *pp = (float *)((char *)ext + UNI_TIPPER_POSES + pn * 16);
+                    pp[0] = x; pp[1] = y; pp[2] = z; pp[3] = y2;
+                    *(int *)((char *)ext + UNI_TIPPER_POSE_N) = pn + 1;
+                }
+            }
         }
+        OrBoardFeat(board, FEAT_TIPPER_VIS);
         OrBoardFeat(board, FEAT_SWIRL);
-        *(int*)out1 = (int)obj; *(int*)out2 = (int)renderOut;
+        /* NATIVE BUGFIX: Dizzy_CreateDynamicObjects leaves out1/out2
+         * UNTOUCHED for TIPPER (gluebie returns obj). The S1 dispatcher
+         * appends out1 to the scene-drawn list; untouched = never drawn =
+         * invisible planks (vanilla quirk). Return obj like gluebie does.
+         * (No double-append: out1 goes to the scene list, not 0x2578.) */
+        *(int*)out1 = (int)obj; *(int*)out2 = 0;
         return;
     }
 
@@ -180,12 +320,24 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         *(float*)((char*)ext + UNI_WATER_ROT_X) = x2;
         *(float*)((char*)ext + UNI_WATER_ROT_Y) = y2;
         *(float*)((char*)ext + UNI_WATER_ROT_Z) = z2;
-        if (!obj) { obj = *(void **)((char *)ext + UNI_MESH_0); renderOut = *(int *)((char *)ext + UNI_MESH_1); }
+        /* Mirror into native slots (ctor Step 8b ran when ext was empty, so
+         * native slots hold NULLs — re-mirror now that meshes are loaded).
+         * Native Dizzy create reads +0x4BA8 as the mesh and writes S1 pos
+         * to +0x4BB0/4/8, zeroing +0x4BBC (wheel angle) per S1. */
+        if (BoardHasOffset(board, 0x4BA8, 4) && BoardHasOffset(board, 0x4BBC, 4)) {
+            *(int *)((char *)board + 0x4BA8) = *(int *)((char *)ext + UNI_MESH_0);
+            *(int *)((char *)board + 0x4BAC) = *(int *)((char *)ext + UNI_MESH_1);
+            *(float *)((char *)board + 0x4BB0) = x;
+            *(float *)((char *)board + 0x4BB4) = y;
+            *(float *)((char *)board + 0x4BB8) = z;
+            *(int *)((char *)board + 0x4BBC) = 0;
+        }
+        if (!obj) { obj = *(void **)((char *)board + 0x4BA8); renderOut = *(int *)((char *)board + 0x4BAC); }
         *(DWORD *)((char *)ext + UNI_JUDGE_LIST) = 0;
         OrBoardFeat(board, FEAT_SWIRL);
         {
             char dbg[256];
-            wsprintfA(dbg, "WATERWHEEL: pos=%.1f,%.1f,%.1f rot=%.1f,%.1f,%.1f feat SWIRL auto-enabled", x,y,z,x2,y2,z2);
+            wsprintfA(dbg, "WATERWHEEL: pos=%d,%d,%d rot=%d,%d,%d feat SWIRL auto-enabled", (int)x,(int)y,(int)z,(int)x2,(int)y2,(int)z2);
             DebugLog(dbg);
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -198,28 +350,29 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureRender(board, ext, UNI_MESH_7, UNI_MESH_6);
         /* Original: obj = board+0x4BC4 (Swirl mesh), renderOut = board+0x4BC8 (render obj)
          * Mod: Swirl mesh at UNI_MESH_6 (0x85F8), render at UNI_MESH_7 (0x85FC) */
-        obj = *(void **)((char *)ext + UNI_MESH_6);
-        renderOut = *(int *)((char *)ext + UNI_MESH_7);
         /* Store swirl position for step3b mesh rotation */
         *(float *)((char *)ext + UNI_MESH_15) = x;
         *(float *)((char *)ext + UNI_MESH_12) = y;
         *(float *)((char *)ext + UNI_MESH_13) = z;
+        /* Mirror into native slots (Step 8b ran on empty ext — re-mirror now).
+         * Native Dizzy create reads +0x4BC4 as the mesh, writes S1 pos to
+         * +0x4BCC/D0/D4, returns (mesh, render) as outs, no appends. */
+        if (BoardHasOffset(board, 0x4BC4, 4) && BoardHasOffset(board, 0x4BCC, 4)) {
+            *(int *)((char *)board + 0x4BC4) = *(int *)((char *)ext + UNI_MESH_6);
+            *(int *)((char *)board + 0x4BC8) = *(int *)((char *)ext + UNI_MESH_7);
+            *(float *)((char *)board + 0x4BCC) = x;
+            *(float *)((char *)board + 0x4BD0) = y;
+            *(float *)((char *)board + 0x4BD4) = z;
+        }
+        obj = *(void **)((char *)board + 0x4BC4);
+        renderOut = *(int *)((char *)board + 0x4BC8);
         OrBoardFeat(board, FEAT_SWIRL);
         // Mirror for legacy OFF_* readers (alias, same addr) — use outer ext, no shadow.
         if (ext) { *(void**)((char*)ext+OFF_SWIRL_MESH)=obj; *(int*)((char*)ext+OFF_SWIRL_RENDER)=renderOut; *(float*)((char*)ext+OFF_SWIRL_POS_X)=x; *(float*)((char*)ext+OFF_SWIRL_POS_Y)=y; *(float*)((char*)ext+OFF_SWIRL_POS_Z)=z; }
-        // Create swirl collision zone for Feature_SwirlZones proximity check
-        {
-            void* zoneMem = g_operatorNew(0x1110);
-            if (zoneMem) {
-                memset(zoneMem, 0, 0x1110);
-                *(float*)((char*)zoneMem + 0x10E0) = x;
-                *(float*)((char*)zoneMem + 0x10E4) = y;
-                *(float*)((char*)zoneMem + 0x10E8) = z;
-                *(float*)((char*)zoneMem + 0x1100) = 2.5f; // radius factor -> 150 units (*60)
-                if (ext) g_AthenaListAppend((void*)((char*)ext + UNI_SWIRL_LIST), (int)zoneMem);
-                else g_AthenaListAppend((void*)((char*)board + UNI_SWIRL_LIST), (int)zoneMem);
-            }
-        }
+        /* NOTE: no ext zone object — Feature_SwirlZones walks the NATIVE
+         * board+0x4378 gluebie list (native Dizzy behavior; the gluebies ARE
+         * the proximity zones). Ext zones were misplaced (SWIRL S1 pos, not
+         * gluebie pos) and are retired. */
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
@@ -231,59 +384,136 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         int meshOff = UNI_GLUEBIE_MESH;
         int meshVal = *(int*)((char*)ext + meshOff);
         if (!meshVal) { DebugLog("GLUEBIE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Mirror into the native mesh slot (native Dizzy ctor +0x4374;
+         * native create reads it as the Gluebie_ctor mesh arg). */
+        if (BoardHasOffset(board, 0x4374, 4)) {
+            int natM = *(int *)((char *)board + 0x4374);
+            if (!natM || IsBadReadPtr((void *)natM, 4))
+                *(int *)((char *)board + 0x4374) = meshVal;
+        }
         void *mem = g_operatorNew(0x110C);
         if (mem) {
             obj = g_GluebieCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x435], &x, 4); memcpy(&o[0x436], &y, 4); memcpy(&o[0x437], &z, 4);
+            /* 0x1100 deliberately untouched (native heap behavior parity). */
+            /* Prox slow-field center (0x10E0/0x10E4/0x10E8): ctor and
+             * create never write it (verified: no 0x10E0+ stores in
+             * either), so the Dizzy prox reads stale heap. The visual
+             * uses 0x10D4/D8/DC (create triple, proven by correct
+             * placement), so these three are free: seed (x,y,z). */
+            memcpy((char *)obj + 0x10E0, &x, 4);
+            memcpy((char *)obj + 0x10E4, &y, 4);
+            memcpy((char *)obj + 0x10E8, &z, 4);
             /* Original appends to board+0x4378 (Gluebie list) + board+0x2578 (obj list).
              * UNI_MESH_3 (0x85EC) is a mesh SLOT, not an AthenaList — appending to it
              * clobbers mesh pointers at 0x8620-0x862C via the iter array. */
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* board+0x4378 is Dizzy's gluebie list (inited in 9a-extra2 for
-             * race 4 only). Other slots' 0x4378 has per-level meanings —
-             * appending there corrupts them, and nothing consumes a gluebie
-             * list outside Dizzy's RaceState (fix 2026-09-18). */
-            if (GetCurrentLevel(board) == 4)
+             * Dizzy content). Native Dizzy create appends here AND 0x2578 —
+             * the update walks 0x4378 for tar/swirl proximity. Gate on
+             * content (not slot): Dizzy file in any slot drives it. */
+            if (GetCurrentLevel(board) == 4 || ContentFileId(GetBoardExt(board)) == 4)
                 g_AthenaListAppend((void*)((char*)board + 0x4378), (int)obj);
+            /* Gluebie-only boards (custom levels with GLUEBIE but no
+             * TIPPER/WATERWHEEL/SWIRL S1) never got FEAT_SWIRL — the slow
+             * never ran at all. Gluebies ARE the zones; enable it here. */
+            OrBoardFeat(board, FEAT_SWIRL);
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
-    /* ── CATAPULT (Tower) ── */
+    /* Tower bisect neuter REMOVED 2026-10-21 — drawbridge fixed, all live. */
+    /* ── CATAPULT (Tower) ──
+     * Native: Catapult_ctor(new(0x1108), board, board+0x436C mesh). Mirror
+     * our mesh into the native slot (preload gap, same as WINDMILL). */
     if (my_strnicmp(name, "CATAPULT", 8) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_CATAPULT_MESH, "Levels\\Level4-Catapult");
         int meshOff = UNI_CATAPULT_MESH;
         int meshVal = *(int*)((char*)ext + meshOff);
+        /* Mirror only a real mesh into a real board (preload never runs under
+         * mod; a NULL mirror would clobber the native slot). */
+        if (meshVal && BoardHasOffset(board, 0x436C, 4))
+            *(int *)((char *)board + 0x436C) = meshVal;
         if (!meshVal) { DebugLog("CATAPULT: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1108);
         if (mem) {
             obj = g_CatapultCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
+            /* Dynamic fling power: CATAPULT<n> S1 suffix = percent of the
+             * native 50 (e.g. CATAPULT150 = 75). Stashed here, applied after
+             * Launch in E:CATAPULTBOTTOM (Launch always resets 0x10F4 to 50).
+             * No suffix = native behavior untouched. */
+            { long pct = atol(name + 8); if (pct > 0 && pct <= 1000) CatapultSetPower(obj, (int)pct); }
             int listOff = UNI_CATAPULT_LIST;
             g_AthenaListAppend((void*)((char*)ext + listOff), (int)obj);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Cross-level: Tower 2nd-lists exist natively only on Tower content
+             * (9a-extra3). Init once here for other contents. */
+            if (ContentFileId(ext) != 5 && !(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
+                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                OrBoardFeat(board, FEAT_TOWER_LISTS);
+            }
+            g_AthenaListAppend((void*)((char*)board + 0x43B8), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
             renderOut = o[0x435];
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
-    /* ── MACE (Tower) ── */
+    /* ── MACE (Tower) ──
+     * Native: Mace_ctor(new(0x110C), board, board+0x4378 mesh). Mirror
+     * our mesh into the native slot (preload gap, same as WINDMILL). */
     if (my_strnicmp(name, "MACE", 4) == 0 && difficulty != 0) {
-        S1EnsureMeshWorld(board, ext, UNI_MACE_MESH, "Levels\\Level4-Mace");
-        int meshVal = *(int*)((char*)ext + UNI_MACE_MESH);
+        /* Tower native ctor fills board+0x4378 itself - use it when valid,
+         * else fall back to ext load+mirror (other levels / no delegation). */
+        int meshVal = BoardMeshOrZero(board, 0x4378);
+        if (!meshVal) {
+            S1EnsureMeshWorld(board, ext, UNI_MACE_MESH, "Levels\\Level4-Mace");
+            meshVal = *(int*)((char*)ext + UNI_MACE_MESH);
+            /* Mirror only a real mesh into a real board. */
+            if (meshVal && BoardHasOffset(board, 0x4378, 4))
+                *(int *)((char *)board + 0x4378) = meshVal;
+        }
         if (!meshVal) { DebugLog("MACE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* YellowLink chain mesh (native Tower ctor +0x4374, MeshNode 0x18).
+         * Set whenever MACE S1s are built (presence, not content): the native
+         * Tower board ctor provides it, replicated boards don't — and file-
+         * swapped Tower skipped it (content!=5), leaving Warm-Up garbage at
+         * +0x4374 for native mace code to deref. Shared Meshes asset, safe. */
+        if (BoardHasOffset(board, 0x4374, 4)) {
+            int yExt = *(int *)((char *)ext + UNI_YELLOWLINK_MESH);
+            if (!yExt || IsBadReadPtr((void *)yExt, 4)) {
+                S1EnsureMeshNode(board, ext, UNI_YELLOWLINK_MESH, "Meshes\\YellowLink");
+                yExt = *(int *)((char *)ext + UNI_YELLOWLINK_MESH);
+            }
+            if (yExt) *(int *)((char *)board + 0x4374) = yExt;
+        }
         void *mem = g_operatorNew(0x110C);
         if (mem) {
-            obj = g_MaceCtor(mem, (int)board, meshVal);
+            /* MACE S1s are Tower maces: always the Tower class ctor
+             * (0x438750). Content-keying misrouted file-swapped Tower to the
+             * generic ctor (0x437CB0), building malformed objects. */
+            if (g_MaceTowerCtor) obj = g_MaceTowerCtor(mem, (int)board, meshVal);
+            else obj = g_MaceCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (ContentFileId(ext) != 5 && !(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
+                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                OrBoardFeat(board, FEAT_TOWER_LISTS);
+            }
+            g_AthenaListAppend((void*)((char*)board + 0x5000), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
             g_AthenaListAppend((void*)((char*)ext + UNI_MACE_LIST), (int)obj);
-            if (g_AthenaListGetSize((void*)((char*)ext + UNI_MACE_LIST)) == 1) {
+            if (g_AthenaListGetSize((void*)((char*)board + 0x5000)) == 1) {
                 o[0x43A] = 0x42A00000; o[0x43D] = 1; o[0x43E] = 0x32;
             }
             renderOut = o[0x435];
@@ -292,10 +522,25 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         return;
     }
 
-    /* ── DRAWBRIDGE (Tower) ── */
+    /* ── DRAWBRIDGE (Tower) ──
+     * Native: Glass_Level_ctor(new(0x113C), board, board+0x4370 mesh);
+     * pos → obj+0x436/7/8; lists board+0x2578 + board+0x4BE8; out=(obj,obj[0x435]).
+     * The board+0x4370 slot holds preload garbage under the mod — mirror our
+     * mesh into it (same fix as WINDMILL/TURRET). */
     if (my_strnicmp(name, "DRAWBRIDGE", 10) == 0) {
-        S1EnsureMeshWorld(board, ext, UNI_DRAWBRIDGE_MESH, "Levels\\Level4-Drawbridge");
-        int meshVal = *(int*)((char*)ext + UNI_DRAWBRIDGE_MESH);
+        /* Delegation test DISABLED 2026-10-22: native 0x40D7C0 call suspected
+         * in Tower wild-EIP crashes (per-call side effects?). Our own Glass
+         * ctor path instead (native-parity per comments below). */
+        /* Tower native ctor fills board+0x4370 itself - use when valid. */
+        int dExt = BoardMeshOrZero(board, 0x4370);
+        if (!dExt) {
+            S1EnsureMeshWorld(board, ext, UNI_DRAWBRIDGE_MESH, "Levels\\Level4-Drawbridge");
+            dExt = *(int*)((char*)ext + UNI_DRAWBRIDGE_MESH);
+            if (dExt && BoardHasOffset(board, 0x4370, 4))
+                *(int *)((char *)board + 0x4370) = dExt;
+        }
+#if 1 /* delegation off 2026-10-22, own Glass path */
+        int meshVal = dExt;
         if (!meshVal) { DebugLog("DRAWBRIDGE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x113C);
         if (mem) {
@@ -303,17 +548,51 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (ContentFileId(ext) != 5 && !(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
+                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                OrBoardFeat(board, FEAT_TOWER_LISTS);
+            }
+            /* Native 2nd list: required by the update loop (empty list =
+             * update crash). Setup kill earlier was the garbage mesh, not this. */
+            g_AthenaListAppend((void*)((char*)board + 0x4BE8), (int)obj);
             g_AthenaListAppend((void*)((char*)ext + UNI_DRAWBRIDGE_LIST), (int)obj);
             renderOut = o[0x435];
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
+#endif
     }
 
-    /* ── WINDMILL (Tower) ── */
+    /* ── WINDMILL (Tower) ──
+     * Native (Tower_CreateDynamicObjects, Ghidra 2026-10-21): mesh =
+     * pre-loaded board+0x437c (no fresh load), render = Level_RenderCtor,
+     * pos → board+0x4380/84/88, RNG(0x168) → board+0x438c, out=(mesh,render). */
     if (my_strnicmp(name, "WINDMILL", 8) == 0) {
+        /* BLANK-WORLD BISECT: windmill re-enabled (turret still skipped). */
+        /* Native Tower ctor owns +0x437C (mesh) — use it when valid.
+         * Native create returns (mesh, render) so the S1 dispatcher registers
+         * the mesh in CD4 (objdump 0x40DA30/0x40DCA3: out1=edi mesh). */
+        int natMesh = BoardMeshOrZero(board, 0x437C);
+        if (natMesh) {
+            /* Native preload present (native-ctor boards): build the fresh
+             * render from it like native does, don't early-return. */
+            int extMeshHad = *(int *)((char *)ext + UNI_WINDMILL_MESH);
+            if (!extMeshHad)
+                *(int *)((char *)ext + UNI_WINDMILL_MESH) = natMesh;
+        }
+        /* Native board+0x437C is filled by the static preload our Step 8
+         * replaced — under the mod it holds garbage (0xFE...). Mirror our
+         * loaded mesh into the native slot so game code sees a valid mesh. */
         S1EnsureMeshWorld(board, ext, UNI_WINDMILL_MESH, "Levels\\Level4-Windmill");
-        int mesh = *(int *)((char *)ext + UNI_WINDMILL_MESH);
+        int extMesh = *(int *)((char *)ext + UNI_WINDMILL_MESH);
+        /* Mirror only a real mesh (native preload never runs under the mod,
+         * but a NULL mirror would clobber a valid native slot). */
+        if (extMesh && BoardHasOffset(board, 0x437C, 4))
+            *(int *)((char *)board + 0x437C) = extMesh;
+        int mesh = extMesh;
         if (!mesh) { DebugLog("WINDMILL: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x10D0);
         if (mem) {
@@ -323,10 +602,21 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             /* Store render obj in dedicated render offset for REND_WINDMILL */
             *(DWORD *)((char *)ext + REND_TOWER_WINDMILL) = (DWORD)render;
         }
+        /* Native board slots first (game update reads these), ext mirrors for our driver. */
+        *(float *)((char *)board + 0x4380) = x;
+        *(float *)((char *)board + 0x4384) = y;
+        *(float *)((char *)board + 0x4388) = z;
         *(float *)((char *)ext + UNI_WINDMILL_X) = x;
         *(float *)((char *)ext + UNI_WINDMILL_Y) = y;
         *(float *)((char *)ext + UNI_WINDMILL_Z) = z;
-        if (g_RNG) *(float *)((char *)ext + UNI_WINDMILL_ANGLE) = (float)RNG_call((void*)0x4F7360, 0, 0x168, 0);
+        if (g_RNG) {
+            float ra = (float)RNG_call((void*)0x4F7360, 0, 0x168, 0);
+            *(float *)((char *)board + 0x438C) = ra;
+            *(float *)((char *)ext + UNI_WINDMILL_ANGLE) = ra;
+        }
+        /* Native returns (mesh, render): out1=mesh for CD4 registration,
+         * out2=fresh render (objdump 0x40DA30 mov ebp + 0x40DCA3 stores).
+         * Zeroing out1 dropped the windmill from CD4 = absent. */
         *(int*)out1 = mesh; *(int*)out2 = renderOut;
         return;
     }
@@ -339,6 +629,14 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x438], &x, 4); memcpy(&o[0x439], &y, 4); memcpy(&o[0x43A], &z, 4);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (ContentFileId(ext) != 5 && !(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
+                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                OrBoardFeat(board, FEAT_TOWER_LISTS);
+            }
+            g_AthenaListAppend((void*)((char*)board + 0x47D0), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
             g_AthenaListAppend((void*)((char*)ext + UNI_TRAPDOOR_LIST), (int)obj);
             renderOut = o[0x435];
             g_AthenaListAppend((void*)((char*)board + UNI_TRAPDOOR_MESH_LIST), o[0x436]);
@@ -360,30 +658,47 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureMeshNode(board, ext, UNI_CHOMPER_MESH, "Meshes\\Chomper");
         void *chomperMesh = *(void **)((char *)ext + UNI_CHOMPER_MESH);
         if (chomperMesh) *(DWORD *)((char *)ext + REND_TOWER_CHOMPER) = (DWORD)chomperMesh;
-        /* Store position in dedicated tower render offsets */
-        *(float *)((char *)ext + REND_TOWER_CHOMP_X) = x;
-        *(float *)((char *)ext + REND_TOWER_CHOMP_Y) = y;
-        *(float *)((char *)ext + REND_TOWER_CHOMP_Z) = z;
+        /* Mirror the MeshNode into the native render slot — the clean-room
+         * Tower render draws board+0x4390 via vtbl[7] (native 0x40DFA0).
+         * Unconditional (TURRET precedent): universal boards never ran the
+         * native preload, so the slot is always allocator garbage — a
+         * mapped-garbage conditional skip leaves a wild mesh pointer. */
+        if (chomperMesh && BoardHasOffset(board, 0x4390, 4))
+            *(DWORD *)((char *)board + 0x4390) = (DWORD)chomperMesh;
+        /* Native writes board+0x4394/98/9c (game reads these); ext mirrors for our driver. */
+        *(float *)((char *)board + 0x4394) = x;
+        *(float *)((char *)board + 0x4398) = y;
+        *(float *)((char *)board + 0x439C) = z;
         /* Adjust Y by constant (original subtracts _DAT_004CF370) */
         float adj = *(float *)(g_moduleBase + 0xCF370);
-        *(float *)((char *)ext + REND_TOWER_CHOMP_Y) -= adj;
+        *(float *)((char *)board + 0x4398) -= adj;
+        *(float *)((char *)ext + REND_TOWER_CHOMP_X) = x;
+        *(float *)((char *)ext + REND_TOWER_CHOMP_Y) = y - adj;
+        *(float *)((char *)ext + REND_TOWER_CHOMP_Z) = z;
+        /* Native Tower load/reset (0x40EB57) NaN-arms the jaw: state 0 maps
+         * NaN (or <0) to 0.25 and the jaw regrows from there. Base ctor
+         * leaves 0x43A0 = 0.0, and 0x0 * 1.2 stays 0 — without this arm
+         * the jaw is stuck shut from frame 1 (never bites). */
+        if (BoardHasOffset(board, 0x43A0, 4)) *(int *)((char *)board + 0x43A0) = -1;
         *(int*)out1 = 0; *(int*)out2 = 0;
         return;
     }
 
     /* ── TURRET tower (Tower) — not a gun, it's a tower ──
-     * Original game (Tower_CreateDynamicObjects at 0x0040d7c0):
-     *   1. operator_new(0x10D0) → Stands_ctor(mem, meshPtr)
-     *   2. Timer_Init(stack local) — creates a Timer object
-     *   3. Copy position (x,y,z) from S1 data to stack local struct
-     *   4. Call TIMER vtable[2] (Gfx_SetPosition) with (x,y,z) as 3 float args
-     *      Stands vtable[2] is SceneObject_BuildStrips — calling it hangs!
-     *   5. Call STANDS vtable[0x15] (slot 21) with pointer to position struct
-     *   6. Level_RenderCtor + TipperVisual_Attach
-     *   7. Timer_Cleanup */
+     * Native (Tower_CreateDynamicObjects, Ghidra 2026-10-21):
+     *   Stands_ctor(new(0x10D0), board+0x43b4 mesh); Timer_Init(stack);
+     *   timer vtbl[2] thiscall (x,y,z by value); Stands vtbl[0x15] thiscall
+     *   (ECX=stands, one ptr arg, RET4 — NOT fastcall); Level_RenderCtor;
+     *   TipperVisual_Attach; Timer_Cleanup(stack); out=(stands,render). */
     if (my_strnicmp(name, "TURRET", 6) == 0) {
+        /* Same preload gap as WINDMILL: board+0x43B4 holds garbage under
+         * the mod. Mirror our loaded mesh into the native slot. */
         S1EnsureMeshWorld(board, ext, UNI_TURRET_MESH, "Levels\\Level4-Turret");
-        void *meshPtr = *(void **)((char *)ext + UNI_TURRET_MESH);
+        int tExt = *(int *)((char *)ext + UNI_TURRET_MESH);
+        /* Mirror only a real mesh into a real board. */
+        if (tExt && BoardHasOffset(board, 0x43B4, 4))
+            *(int *)((char *)board + 0x43B4) = tExt;
+        void *meshPtr = (void *)tExt;
         if (!meshPtr) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x10D0);
         if (mem) {
@@ -399,10 +714,12 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
                 void (__thiscall *timerSetPos)(void*, float, float, float) = (void (__thiscall *)(void*, float, float, float))timerVtbl[2];
                 if (timerSetPos) timerSetPos(timerBuf, pos[0], pos[1], pos[2]);
             }
-            /* Call STANDS vtable[0x15] (slot 21) with pointer to position struct */
+            /* STANDS vtbl[0x15] (slot 21): native thiscall (ECX=stands, one
+             * ptr arg, RET4). The old __fastcall here imbalanced the stack
+             * and killed Tower setup. */
             DWORD *standsVtbl = *(DWORD **)stands;
             if (standsVtbl) {
-                void (__fastcall *fn54)(DWORD, float *) = (void (__fastcall *)(DWORD, float *))standsVtbl[0x15];
+                void (__thiscall *fn54)(DWORD, float *) = (void (__thiscall *)(DWORD, float *))standsVtbl[0x15];
                 if (fn54) fn54((DWORD)stands, pos);
             }
             void *rmem = g_operatorNew(0x10D0);
@@ -413,18 +730,28 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
                 renderOut = (int)render;
                 *(DWORD *)((char *)ext + REND_TOWER_TURRET) = (DWORD)render;
             }
-            g_TimerCleanup(timerBuf, timerBuf);
+            g_TimerCleanup(timerBuf);
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
-    /* ── BONK (Expert) ── */
-    if (my_strnicmp(name, "BONK", 4) == 0 && difficulty != 0) {
+    /* ── BONK (Expert) ──
+     * BONKCYLINDER excluded: it starts with BONK but is the Master-race
+     * popcylinder (handled in the POPCYLINDER branch below). */
+    if (my_strnicmp(name, "BONK", 4) == 0 && my_strnicmp(name, "BONKCYLINDER", 12) != 0 && difficulty != 0) {
         void *mem = g_operatorNew(0x1200);
         if (mem) {
             obj = g_BonkCtor(mem, (int)board, x, y, z);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Single canonical bonk slot: board+0x540C (native Master
+             * create fills it unconditionally at 0x4123C7; Expert's 0x436C
+             * copy was the per-race duplicate — removed, all readers use
+             * 0x540C now). Guarded: only fires where the board extends. */
+            if (BoardHasOffset(board, 0x540C, 4)) *(void **)((char *)board + 0x540C) = obj;
+            /* Bonk obj for the breakable-bridge feature: ext slot, set on
+             * any level with a Bonk S1 (presence, never slot/content). */
+            { void *bExt2 = GetBoardExt(board); if (bExt2) *(void **)((char *)bExt2 + UNI_BONK_SAVE) = obj; }
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x43E];
             int storeOff = UNI_BONK_MESH;
@@ -437,6 +764,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
 
     /* ── FAN (Expert) ── */
     if (my_strnicmp(name, "FAN", 3) == 0 && difficulty != 0) {
+        /* Ship state: fans deferred because full-set Expert crashes are
+         * still open. Keep the native-shape creation path intact. */
+        if (!g_enableExpertFans) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1188);
         if (mem) {
             obj = g_FanCtor(mem, (int)board, x, y, z, fparam);
@@ -445,7 +775,8 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             if (strstr(name, "SUPER")) *(char*)((char*)obj + 0x10ED) = 1;
             if (strstr(name, "UP") && g_SoundInitChannels) g_SoundInitChannels(obj, 1);
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        /* Native FAN out2 = 0 (local_14 untouched by the FAN branch). */
+        *(int*)out1 = (int)obj; *(int*)out2 = 0;
         return;
     }
 
@@ -455,10 +786,13 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_SawBladeCtor(mem, (int)board, x, y, z);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            if (strstr(name, "1")) { g_SawBladeSetVariant(obj, 1); *(void **)((char *)ext + UNI_SAWBLADE1_OBJ) = obj; }
-            if (strstr(name, "2")) { g_SawBladeSetVariant(obj, 2); *(void **)((char *)ext + UNI_SAWBLADE2_OBJ) = obj; }
+            /* Native stores the saw obj in board+0x4370 ("1") / +0x4374 ("2")
+             * (Expert slot33 0x40E487/0x40E4A8) - the saw update reads its slot. */
+            if (strstr(name, "1")) { g_SawBladeSetVariant(obj, 1); *(void **)((char *)ext + UNI_SAWBLADE1_OBJ) = obj; if (g_enableExpertMirrors) *(void **)((char *)board + 0x4370) = obj; }
+            if (strstr(name, "2")) { g_SawBladeSetVariant(obj, 2); *(void **)((char *)ext + UNI_SAWBLADE2_OBJ) = obj; if (g_enableExpertMirrors) *(void **)((char *)board + 0x4374) = obj; }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        /* Native SAWBLADE out2 = 0 (local_14 untouched by the SAW branch). */
+        *(int*)out1 = (int)obj; *(int*)out2 = 0;
         return;
     }
 
@@ -466,8 +800,11 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
      * S1: SAWBRIDGE1 / SAWBRIDGE2 (+ NEG) — was BRIDGE1/2 on Expert
      * BRIDGE (drawbridge) is now Intermediate/Master only, level-gate removed */
     if (my_strnicmp(name, "SAWBRIDGE", 9) == 0) {
-        S1EnsureMeshWorld(board, ext, UNI_BONK_STORE, "Levels\\Level2-Bridge");
+        S1EnsureMeshWorld(board, ext, UNI_BONK_STORE, "Levels\\Level5-Bridge");
         void* brMesh = *(void**)((char*)ext + UNI_BONK_STORE);
+        /* Native Spinner_Level_ctor reads its mesh from board+0x4378
+         * (preload gap under mod - mirror ours in, Tower pattern). */
+        if (brMesh) *(void**)((char*)board + 0x4378) = brMesh;
         void* brRender = *(void**)((char*)ext + UNI_SAW1_OBJ);
         if (!brRender && brMesh) {
             void* mem = g_operatorNew(0x10D0);
@@ -489,21 +826,44 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
             if (strstr(name, "NEG")) o[0x43E] = 0xBF800000;
         }
-        OrBoardFeat(board, FEAT_BRIDGE_ANIM);
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        /* Native appends the spinner to board+0x4380 ("1") / board+0x4798 ("2")
+         * (Expert slot33 0x40E549/0x40E567, substring test) - never 0x2578.
+         * The native list driver (still running) picks it up from there.
+         /* Init lazily here (not ctor): native Board_Setup overwrites these
+         * slots after the ctor hook runs, so ctor-time init is wiped. */
+                if (obj && !(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
+                       if (g_AthenaListInit) { g_AthenaListInit((void*)((char*)board + 0x4380), 0); g_AthenaListInit((void*)((char*)board + 0x4798), 0); }
+            OrBoardFeat(board, FEAT_EXPERT_LISTS);
+                   }
+                if (obj && strstr(name, "1")) g_AthenaListAppend((void*)((char*)board + 0x4380), (int)obj);
+        if (obj && strstr(name, "2")) g_AthenaListAppend((void*)((char*)board + 0x4798), (int)obj);
+        /* Native Expert create stores out1=obj for spinners (0x40E686:
+         * mov [eax],edi; the "appends-only" reading was wrong — it missed
+         * the shared tail). The S1 dispatcher appends out1 to CD4 (the
+         * drawn list); out2=render follows the mod's working convention
+         * (native stores a stale frame slot the dispatcher tolerates). */
+        if (obj) { *(int*)out1 = (int)obj; *(int*)out2 = renderOut; }
+        else { *(int*)out1 = 0; *(int*)out2 = 0; }
         return;
     }
 
     /* ── BRIDGE (Intermediate/Master drawbridge, position-only) ──
      * S1: BRIDGE / BRIDGE(NOCOLLIDE) — SAWBRIDGE is Expert spinner, handled above
-     * Vanilla level5 has S1 name "BRIDGE" but expects Spinner_Level_ctor;
-     * Intermediate BRIDGE is pos-only. Dispatch by level to handle both files. */
-    if (my_strnicmp(name, "BRIDGE", 6) == 0) {
-        int _lvl = GetCurrentLevel(board);
-        if (_lvl == 8 && my_strnicmp(name, "SAWBRIDGE", 9) != 0) {
-            /* Expert vanilla "BRIDGE" — treat as SAWBRIDGE spinner */
-            S1EnsureMeshWorld(board, ext, UNI_BONK_STORE, "Levels\\Level2-Bridge");
+     * Expert file uses BRIDGE1/BRIDGE2 (digit suffix) but expects
+     * Spinner_Level_ctor. Presence-routed on the NAME (digit = spinner),
+     * never on slot: GetCurrentLevel reads 1 for file-swapped levels,
+     * which misrouted Expert spinners into the drawbridge path (out1=NULL,
+     * shared render, no 0x4380/0x4798 lists -> load crash). */
+    if (skind == K_BRIDGE || skind == K_BRIDGESPIN) {
+        char brc6 = name[6];
+        if (brc6 >= '0' && brc6 <= '9') {
+                       /* Expert BRIDGEn spinner — same path as SAWBRIDGE */
+            S1EnsureMeshWorld(board, ext, UNI_BONK_STORE, "Levels\\Level5-Bridge");
             void* brMesh2 = *(void**)((char*)ext + UNI_BONK_STORE);
+            /* Native Spinner_Level_ctor reads its mesh from board+0x4378
+             * (preload gap under mod - mirror ours in, Tower pattern).
+             * CTOR-REQUIRED: never diag-skipped (faults inside create). */
+            if (brMesh2) *(void**)((char*)board + 0x4378) = brMesh2;
             void* brRender2 = *(void**)((char*)ext + UNI_SAW1_OBJ);
             if (!brRender2 && brMesh2) {
                 void* mem = g_operatorNew(0x10D0);
@@ -518,15 +878,27 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             void *mem = g_operatorNew(0x10FC);
             if (mem) {
                 obj = g_SpinnerLevelCtor(mem, (int)board, x, y, z, fparam);
-                DWORD *o = (DWORD *)obj;
+                               DWORD *o = (DWORD *)obj;
                 renderOut = o[0x43D];
                 /* Vanilla BRIDGE has no 1/2 suffix — append to LIST_1 by default */
                 if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
                 else g_AthenaListAppend((void*)((char*)ext + UNI_LIST_1), (int)obj);
                 if (strstr(name, "NEG")) o[0x43E] = 0xBF800000;
             }
-            OrBoardFeat(board, FEAT_BRIDGE_ANIM);
-            *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+            /* Native appends the spinner to board+0x4380 ("1") / board+0x4798 ("2")
+             * (Expert slot33 0x40E549/0x40E567, substring test) - never 0x2578.
+             * The native list driver (still running) picks it up from there.
+             /* Init lazily here (not ctor): native Board_Setup overwrites these
+             * slots after the ctor hook runs, so ctor-time init is wiped. */
+                    if (obj && !(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
+                if (g_AthenaListInit) { g_AthenaListInit((void*)((char*)board + 0x4380), 0); g_AthenaListInit((void*)((char*)board + 0x4798), 0); }
+                OrBoardFeat(board, FEAT_EXPERT_LISTS);
+            }
+                        if (obj && strstr(name, "2")) g_AthenaListAppend((void*)((char*)board + 0x4798), (int)obj);
+            else if (obj) g_AthenaListAppend((void*)((char*)board + 0x4380), (int)obj);
+            /* Native stores out1=obj for spinners (0x40E686) — see SAWBRIDGE. */
+            if (obj) { *(int*)out1 = (int)obj; *(int*)out2 = renderOut; }
+            else { *(int*)out1 = 0; *(int*)out2 = 0; }
             return;
         }
         S1EnsureMeshWorld(board, ext, UNI_BONK_STORE, "Levels\\Level2-Bridge");
@@ -543,13 +915,56 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             }
         }
         /* Intermediate/Master: position only — store pivot, no level check */
-        obj = *(void **)((char *)ext + UNI_BONK_STORE);
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_X) = x;
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Y) = y;
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Z) = z;
+        /* Native parity (Intermediate_CreateDynamicObjects 0x40A550,
+         * LevelBoard_Intermediate_ctor 0x41CB20): S1 xyz lives at
+         * board+0x4374/78/7C, angle/state/counter at board+0x4380/84/88
+         * (45.0/0/50). The TipperVisual + game lists read BOARD fields.
+         * Init ext angle/state/counter once (InitBridge is dead code, ext
+         * starts zeroed = bridge would start flat instead of raised 45).
+         * Master exclusion: its ctor built live objects at 0x4374/0x4378 —
+         * overwriting them orphans the natives and feeds float-bits to
+         * the scene tail as pointers (junk at the origin). */
+        if (BoardHasOffset(board, 0x4374, 12) && !NativeOwnsBoardFields(board)) {
+            *(float *)((char *)board + 0x4374) = x;
+            *(float *)((char *)board + 0x4378) = y;
+            *(float *)((char *)board + 0x437C) = z;
+        }
+        if (*(float *)((char *)ext + UNI_BRIDGE_ANGLE) == 0.0f &&
+            *(int *)((char *)ext + UNI_BRIDGE_STATE) == 0 &&
+            *(int *)((char *)ext + UNI_BRIDGE_COUNTER) == 0) {
+            *(float *)((char *)ext + UNI_BRIDGE_ANGLE) = 45.0f;
+            *(int *)((char *)ext + UNI_BRIDGE_STATE) = 0;
+            *(int *)((char *)ext + UNI_BRIDGE_COUNTER) = 50;
+        }
+        if (BoardHasOffset(board, 0x4380, 12) && !NativeOwnsBoardFields(board)) {
+            *(float *)((char *)board + 0x4380) = *(float *)((char *)ext + UNI_BRIDGE_ANGLE);
+            *(int *)((char *)board + 0x4384) = *(int *)((char *)ext + UNI_BRIDGE_STATE);
+            *(int *)((char *)board + 0x4388) = *(int *)((char *)ext + UNI_BRIDGE_COUNTER);
+        }
+        /* Fix 2026-10-21: arm N:BRIDGE here, at creation time. The S1-name
+         * table (BuildCollisionFlags, postscan) can never enable it:
+         * Intermediate's bridge S1 is named 'BRIDGE' (no N: prefix) while
+         * N:BRIDGE exists only as an S6 event — and postscan runs before
+         * this lazy creation anyway. Without the flag the rider mark
+         * (ball+0x778) never fires and the bridge tilts but carries nothing. */
+        if (brMesh) *(BYTE*)((char*)ext + COLL_FLAG_BRIDGE) = 1;
+        OrBoardFeat(board, FEAT_BRIDGE_ANIM);
+        /* Native parity (0x40A550 + Scene_CreateDynamicObjects 0x40C430):
+         * native out1 is board+0x436C which the Master ctor leaves NULL
+         * (xor-zeroed, never written) — out1 NULL, out2 = render. The
+         * v13.17 set out1 = 0 for native parity, but the scene
+         * dispatcher (0x40C4A0) skips out2 registration when out1 is NULL,
+         * which made the deck invisible. out1 = mesh (non-NULL) so the
+         * shared render reaches the render lists; it is posed every frame
+         * by Feature_BridgeAnimation at the S1 pivot. */
+        obj = brMesh;
         if (!strstr(name, "(NOCOLLIDE)"))
             renderOut = *(int *)((char *)ext + UNI_SAW1_OBJ);
-        OrBoardFeat(board, FEAT_BRIDGE_ANIM);
+        else
+            renderOut = 0;
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
@@ -560,8 +975,50 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_GearLevelCtor(mem, (int)board, x, y, z);
             g_AthenaListAppend((void*)((char*)ext + UNI_JUDGE_LIST), (int)obj);
+            /* Native appends judges to board+0x4BBC (the live judge list,
+             * walked by native scene code). Mirror it — ext-only judges
+             * are never driven. */
+            if (BoardHasOffset(board, 0x4BBC, 4) && g_AthenaListAppend) {
+                /* Per-list init (order-independent): the spinner branch may
+                 * have inited 4380/4798 first and set FEAT_EXPERT_LISTS —
+                 * that must NOT mark 4BBC done. Track 4BBC with its own bit,
+                 * else JUDGE appends to an uninit list (heap corruption). */
+                if (g_AthenaListInit) {
+                    if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
+                        g_AthenaListInit((void*)((char*)board + 0x4380), 0);
+                        g_AthenaListInit((void*)((char*)board + 0x4798), 0);
+                        OrBoardFeat(board, FEAT_EXPERT_LISTS);
+                    }
+                    if (!(GetBoardFeat(board) & FEAT_EXPERT_JUDGE)) {
+                        g_AthenaListInit((void*)((char*)board + 0x4BBC), 0);
+                        OrBoardFeat(board, FEAT_EXPERT_JUDGE);
+                    }
+                }
+                g_AthenaListAppend((void*)((char*)board + 0x4BBC), (int)obj);
+                /* Native parity (0x434C40, run per 0x4BBC item by the native
+                 * Expert create walk): zero obj+0x10F4 + dedup-append obj to
+                 * board+0x2578. Out-params stay NULL by design (non-null out1
+                 * crashes the game-side consumer), so without this 0x2578
+                 * link judges never update or draw = invisible on LFL. */
+                *(BYTE *)((char *)obj + 0x10F4) = 0;
+                {
+                    void *ul = (void *)((char *)board + UNI_OBJ_LIST);
+                    int un = *(int *)((char *)ul + 4);
+                    int *ui = *(int **)((char *)ul + 0x40C);
+                    int uk, ufound = 0;
+                    if (un > 0 && un <= 4096 && ui && !IsBadReadPtr(ui, (unsigned)un * 4)) {
+                        for (uk = 0; uk < un; uk++) if (ui[uk] == (int)obj) { ufound = 1; break; }
+                    }
+                    if (!ufound) g_AthenaListAppend(ul, (int)obj);
+                }
+            }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        /* Ship state: return (NULL,NULL) for JUDGE. The game-side JUDGE
+         * consumer crashes on a non-null out1 (proven: (judge,0)+link
+         * crashes, (0,0)+link runs). Judges are driven via the 0x4BBC
+         * board link above, so NULL outs lose nothing. */
+        *(int*)out1 = 0; *(int*)out2 = 0;
+        { char jb[128]; wsprintfA(jb, "SPAWN %s x=%d y=%d z=%d obj=0x%X", name, (int)x, (int)y, (int)z, (int)obj); ImpDiag(jb); }
         return;
     }
 
@@ -571,6 +1028,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_BellCtor(mem, (int)board, x, y, z);
             *(void **)((char *)ext + UNI_BELL_OBJ) = obj;
+            /* Native stores the bell at board+0x4FD4. Expert slot-1 mirrors
+             * stay off until the shared-code occupant issue is root-caused. */
+            if (g_enableExpertMirrors && BoardHasOffset(board, 0x4FD4, 4)) *(void **)((char *)board + 0x4FD4) = obj;
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -578,53 +1038,69 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
     }
 
     /* ── DROPPER (Odd single lifer) — renamed from LIFTER (level==9) ──
-     * S1: DROPPER — was bare LIFTER on Odd */
-    if (my_strnicmp(name, "DROPPER", 7) == 0) {
+     * S1: DROPPER — was bare LIFTER on Odd. Bare LIFTER on Odd content/slot
+     * also routes here (rename plan: bare LIFTER belongs to Odd; LIFTERn =
+     * Up tubes). Without this, bare LIFTER falls through unbuilt (invisible)
+     * and E:DROPLIFT fires g_DropLiftActivate(0) = touch crash. */
+    {
+        int isOdd = (ContentFileId(ext) == 9) || (level == 9);
+        int isDropper = (my_strnicmp(name, "DROPPER", 7) == 0);
+        int isBareLifterOdd = (!isDropper && my_strnicmp(name, "LIFTER", 6) == 0 &&
+                               name[6] == 0 && isOdd);
+        if (isDropper || isBareLifterOdd) {
         void *mem = g_operatorNew(0x10FC);
         if (mem) {
             obj = g_OddLifterCtor(mem, (int)board, x, y, z);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Native Odd create stores the lifter at board+0x436C (read by
+             * E:DROPLIFT 0x435170). Mirror it (preload-gap pattern). */
+            if (BoardHasOffset(board, 0x436C, 4)) *(void **)((char *)board + 0x436C) = obj;
             *(void **)((char *)ext + UNI_BONK_STORE) = obj;
             renderOut = ((DWORD*)obj)[0x435];
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        { char db[128]; wsprintfA(db, "SPAWN %s x=%d y=%d z=%d obj=0x%X", name, (int)x, (int)y, (int)z, (int)obj); ImpDiag(db); }
         return;
-    }
-
-    /* ── LIFTER (Odd vanilla alias) ── — vanilla Odd S1 is bare LIFTER -> Odd_Lifter_ctor when level==9 */
-    if (my_strnicmp(name, "LIFTER", 6) == 0 && GetCurrentLevel(board) == 9 && my_strnicmp(name, "DROPPER", 7) != 0) {
-        void *mem = g_operatorNew(0x10FC);
-        if (mem) {
-            obj = g_OddLifterCtor(mem, (int)board, x, y, z);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            *(void **)((char *)ext + UNI_BONK_STORE) = obj;
-            renderOut = ((DWORD*)obj)[0x435];
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
-        return;
     }
 
     /* ── LIFTER (Up tubes) ──
-     * S1: LIFTER2, LIFTER3... — Up only, level-gate removed (name-driven) */
-    if (my_strnicmp(name, "LIFTER", 6) == 0) {
+     * S1: LIFTER2, LIFTER3... — Up only, level-gate removed (name-driven).
+     * Digits REQUIRED: bare LIFTER is dead (RodentRacer rename plan —
+     * stock Up's bare S1s get renamed to LIFTERn in the meshworld; bare
+     * LIFTER belongs to Odd, caught above on level 9). Native Up create
+     * prefix-matches "LIFTER" (6 chars) and atol()s the suffix, but LFL
+     * follows the rename scheme, not native. LIFTERFOO never builds. */
+    if (my_strnicmp(name, "LIFTER", 6) == 0 && (name[6] >= '0' && name[6] <= '9')) {
         S1EnsureMeshWorld(board, ext, UNI_LIFTER_MESH, "Levels\\LevelUp-Lifter");
         long num = atol(name + 6);
         int meshVal = *(int*)((char*)ext + UNI_LIFTER_MESH);
         if (!meshVal) { DebugLog("LIFTER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Mirror into the native mesh slot (native Up ctor +0x4784). Native
+         * Up create reads this slot as the Lifter_ctor mesh arg. */
+        if (BoardHasOffset(board, 0x4784, 4)) {
+            int natM = *(int *)((char *)board + 0x4784);
+            if (!natM || IsBadReadPtr((void *)natM, 4))
+                *(int *)((char *)board + 0x4784) = meshVal;
+        }
         void *mem = g_operatorNew(0x10F4);
         if (mem) {
             obj = g_LifterCtor(mem, (int)board, x, y, z, meshVal, num);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            /* Dual-append to legacy board+0x436C ONLY for Up identity.
-             * 0x436C is Up's lifter list (inited in 9a-extra); on other slots
-             * it holds per-level data (e.g. Dizzy tipper mesh from step 8b) —
-             * appending there corrupts it, and only Up's RaceState iterates
-             * the list (fix 2026-09-18). */
-            if (GetCurrentLevel(board) == 6)
-                g_AthenaListAppend((void*)((char*)board + 0x436C), (int)obj);
-            renderOut = ((DWORD*)obj)[0x438];
+            /* NO dual-append to board+0x436C: native Up create appends
+             * lifters ONLY to 0x2578 — the 0x436C list stays empty natively.
+             * Up RaceState (0x420660) calls vtable[0] (deleting dtor
+             * 0x43D400!) on each 0x436C member with a garbage flag, so
+             * appending live lifters there deletes them and crashes.
+             * Lifters are driven via the shared 0x2578 walk (vtable[11]). */
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+        /* Native Up create stores out1=obj, out2=[obj+0x10E0] for lifters
+         * (0x41197D-0x411987: mov [eax],edi / mov [ecx],ebx with
+         * ebx=[obj+0x10E0]; the "no-store" reading was wrong). The S1
+         * dispatcher appends out1 to CD4 (the drawn list) — zeroing out1
+         * is what made lifters invisible-but-audible. Mirror native. */
+        if (obj) { *(int*)out1 = (int)obj; *(int*)out2 = *(int*)((char*)obj + 0x10E0); }
+        else { *(int*)out1 = 0; *(int*)out2 = 0; }
         return;
     }
 
@@ -644,6 +1120,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
     }
 
     /* ── SAW (Toob) ── */
+    if (my_stricmp(name, "SAW") == 0 || my_stricmp(name, "SAW2") == 0) {
+        char md[128]; wsprintfA(md, "SAWSEE name=%s diff=%d owned=%d", name, difficulty, nativeOwned); ToobDiag(md);
+    }
     if (my_stricmp(name, "SAW") == 0 && difficulty != 0) {
         int pathObj = meshWorld ? g_LevelFindObjectByName(meshWorld, "SAWPATH") : 0;
         S1EnsureMeshWorld(board, ext, UNI_SAW_MESH, "Levels\\Level8-Saw");
@@ -653,6 +1132,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_SawCtor(mem, (int)board, x, y, z, meshVal, pathObj);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Native stores the saw at board+0x4380 (read by E:BRANCH).
+             * Mirror it (preload-gap pattern). */
+            if (BoardHasOffset(board, 0x4380, 4)) *(void **)((char *)board + 0x4380) = obj;
             *(void **)((char *)ext + UNI_SAW_TOOB_OBJ) = obj;
             renderOut = ((DWORD*)obj)[0x435];
         }
@@ -670,6 +1152,8 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_Saw2Ctor(mem, (int)board, x, y, z, meshVal, pathObj);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Native stores saw2 at board+0x4384 (read by E:ALERTSAW2). */
+            if (BoardHasOffset(board, 0x4384, 4)) *(void **)((char *)board + 0x4384) = obj;
             *(void **)((char *)ext + UNI_SAW2_TOOB_OBJ) = obj;
             renderOut = ((DWORD*)obj)[0x435];
         }
@@ -686,6 +1170,8 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         if (mem) {
             obj = g_FalloutCtor(mem, (int)board, x, y, z, meshVal);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            /* Native stores the fallout at board+0x4388. */
+            if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = obj;
             *(void **)((char *)ext + UNI_FALLOUT_OBJ) = obj;
             renderOut = ((DWORD*)obj)[0x435];
         }
@@ -693,11 +1179,15 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         return;
     }
 
-    /* ── BLOCKDAWG1/2/3 (Toob) ── */
-    if (my_strnicmp(name, "BLOCKDAWG", 9) == 0 && difficulty != 0) {
+    /* ── BLOCKDAWG1/2/3 (Toob) ──
+     * Native mesh mapping (Ghidra-verified 0x40FB30): dawg1 AND dawg2 both
+     * ride the Blockdawg1 mesh (+0x4378); dawg3 rides Blockdawg2 (+0x437C).
+     * Native stores NOTHING to board (append 0x2578 only); dawg3 gets
+     * +0x1152=1 and is the only branch that sets out params. */
+    if (my_strnicmp(name, "BLOCKDAWG", 9) == 0 && difficulty != 0 && name[9] >= '1' && name[9] <= '3') {
         int dawgNum = name[9] - '0';
-        int meshOff = (dawgNum==1) ? UNI_BLOCKDAWG1_MESH : (dawgNum==3) ? UNI_BLOCKDAWG3_MESH : UNI_BLOCKDAWG2_MESH;
-        { const char *_bdPath = (dawgNum==1) ? "Levels\\Level8-BlockDawg1" : (dawgNum==3) ? "Levels\\Level8-BlockDawg3" : "Levels\\Level8-BlockDawg2"; S1EnsureMeshWorld(board, ext, meshOff, _bdPath); if (dawgNum==3) S1EnsureMeshWorld(board, ext, meshOff, "Levels\\Level8-BlockDawg2"); } /* dawg3 file missing on disk -> fall back to dawg2 mesh */
+        int meshOff = (dawgNum==3) ? UNI_BLOCKDAWG3_MESH : UNI_BLOCKDAWG1_MESH;
+        { const char *_bdPath = (dawgNum==3) ? "Levels\\Level8-BlockDawg2" : "Levels\\Level8-BlockDawg1"; S1EnsureMeshWorld(board, ext, meshOff, _bdPath); }
         void* bExt2 = GetBoardExt(board); if (!bExt2) bExt2 = ext;
         int meshVal = bExt2 ? *(int*)((char*)bExt2 + meshOff) : *(int*)((char*)ext + meshOff);
         if (!meshVal) { DebugLog("BLOCKDAWG: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
@@ -717,6 +1207,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
 
     /* ── WOBBLY1-7 (Wobbly) ── */
     if (my_strnicmp(name, "WOBBLY", 6) == 0 && name[6] >= '1' && name[6] <= '7') {
+        /* DIAG2 CLOSED: mirrors exonerated (blank persisted with mirrors off;
+         * exact-native constants were the fix). Mirrors back ON (native). */
+        static int wdiag2 = 0;
         int wNum = name[6] - '0';
         int meshOff = UNI_WOBBLY_BASE + (wNum-1) * 4;
         { const char *_wPath = (wNum==1) ? "Levels\\Level7-Wobbly1" : (wNum==2) ? "Levels\\Level7-Wobbly2" : (wNum==3) ? "Levels\\Level7-Wobbly3" : (wNum==4) ? "Levels\\Level7-Wobbly4" : (wNum==5) ? "Levels\\Level7-Wobbly5" : (wNum==6) ? "Levels\\Level7-Wobbly6" : "Levels\\Level7-Wobbly7"; S1EnsureMeshWorld(board, ext, meshOff, _wPath); }
@@ -728,13 +1221,21 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             obj = g_GameLevelCtor(mem, (int)board, x, y, z, meshVal);
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x435];
-            /* Per-wobbly constants */
-            static const DWORD w43a[] = {0,0,0x41000000,0,0x41700000,0x41700000,0x41200000,0x41A00000};
-            static const DWORD w43b[] = {0,0,0,0x41C80000,0,0,0x41200000,0};
-            static const DWORD w440[] = {0,0,0x42C80000,0x43160000,0x432F0000,0x431B0000,0x43160000,0x42C80000};
-            static const int w1105[] = {0,0,1,0,1,1,0,1};
-            o[0x43A] = w43a[wNum]; o[0x43B] = w43b[wNum]; o[0x440] = w440[wNum];
-            if (w1105[wNum]) *(char*)((char*)obj + 0x1105) = 1;
+            /* Per-wobbly constants — EXACT native replica (Wobbly_CreateDynamicObjects
+             * 0x40F420): write ONLY what native writes per WOBBLYn. Extra zero-writes
+             * clobber ctor-set values (e.g. WOBBLY1's 0x43A/0x440) and poisoned the
+             * platform update (blank render + READY hang via slot 1). */
+            if (wNum == 2) { o[0x43A] = 0x41000000; o[0x440] = 0x42C80000; *(char*)((char*)obj + 0x1105) = 1; }
+            else if (wNum == 3) { o[0x43B] = 0x41C80000; o[0x440] = 0x43160000; *(char*)((char*)obj + 0x1104) = 1; }
+            else if (wNum == 4) { o[0x43A] = 0x41700000; o[0x440] = 0x432F0000; *(char*)((char*)obj + 0x1105) = 1; }
+            else if (wNum == 5) { o[0x43A] = 0x41700000; o[0x440] = 0x431B0000; *(char*)((char*)obj + 0x1105) = 1; }
+            else if (wNum == 6) { o[0x43A] = 0x41200000; o[0x43B] = 0x41200000; o[0x440] = 0x43160000; }
+            else if (wNum == 7) { o[0x43A] = 0x41A00000; o[0x440] = 0x42C80000; *(char*)((char*)obj + 0x1105) = 1; }
+            /* WOBBLY1: native sets nothing beyond GameLevel_ctor. */
+            /* Native ctor slot feeds GameLevel_ctor — mirror it.
+             * DIAG2: skip mirrors (poison suspect), objects still built. */
+            if (!wdiag2 && BoardHasOffset(board, 0x436C + (wNum-1) * 4, 4))
+                *(void **)((char *)board + 0x436C + (wNum-1) * 4) = (void *)meshVal;
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -743,7 +1244,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
 
     /* ── WAVY1 (Wobbly) ── */
     if (my_strnicmp(name, "WAVY1", 5) == 0) {
-        int gfx = *(int *)(app + 0x174);
+        /* DIAG4: WAVY back on (WOBBLYs skipped). */
+        /* app can be 0 from GetBoardApp (menu-shell boards) — guard it. */
+        int gfx = (app && !IsBadReadPtr((void *)app, 0x500)) ? *(int *)(app + 0x174) : 0;
         if (gfx) *(char *)(gfx + 2000) = 1;
         void *mem = g_operatorNew(0x1AE7C);
         if (mem) {
@@ -762,6 +1265,8 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureMeshWorld(board, ext, UNI_SAW2_OBJ, "Levels\\LevelDark-NeonPlatform");
         int meshVal = *(int*)((char*)ext + UNI_SAW2_OBJ);
         if (!meshVal) { DebugLog("NEONPLATFORM: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Native ctor slot board+0x4374 feeds NeonPlatform_ctor. Mirror it. */
+        if (BoardHasOffset(board, 0x4374, 4)) *(void **)((char *)board + 0x4374) = (void *)meshVal;
         void *mem = g_operatorNew(0x10EC);
         if (mem) {
             obj = g_NeonPlatformCtor(mem, (int)board, x, y, z, meshVal);
@@ -785,8 +1290,15 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             obj = g_ArenaStandsCtor(mem, (int)board, x, y, z, meshVal);
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x43A];
+            /* Native ctor slots +0x4378/7C/80/84 feed the DFLOOR ctors.
+             * Mirror them (preload-gap pattern). */
+            if (BoardHasOffset(board, 0x4378 + (dNum-1) * 4, 4))
+                *(void **)((char *)board + 0x4378 + (dNum-1) * 4) = (void *)meshVal;
             if (dNum == 4) {
                 *(void **)((char *)ext + UNI_NEON_DARK_COUNT) = obj;
+                /* Native stores DFLOOR4 obj at board+0x438C (re-appended by
+                 * E:LIGHTSOFF when the dark counter cycles). Mirror it. */
+                if (BoardHasOffset(board, 0x438C, 4)) *(void **)((char *)board + 0x438C) = obj;
                 o[0x437] = 2;
                 if (obj) {
                     *(DWORD *)((char *)obj + 0x10E0) = 0;
@@ -804,6 +1316,8 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureMeshWorld(board, ext, UNI_BRIDGE_COUNTER, "Levels\\LevelDark-Trode");
         int meshVal = *(int*)((char*)ext + UNI_BRIDGE_COUNTER);
         if (!meshVal) { DebugLog("TRODE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Native ctor slot board+0x4388 feeds the Trode ctor. Mirror it. */
+        if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = (void *)meshVal;
         void *mem = g_operatorNew(0x1104);
         if (mem) {
             obj = g_ArenaStandsCtor(mem, (int)board, x, y, z, meshVal);
@@ -814,34 +1328,93 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         return;
     }
 
-    /* ── POPCYLINDER (Sky) ── */
-    if (my_strnicmp(name, "POPCYLINDER", 11) == 0) {
-        if (difficulty != 0) {
-            /* Sky */
-            long idx = atol(name + 11) - 1;
-            if (idx >= 0 && idx < 16) {
-                int meshIdx = idx & 1;
-                int meshOff = UNI_POPCYL_MESH_BASE + meshIdx * 4;
-                { const char *_pcPath = (meshIdx==0) ? "Levels\\Level9-PopCylinder1" : "Levels\\Level9-PopCylinder2"; S1EnsureMeshWorld(board, ext, meshOff, _pcPath); }
-                void* pExt = GetBoardExt(board); if (!pExt) pExt = ext;
-                int meshVal = pExt ? *(int*)((char*)pExt + meshOff) : *(int*)((char*)ext + meshOff);
-                if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
-                void *mem = g_operatorNew(0x10F4);
-                if (mem) {
-                    obj = g_PopcylinderCtor(mem, (int)board, x, y, z, meshVal);
-                    *(void **)((char *)ext + UNI_SKY_POPCYL_BASE + idx * 4) = obj;
-                    g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-                    renderOut = ((DWORD*)obj)[0x438];
-                }
+    /* ── POPCYLINDER (Sky) / BONKCYLINDER (Master rename) ── */
+    if (my_strnicmp(name, "POPCYLINDER", 11) == 0 || my_strnicmp(name, "BONKCYLINDER", 12) == 0) {
+        /* BONKCYLINDER = the Master-race popcylinder under its own name
+         * (adjusted Master file carries these instead of POPCYLINDER S1s).
+         * The name alone selects the Master class — unambiguous anywhere,
+         * so no content gate. POPCYLINDER keeps the content-14 rule below
+         * (same S1 name, two native classes; presence alone cannot
+         * disambiguate those). On native-ctor boards neither fires: the
+         * bypass delegates to orig create, which returns zeros for both
+         * names (exact native parity — unknown S1 builds nothing). */
+        int isBonkCyl = (my_strnicmp(name, "BONKCYLINDER", 12) == 0);
+        /* Master content (14) uses a different native class: Master create
+         * (0x4124E7+) calls PopCylinder_ctor (0x36ee0, 0x10E8), feeds it the
+         * native mesh slot 0x5420, and appends BOTH 0x2578 and 0x5428. The
+         * Sky path below (0x363f0) is a virtually different object — it
+         * never appears on Master. Safe: Master content always builds
+         * universal (0x7000), never native-ctor, so the 0x5420/0x5428
+         * slots are ours to use. */
+        if (ContentFileId(ext) == 14 || isBonkCyl) {
+            long rawB = atol(name + (isBonkCyl ? 12 : 11));
+            long idxB = (rawB <= 0) ? 0 : rawB - 1;
+            if (idxB < 0) idxB = 0; if (idxB > 15) idxB = 15;
+            int meshVal = BoardMeshOrZero(board, 0x5420);
+            if (!meshVal) {
+                S1EnsureMeshWorld(board, ext, UNI_POPCYL_MESH_BASE, "Levels\\Level9-PopCylinder1");
+                void* pExtM = GetBoardExt(board); if (!pExtM) pExtM = ext;
+                meshVal = pExtM ? *(int*)((char*)pExtM + UNI_POPCYL_MESH_BASE) : *(int*)((char*)ext + UNI_POPCYL_MESH_BASE);
+            }
+            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+            if (!(GetBoardFeat(board) & FEAT_POP_LISTS)) {
+                if (g_AthenaListInit && BoardHasOffset(board, 0x5428, 4)) g_AthenaListInit((void*)((char*)board + 0x5428), 0);
+                OrBoardFeat(board, FEAT_POP_LISTS);
+            }
+            void *mem = g_operatorNew(0x10E8);
+            if (mem) {
+                obj = g_PopCylinderCtor(mem, (int)board, x, y, z, meshVal);
+                g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+                if (BoardHasOffset(board, 0x5428, 4))
+                    g_AthenaListAppend((void*)((char*)board + 0x5428), (int)obj);
+                /* Sky-parity behavior: bank by suffix (same mapping as the
+                 * Sky path) so the shared RNG activator cycles them with
+                 * Sky timing. Seed the peg gate — Master files carry no
+                 * PEGS S1s, and the activator stands down at peg count 0. */
+                *(void **)((char *)ext + UNI_SKY_POPCYL_BASE + idxB * 4) = obj;
+                if (!*(int *)((char *)ext + UNI_PEG_COUNT)) *(int *)((char *)ext + UNI_PEG_COUNT) = 1;
+                /* Native out2 = *(obj+0x10E0) (0x41254B), not the o[0x438]
+                 * render slot the Sky class uses. */
+                if (obj && !IsBadReadPtr(obj, 0x10E4)) renderOut = *(int*)((char*)obj + 0x10E0);
+            }
+            *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
+            return;
+        }
+        /* Native Master create (0x4124E7) matches the bare prefix (len 11,
+         * no digits needed): POPCYLINDER0 and bare POPCYLINDER build the
+         * default variant. Suffix digits select 1..16 (06-11 = specials). */
+        long raw = atol(name + 11);
+        long idx = (raw <= 0) ? 0 : raw - 1;
+        if (idx >= 0 && idx < 16) {
+            /* Mesh exactly like every other level: file mesh by index parity
+             * (Level9-PopCylinder1/2) into ext. No native board slots. */
+/* PATH-DEPENDENT parity 2026-11-22 (user: 5-8,13-16 flipped = Path B).
+             * Path A (idx 0-3,8-11): suffix-odd->Pop1 white, even->Pop2 blue.
+             * Path B (idx 4-7,12-15): FLIPPED (odd->Pop2 blue, even->Pop1 white).
+             * Matches native Path A/B mesh banks (forward vs backward slots). */
+            int isPathB = ((idx>=4 && idx<=7) || (idx>=12 && idx<=15)) ? 1 : 0;
+            int meshIdx = ((raw & 1) ? 0 : 1) ^ isPathB;
+            int meshOff = UNI_POPCYL_MESH_BASE + meshIdx * 4;
+            { const char *_pcPath = (meshIdx==0) ? "Levels\\Level9-PopCylinder1" : "Levels\\Level9-PopCylinder2"; S1EnsureMeshWorld(board, ext, meshOff, _pcPath); }
+            void* pExt = GetBoardExt(board); if (!pExt) pExt = ext;
+            int meshVal = pExt ? *(int*)((char*)pExt + meshOff) : *(int*)((char*)ext + meshOff);
+            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+            void *mem = g_operatorNew(0x10F4);
+            if (mem) {
+                obj = g_PopcylinderCtor(mem, (int)board, x, y, z, meshVal);
+                *(void **)((char *)ext + UNI_SKY_POPCYL_BASE + idx * 4) = obj;
+                g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+                renderOut = ((DWORD*)obj)[0x438];
             }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
-    /* ── POPDOOR/TRAPDOOR (Sky Rotator, level==13) ──
-     * S1 vanilla name is TRAPDOOR (Sky_CreateDynamicObjects 0x410AD0 line 79); POPDOOR accepted for new files */
-    if ((my_strnicmp(name, "POPDOOR", 7) == 0) || (my_strnicmp(name, "TRAPDOOR", 8) == 0 && GetCurrentLevel(board) == 13)) {
+    /* ── POPDOOR/TRAPDOOR (Sky Rotator, content-13) ──
+     * S1 vanilla name is TRAPDOOR (Sky_CreateDynamicObjects 0x410AD0 line 79); POPDOOR accepted for new files.
+     * Content-gated (not slot): file-swapped Sky in any slot still builds. */
+    if ((my_strnicmp(name, "POPDOOR", 7) == 0) || (my_strnicmp(name, "TRAPDOOR", 8) == 0 && (GetCurrentLevel(board) == 13 || ContentFileId(ext) == 13))) {
         float dat = *(float *)(g_moduleBase + 0xCF44C);
         S1EnsureMeshWorld(board, ext, UNI_SKY_TRAPDOOR, "Levels\\Level9-TrapDoor");
         int meshVal = *(int*)((char*)ext + UNI_SKY_TRAPDOOR);
@@ -863,10 +1436,19 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureMeshWorld(board, ext, UNI_SPEEDCYLINDER_MESH, "Levels\\LevelUp-SpeedCylinder");
         int meshVal = *(int*)((char*)ext + UNI_SPEEDCYLINDER_MESH);
         if (!meshVal) { DebugLog("SPEEDCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Mirror into the native mesh slot (native Up ctor +0x4788). */
+        if (BoardHasOffset(board, 0x4788, 4)) {
+            int natM = *(int *)((char *)board + 0x4788);
+            if (!natM || IsBadReadPtr((void *)natM, 4))
+                *(int *)((char *)board + 0x4788) = meshVal;
+        }
         void *mem = g_operatorNew(0x150C);
         if (mem) {
-            /* numArg from __ftol2 — use 0 as fallback */
-            obj = g_SpeedCylinderCtor(mem, (int)board, x, y, z, 0, meshVal);
+            /* numArg is (int)(360.0 - s1_y2): native does FLD [0x4CF44C]
+             * (=360.0) / FSUB [s1data+0x14] / __ftol2 (Up create 0x41189B).
+             * fparam here is the same s1data+0x14 float. */
+            int numArg = (int)(360.0f - fparam);
+            obj = g_SpeedCylinderCtor(mem, (int)board, x, y, z, numArg, meshVal);
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
@@ -879,6 +1461,12 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         S1EnsureMeshWorld(board, ext, UNI_TIMEBUTTON_MESH, "Levels\\LevelUp-Button");
         int meshVal = *(int*)((char*)ext + UNI_TIMEBUTTON_MESH);
         if (!meshVal) { DebugLog("TIMEBUTTON: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        /* Mirror into the native mesh slot (native Up ctor +0x478C). */
+        if (BoardHasOffset(board, 0x478C, 4)) {
+            int natM = *(int *)((char *)board + 0x478C);
+            if (!natM || IsBadReadPtr((void *)natM, 4))
+                *(int *)((char *)board + 0x478C) = meshVal;
+        }
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_TimeButtonCtor(mem, (int)board, x, y, z, meshVal);
@@ -897,10 +1485,10 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         void *mem = g_operatorNew(0x1500);
         if (mem) {
             obj = g_LooperCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            renderOut = ((DWORD*)obj)[0x435];
+            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+            *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
+            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
@@ -912,10 +1500,10 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         void *mem = g_operatorNew(0x1514);
         if (mem) {
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            renderOut = ((DWORD*)obj)[0x435];
+            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+            *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
+            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
@@ -930,10 +1518,10 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             DWORD *o = (DWORD *)obj;
             o[0x43D] = 0x3F000000;
             if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            renderOut = o[0x435];
+            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+            *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
+            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
@@ -949,10 +1537,10 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             o[0x43A] = 0x3F800000;
             if (g_RNG && RNG_call((void*)0x4F7360, 0, 2, 0) == 0)
                 o[0x43A] = 0xBF800000;
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            renderOut = o[0x435];
+            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+            *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
+            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
         }
-        *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
@@ -964,21 +1552,36 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         void *mem = g_operatorNew(0x1504);
         if (mem) {
             obj = g_PendulumCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
+            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
 
-    /* ── BBRIDGE1/2 (Master) ── */
-    if (my_strnicmp(name, "BBRIDGE", 7) == 0) {
+    /* ── BBRIDGE1/2 (any race carrying BBRIDGE S1s) ── */
+    if (skind == K_BBRIDGE) {
+        /* Breakable bridge halves — generic presence-driven path (no slot,
+         * content, or native-board checks: any level with BBRIDGE1/2 S1s
+         * gets working halves). Mesh: prefer the native board mesh slots
+         * (0x5410/0x5414, where Master create reads them), file mesh into
+         * ext otherwise. Objs: ext slots + native 0x5418/0x541C mirrors
+         * (the native BONKPOPUP break reads them there). Restored
+         * 2026-11-19: v13.22 dropped both mirrors and the custom proximity
+         * break fired early instead. Listed in UNI_OBJ_LIST so the scene
+         * renders them. */
         int bNum = name[7] - '0';
         int meshOff = (bNum == 1) ? UNI_BBRIDGE1_MESH : UNI_BBRIDGE2_MESH;
         int storeOff = (bNum == 1) ? UNI_BBRIDGE1_OBJ : UNI_BBRIDGE2_OBJ;
-        S1EnsureMeshWorld(board, ext, meshOff, (bNum == 1) ? "Levels\\Level10-Bridge1" : "Levels\\Level10-Bridge2");
-        void* bbExt2 = GetBoardExt(board); if (!bbExt2) bbExt2 = ext;
-        int meshVal = bbExt2 ? *(int*)((char*)bbExt2 + meshOff) : *(int*)((char*)ext + meshOff);
+        int natMeshOff = (bNum == 1) ? 0x5410 : 0x5414;
+        int natObjOff = (bNum == 1) ? 0x5418 : 0x541C;
+        int meshVal = BoardMeshOrZero(board, natMeshOff);
+        if (!meshVal) {
+            S1EnsureMeshWorld(board, ext, meshOff, (bNum == 1) ? "Levels\\Level10-Bridge1" : "Levels\\Level10-Bridge2");
+            void* bbExt2 = GetBoardExt(board); if (!bbExt2) bbExt2 = ext;
+            meshVal = bbExt2 ? *(int*)((char*)bbExt2 + meshOff) : *(int*)((char*)ext + meshOff);
+        }
         if (!meshVal) { DebugLog("BBRIDGE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1100);
         if (mem) {
@@ -986,6 +1589,9 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             void* bbExt = GetBoardExt(board); if(!bbExt) bbExt=ext;
             if(bbExt) *(void **)((char *)bbExt + storeOff) = obj;
+            /* Native drive reads board+0x5418/0x541C (Master create stores
+             * EDI there) — mirror it so the native break path finds ours. */
+            if (BoardHasOffset(board, natObjOff, 4)) *(void **)((char *)board + natObjOff) = obj;
             renderOut = ((DWORD*)obj)[0x438];
         }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -1002,6 +1608,15 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         *(float *)((char *)ext + REND_GLASS_S1_Z) = z;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP1) = 0;
         *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
+        /* Native mirrors (Ghidra-verified 0x40AD80): S1 DAT floats to
+         * board+0x436C/70/74, zero +0x4384, clear flag +0x438C. */
+        if (BoardHasOffset(board, 0x436C, 16)) {
+            *(float *)((char *)board + 0x436C) = x;
+            *(float *)((char *)board + 0x4370) = y;
+            *(float *)((char *)board + 0x4374) = z;
+            *(DWORD *)((char *)board + 0x4384) = 0;
+        }
+        if (BoardHasOffset(board, 0x438C, 1)) *(BYTE *)((char *)board + 0x438C) = 0;
         *(int*)out1 = 0; *(int*)out2 = 0;
         return;
     }
@@ -1011,6 +1626,15 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         *(float *)((char *)ext + REND_GLASS_S2_Z) = z;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP2) = 0xC2B40000; /* -90.0f */
         *(char *)((char *)ext + REND_GLASS_FLAG2) = 0;
+        /* Native mirrors: S1 DAT floats to +0x4378/7C/80, -90.0f timer
+         * +0x4388, clear flag +0x438D. */
+        if (BoardHasOffset(board, 0x4378, 16)) {
+            *(float *)((char *)board + 0x4378) = x;
+            *(float *)((char *)board + 0x437C) = y;
+            *(float *)((char *)board + 0x4380) = z;
+            *(float *)((char *)board + 0x4388) = -90.0f;
+        }
+        if (BoardHasOffset(board, 0x438D, 1)) *(BYTE *)((char *)board + 0x438D) = 0;
         *(int*)out1 = 0; *(int*)out2 = 0;
         return;
     }
@@ -1049,4 +1673,33 @@ void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out
         DebugLog(udbg);
     }
     *(int*)out1 = 0; *(int*)out2 = 0;
+}
+
+/* CENSUS wrapper (object audit 2026-10-24): every CreateDynamicObjects
+ * call on every board funnels through here, so the log holds a complete
+ * per-race object census (EXPECTED = S1REF lines, ACTUAL = these lines).
+ * vtable slot 33 points at this wrapper; it delegates to the Impl above
+ * (fast-path native orig or our mirrors) then logs name + out params. */
+void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out1, void *out2, int *s1data) {
+    if (!name || !out1 || !out2 || !s1data) return;
+    UniversalCreateDynamicObjectsImpl(board, name, out1, out2, s1data);
+    /* SAW out-param capture (ToobDiag channel — DebugLog is off): the
+     * native scene routes out2 (render) to the render lists, but the
+     * scene is skipped on the fast path, so out2 is dropped and the
+     * blades never draw. Log out1/out2 once per load to confirm. */
+    if ((name[0] == 'S' || name[0] == 's') && (my_stricmp(name, "SAW") == 0 || my_stricmp(name, "SAW2") == 0)) {
+        char sawdbg[160];
+        wsprintfA(sawdbg, "SAWCREATE name=%s out1=0x%08X out2=0x%08X", name, *(DWORD *)out1, *(DWORD *)out2);
+        ToobDiag(sawdbg);
+    }
+    {
+        void *censext = GetBoardExt(board);
+        int cslot = censext ? ContentFileId(censext) : 0;
+        int clevel = GetCurrentLevel(board);
+        char censdbg[256];
+        wsprintfA(censdbg, "CREATE census: name='%.48s' slot=%d content=%d out1=0x%08X out2=0x%08X",
+            name, clevel, cslot, *(DWORD *)out1, *(DWORD *)out2);
+        DebugLog(censdbg);
+        if (cslot == 13) SkyDiag(censdbg);
+    }
 }

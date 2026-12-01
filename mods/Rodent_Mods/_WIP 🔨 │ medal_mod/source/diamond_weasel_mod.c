@@ -398,16 +398,25 @@ volatile int g_caveProbe = 0;        /* VEH-reading probe (0 = cave path untouch
  * CreateTexture'd scratch, bind it to a sprite +0x50, and swap that sprite
  * into ctx+0x37C so the game's own renderer draws it (ONE draw call).
  *
- * D3D8 slot constants (VERIFIED vs MinGW d3d8.h):
+ * D3D8 slot constants (VERIFIED vs MinGW d3d8.h IDirect3DTexture8 order:
+ * GetLevelDesc, GetSurfaceLevel, LockRect, UnlockRect, AddDirtyRect):
  *   IDirect3DDevice8::CreateTexture  = slot 20 / 0x50
- *   IDirect3DTexture8::GetLevelDesc  = slot 14 / 0x38
- *   IDirect3DTexture8::LockRect      = slot 16 / 0x40
- *   IDirect3DTexture8::UnlockRect    = slot 17 / 0x44
+ *   IDirect3DTexture8::GetLevelDesc  = slot 17 / 0x44
+ *   IDirect3DTexture8::LockRect      = slot 19 / 0x4C
+ *   IDirect3DTexture8::UnlockRect    = slot 20 / 0x50
+ * (2026-10-26: the old 0x38/0x40/0x44 values were slots 14/16/17 and hit
+ * SetAutoGenFilterType/GenerateMipSubLevels/GetLevelDesc — stack corruption
+ * + wild desc write on every capture/upload. Fixed.)
  */
-#define D3D_DEV_CREATETEXTURE   0x50
-#define D3D_TEX_GETLEVELDESC    0x38
-#define D3D_TEX_LOCKRECT        0x40
-#define D3D_TEX_UNLOCKRECT      0x44
+#define D3D_DEV_CREATETEXTURE   0x50   /* slot 20 (verified vs MinGW d3d8.h) */
+#define D3D_TEX_GETLEVELDESC    0x38   /* slot 14: GetLevelDesc (MinGW d3d8.h; the Oct "one-high" fix was wrong for TEX slots) */
+#define D3D_TEX_LOCKRECT        0x40   /* slot 16: LockRect */
+#define D3D_TEX_UNLOCKRECT      0x44   /* slot 17: UnlockRect */
+/* NOTE (2026-10-26, corrected 2026-10-31): TEX slots follow MinGW d3d8.h
+ * IDirect3DTexture8 layout (slots 14/16/17). A same-day "one-high" change
+ * that was correct for DEVICE slots was wrongly applied here; restored.
+ * Order per MinGW d3d8.h IDirect3DTexture8: GetLevelDesc, GetSurfaceLevel,
+ * LockRect, UnlockRect, AddDirtyRect (slots 14-18). */
 #define D3DFMT_A8R8G8B8         0x15
 #define D3DFMT_X8R8G8B8         0x16
 #define D3DPOOL_MANAGED         0x01
@@ -449,8 +458,8 @@ static int    g_vortexSwapResults = 0;
  * constant reads in the render fn - a safe data write, restored on disarm
  * BEFORE the diamond swap so the diamond isn't shifted too. */
 static int    g_vortexAnchorPatched = 0;
-#define ANCHOR_PATCH_X   0x44E134   /* push $0x208 (imm32) */
-#define ANCHOR_PATCH_Y   0x44E132   /* push $0x63 (imm8) */
+#define ANCHOR_PATCH_X   0x44E135   /* push $0x208 imm32 (byte after the 0x68 opcode at 0x44E134) */
+#define ANCHOR_PATCH_Y   0x44E133   /* push $0x63 imm8 (byte after the 0x6A opcode at 0x44E132) */
 #define ANCHOR_ORIG_X    0x208
 #define ANCHOR_ORIG_Y    0x63
 /* The original weasel sprite's DRAW BOX (world units, +0xC8/+0xCC) — the
@@ -901,16 +910,22 @@ static void diamond_set_add(DWORD results, float intens);   /* defined above */
 static void vortex_patch_anchor(int on);   /* defined in the procedural-composite block */
 /* patch-helper forward decls (defined in the patch-helpers section) */
 static void write_jmp(unsigned char *at, DWORD target);
+static void write_jmp_at(void *dest, DWORD target);
 static void patch_bytes(void *addr, const void *data, DWORD size);
 
 static int diamond_seq_frame(DWORD results);   /* frames since gold award */
+static DWORD vortex_good_gfx(DWORD sprite);  /* live gfx or App gfx fallback */
+static DWORD g_goldSprite;                   /* file-loaded gold sprite (vortex fallback source) */
+static DWORD vortex_gold_tex(DWORD gfx);     /* ensure gold sprite, return its texture */
 /* reveal-helper forward decls (defined below, used by diamond_reveal_draw) */
 __attribute__((used)) void diamond_vortex_tick(DWORD results);
 __attribute__((used)) void diamond_weasel_mult(DWORD results);
 __attribute__((used)) void diamond_weasel_mult_clear(DWORD results);
 __attribute__((used)) int  diamond_trophy_swap(DWORD results);
 __attribute__((used)) void diamond_trophy_restore(DWORD results);
+__attribute__((used)) void diamond_trophy_forget(void);   /* no-write variant (object changed) */
 static void vortex_disarm(void);   /* defined in the procedural-composite block */
+static void vortex_forget(void);   /* no-write variant (object changed) */
 
 /* BLOCK the results-screen click/keypress skip when the diamond time was
  * achieved for the current race. The skip latch (results+0x25) drives the
@@ -1034,15 +1049,22 @@ __attribute__((used)) void diamond_spawn_medal_effects(DWORD results, DWORD app)
     channel = *(DWORD*)(app + SND_CHANNEL_MEDAL);
     if (channel) {
         /* Sound_PlayChannel is __fastcall(ecx=channel) AND takes one stack
-         * arg (volume, pushed as 1.0f). The function ends in `ret 4` (verified
-         * at 0x459804 / 0x4595B0) and EVERY native call site pushes 0x3F800000
-         * first — see 0x44DB03, 0x44D991, 0x403805. Omitting the push leaves
-         * the callee to pop 4 bytes off OUR frame (stack corruption on return). */
+         * arg (volume, pushed as 1.0f). It has MIXED exits (verified 0x4597B0:
+         * ret $4 on the sounding path, plain ret on early-outs), so the callee
+         * does NOT reliably clean our push — snapshot esp and restore it, which
+         * balances both exits. A bare call corrupts esp by 4 on early-outs
+         * (popad then restores shifted registers + wrong esi into the game body).
+         * EVERY native call site pushes 0x3F800000 first — see 0x44DB03,
+         * 0x44D991, 0x403805. */
+        DWORD saved_esp;
         __asm__ volatile(
-            "pushl $0x3F800000\n\t"   /* volume 1.0f (callee ret 4 pops it) */
-            "movl %1, %%ecx\n\t"     /* channel (ecx = this) */
-            "call *%0\n\t"           /* Sound_PlayChannel(channel, 1.0f) */
-            : : "r"((void*)Sound_PlayChannel), "r"(channel)
+            "movl %%esp, %0\n\t"   /* snapshot (both exits restored below) */
+            "pushl $0x3F800000\n\t"   /* volume 1.0f */
+            "movl %2, %%ecx\n\t"     /* channel (ecx = this) */
+            "call *%1\n\t"           /* Sound_PlayChannel(channel, 1.0f) */
+            "movl %0, %%esp\n\t"     /* restore: balances ret-4 AND plain-ret */
+            : "=&r"(saved_esp)
+            : "r"((void*)Sound_PlayChannel), "r"(channel)
             : "eax", "ecx", "edx", "memory");
     }
     /* (2) Spawn the ring of 18 ArenaScoreParticle objects (one per 20deg). */
@@ -1185,7 +1207,8 @@ __attribute__((used)) int diamond_reveal_draw(DWORD results) {
     /* UNCONDITIONAL one-shot per-run probe: confirms whether the 0x44CC3F
      * cave fires AT ALL (before any gate). 0 = cave not reached. */
     { static int p = 0; if (!p) { p = 1; trace_logf("[diamond] CAVE-FIRED results=%08X", results); } }
-    if (!diamond_first_earn(results)) return 0;   /* no reveal -> plain gold */
+    { int earned = diamond_first_earn(results);
+      if (!earned) return 0; }   /* no reveal -> plain gold */
     /* --- push click-to-continue until 55 after diamond (medal+295) --- */
     /* Native continue gate is results+0x78 = 1010 (0x3F2). Diamond is at
      * medal+240 (955+240=1195). User wants continue at diamond+55 = 1250.
@@ -1217,7 +1240,8 @@ __attribute__((used)) int diamond_reveal_draw(DWORD results) {
         return 0;                        /* draw gold (composite shown over it) */
     }
     /* paste the hold end -> swap to diamond */
-    return diamond_trophy_swap(results);  /* draws diamond + returns 1 to skip gold */
+    { int sr = diamond_trophy_swap(results);
+      return sr; }  /* draws diamond + returns 1 to skip gold */
 }
 
 /* ---- Award-update reveal driver (full-wrapper SEH replacement) ----
@@ -1258,7 +1282,7 @@ static void install_reveal_cave(void) {
     p[0]=0x6A; p[1]=0xFF;                                    p+=2;         /* push -1 */
     p[0]=0x68; *(DWORD*)(p+1) = EXE_BASE+(AWARD_UPDATE_SCOPE-EXE_BASE); p+=5; /* push 0x4CC77C */
     p[0]=0x50;                                                p+=1;         /* push eax */
-    p[0]=0x64; p[1]=0x89; p[2]=0x25; p[3]=0x00; p[4]=0x00; p[5]=0x00; p+=6; /* mov fs:[0],esp */
+    p[0]=0x64; p[1]=0x89; p[2]=0x25; p[3]=0x00; p[4]=0x00; p[5]=0x00; p[6]=0x00; p+=7; /* mov fs:[0],esp (7B: 64 89 25 + disp32) */
     p[0]=0x83; p[1]=0xEC; p[2]=0x18;                          p+=3;         /* sub esp,0x18 */
     p[0]=0x56;                                                p+=1;         /* push esi */
     p[0]=0x8B; p[1]=0xF1;                                     p+=2;         /* mov esi,ecx */
@@ -1270,10 +1294,10 @@ static void install_reveal_cave(void) {
     p[0]=0x61;                                                p+=1;         /* popad */
     /* --- hand off to the game's untouched body at 0x44D77B --- */
     write_jmp(p, body);                                        p+=5;
-    /* Patch the entry: 5-byte JMP to wrapper (6th byte = padding, never exec) */
-    unsigned char patch[5];
-    write_jmp(patch, (DWORD)g_presentStub);
-    patch_bytes((void*)entry, patch, 5);
+    /* Patch the entry: 5-byte JMP to wrapper (6th byte = padding, never exec).
+     * rel32 MUST be computed from entry (use write_jmp_at), NOT from a stack
+     * temp — the temp-relative JMP pointed at wild heap (0x0327D81D crash). */
+    write_jmp_at((void*)entry, (DWORD)g_presentStub);
     diag_log("[diamond] reveal: FULL WRAPPER replaces 0x44D760 (own SEH frame via 0x4CC77C, reveal inside, then jmp 0x44D77B)");
 }
 
@@ -1554,29 +1578,63 @@ typedef HRESULT (__stdcall *PFN_TexLockRect)(void*, UINT, Vortex_Locked*, const 
 typedef HRESULT (__stdcall *PFN_TexUnlockRect)(void*, UINT);
 typedef HRESULT (__stdcall *PFN_TexGetLevelDesc)(void*, UINT, void*);
 
+/* Guard for indirect D3D calls: the sprite/texture slots can hold stale
+ * (freed) pointers whose "vtable" passes range checks but points at data
+ * (strings like "Disa"/"Melb"). VirtualQuery the function pointer itself:
+ * real D3D entry points live in executable module pages; data does not.
+ * Returns 1 if p is committed + executable. */
+static int is_exec_code(DWORD p) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!p) return 0;
+    if (VirtualQuery((LPCVOID)p, &mbi, sizeof(mbi)) != sizeof(mbi)) return 0;
+    if (mbi.State != MEM_COMMIT) return 0;
+    {
+        DWORD x = mbi.Protect & 0xFF;
+        if (x == PAGE_EXECUTE || x == PAGE_EXECUTE_READ ||
+            x == PAGE_EXECUTE_READWRITE || x == PAGE_EXECUTE_WRITECOPY)
+            return 1;
+    }
+    return 0;
+}
+
 /* Read the weasel's pixel dims from its texture via GetLevelDesc. Returns
  * something sane (w,h scaled to texture-relative coords) or (0,0). */
-static void vortex_weasel_size(DWORD weaselTex, int *outW, int *outH) {
+static int vortex_weasel_size(DWORD weaselTex, int *outW, int *outH) {
     DWORD vt;
     PFN_TexGetLevelDesc GetLevelDesc;
     unsigned char desc[0x20];
+    HRESULT hr;
     *outW = 0; *outH = 0;
-    if (!weaselTex || IsBadReadPtr((void*)weaselTex, 4)) return;
+    if (!weaselTex || IsBadReadPtr((void*)weaselTex, 4)) return 0;
     vt = *(DWORD*)weaselTex;
-    if (!vt || IsBadReadPtr((void*)(vt + D3D_TEX_GETLEVELDESC), 4)) return;
+    if (!vt || IsBadReadPtr((void*)(vt + D3D_TEX_GETLEVELDESC), 4)) return 0;
     GetLevelDesc = (PFN_TexGetLevelDesc)(*(void**)(vt + D3D_TEX_GETLEVELDESC));
-    if (!GetLevelDesc) return;
+    if (!GetLevelDesc) return 0;
+    /* The slot can hold a stale data pointer (string bytes "Disa"/"Melb"):
+     * only call it if it points at executable code. */
+    if (!is_exec_code((DWORD)GetLevelDesc)) {
+        diag_logf("[diamond] PROBE sized: slot40=%08X not exec, skip", (DWORD)GetLevelDesc);
+        return 0;
+    }
     memset(desc, 0, sizeof(desc));
     /* D3DSURFACE_DESC (MinGW d3d8.h): Format(+0) Type(+4) Usage(+8) Pool(+0xC)
      * Size(+0x10) MultiSampleType(+0x14) Width(+0x18) Height(+0x1C). */
-    if (GetLevelDesc((void*)weaselTex, 0, desc) == 0 /*S_OK*/) {
+    hr = GetLevelDesc((void*)weaselTex, 0, desc);
+    {
         int w = (int)*(DWORD*)(desc + 0x18);
         int h = (int)*(DWORD*)(desc + 0x1C);
+        diag_logf("[diamond] PROBE sized hr=%d w=%d h=%d", (int)hr, w, h);
         /* Accept any 32-bit or masked format; we read texels as 4-byte ARGB.
          * Even if the format is 16-bit, GetLevelDesc still gives us the true
          * dims (which is all we need for the in-bounds capture buffer). */
-        if (w > 0 && h > 0) { *outW = w; *outH = h; }
+        if (hr == 0 /*S_OK*/ && w > 0 && h > 0 && w <= 2048 && h <= 2048) {
+            *outW = w; *outH = h; return 1;
+        }
     }
+    /* Not a live texture yet (stale/freed sprite slot, lazy game load):
+     * fail so start_cycle aborts and retries next frame. NEVER fall back
+     * to 128x128 with a garbage tex pointer (capture would call into it). */
+    return 0;
 }
 
 /* Create the scratch texture (recreated if size changed). */
@@ -1588,7 +1646,7 @@ static DWORD vortex_ensure_scratch(DWORD device, int w, int h) {
     vt = *(DWORD*)device;
     if (!vt || IsBadReadPtr((void*)(vt + D3D_DEV_CREATETEXTURE), 4)) return 0;
     CreateTexture = (PFN_CreateTexture)(*(void**)(vt + D3D_DEV_CREATETEXTURE));
-    if (!CreateTexture) return 0;
+    if (!CreateTexture || !is_exec_code((DWORD)CreateTexture)) return 0;
     if (g_vortexTex) {   /* release old scratch (Release = slot 2) */
         DWORD *rvt = *(DWORD**)g_vortexTex;
         if (rvt && !IsBadReadPtr((void*)(rvt + 0x08), 4)) {
@@ -1621,6 +1679,7 @@ static int vortex_upload(DWORD tex, int w, int h, const BYTE *rgba) {
     LockRect = (PFN_TexLockRect)(*(void**)(vt + D3D_TEX_LOCKRECT));
     UnlockRect = (PFN_TexUnlockRect)(*(void**)(vt + D3D_TEX_UNLOCKRECT));
     if (!LockRect || !UnlockRect) return 0;
+    if (!is_exec_code((DWORD)LockRect) || !is_exec_code((DWORD)UnlockRect)) return 0;
     memset(&lr, 0, sizeof(lr));
     if (LockRect((void*)tex, 0, &lr, NULL, 0) != 0) return 0;
     if (lr.pBits) {
@@ -1653,6 +1712,10 @@ static int vortex_capture_weasel(DWORD device, DWORD weaselTex, int capW, int ca
     LockRect = (PFN_TexLockRect)(*(void**)(vt + D3D_TEX_LOCKRECT));
     UnlockRect = (PFN_TexUnlockRect)(*(void**)(vt + D3D_TEX_UNLOCKRECT));
     if (!LockRect || !UnlockRect) { VirtualFree(buf,0,MEM_RELEASE); return 0; }
+    if (!is_exec_code((DWORD)LockRect) || !is_exec_code((DWORD)UnlockRect)) {
+        diag_logf("[diamond] PROBE capture slots not exec, abort");
+        VirtualFree(buf,0,MEM_RELEASE); return 0;
+    }
     memset(&lr, 0, sizeof(lr));
     /* Read the source texture's level 0.
      *
@@ -1727,7 +1790,50 @@ static DWORD vortex_make_sprite(DWORD gfx, DWORD tex, float w, float h) {
     *(float*)(sp + 0x3C) = 0.0f; *(float*)(sp + 0x40) = 0.0f;  /* emissive */
     *(volatile unsigned char*)(sp + 0x4C) = 0;                 /* blend flag */
     *(volatile unsigned char*)(sp + 0x4D) = 0;                 /* alpha flag */
-    *(DWORD*)(sp + 0x50) = tex;                                /* texture */
+    /* sprite+0x50 must be a texture RECORD (the draw resolves the real D3D
+     * texture at record+4: ApplyMat SetTexture([[mat+0x48]+4])). A raw D3D
+     * texture here makes the draw feed code bytes to SetTexture -> fault.
+     * Clone the gold sprite's record (renderer-known layout), point it at
+     * the scratch texture. Build the gold sprite first if the live path
+     * succeeded (fallback never ran, so no template exists yet). */
+    {
+        DWORD tmpl = 0;
+        unsigned char *rec = NULL;
+        if (!g_goldSprite) vortex_gold_tex(gfx);
+        if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x50), 4))
+            tmpl = *(DWORD*)(g_goldSprite + 0x50);
+        if (tmpl && !IsBadReadPtr((void*)(tmpl + 0x1C), 4)) {
+            rec = (unsigned char*)VirtualAlloc(NULL, 0x20, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
+            if (!rec) { VirtualFree(sp, 0, MEM_RELEASE); return 0; }
+            memcpy(rec, (void*)tmpl, 0x20);
+            *(DWORD*)(rec + 0x04) = tex;
+            *(DWORD*)(rec + 0x0C) = gfx;
+            *(DWORD*)(rec + 0x14) = (DWORD)(g_vortexTexW ? g_vortexTexW : g_vortexCaptW);
+            *(DWORD*)(rec + 0x18) = (DWORD)(g_vortexTexH ? g_vortexTexH : g_vortexCaptH);
+            *(DWORD*)(sp + 0x50) = (DWORD)rec;
+        } else { VirtualFree(sp, 0, MEM_RELEASE); return 0; }
+        /* sprite+8 material: the draw can resolve the texture through the
+         * MATERIAL ([mat+0x48] -> record) instead of sprite+0x50. A zeroed
+         * material leaves +0x48 NULL -> [NULL+4] faults inside the draw
+         * (SEH swallows it, trophy vanishes). Clone the gold sprite's
+         * material so the path resolves exactly like a ctor-built sprite. */
+        {
+            DWORD gmat = 0;
+            if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 8), 4))
+                gmat = *(DWORD*)(g_goldSprite + 8);
+            if (gmat && !IsBadReadPtr((void*)(gmat + 0x4C), 4)) {
+                unsigned char *mat = (unsigned char*)VirtualAlloc(NULL, 0x50, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
+                if (!mat) { VirtualFree(rec, 0, MEM_RELEASE); VirtualFree(sp, 0, MEM_RELEASE); return 0; }
+                memcpy(mat, (void*)gmat, 0x50);
+                *(DWORD*)(mat + 0x48) = (DWORD)rec;
+                *(DWORD*)(sp + 8) = (DWORD)mat;
+            } else { VirtualFree(rec, 0, MEM_RELEASE); VirtualFree(sp, 0, MEM_RELEASE); return 0; }
+        }
+        /* match the gold sprite's blend/alpha bytes (some drivers need the
+         * same flags to blend the scratch like the file texture) */
+        if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x4C), 4))
+            *(DWORD*)(sp + 0x4C) = *(DWORD*)(g_goldSprite + 0x4C);
+    }
     *(float*)(sp + 0xC8) = w;                                  /* box w */
     *(float*)(sp + 0xCC) = h;                                  /* box h */
     return (DWORD)sp;
@@ -1814,6 +1920,10 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             BYTE *d = buf + ((size_t)dstY*w + ox)*4;
             for (x = 0; x < g_vortexWeaselW; x++) {
                 BYTE r=s[0], g=s[1], b=s[2], a=s[3];
+                /* Some drivers report a valid RGB frame with a zero alpha
+                 * channel (format quirk). A zero-alpha weasel composites to
+                 * nothing -> trophy "disappears". Any lit pixel is opaque. */
+                if (!a && (r || g || b)) a = 0xFF;
                 if (a) {
                     int dr=(int)((255-r)*t), dg=(int)((255-g)*t), db=(int)((255-b)*t);
                     r=(BYTE)(r+dr); g=(BYTE)(g+dg); b=(BYTE)(b+db);
@@ -1882,8 +1992,7 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             app = *(DWORD*)(results + RESULT_APP);
             if (app && !IsBadReadPtr((void*)(app + SPRITE_WEAEL_APP), 4)) {
                 DWORD sp = *(DWORD*)(app + SPRITE_WEAEL_APP);
-                if (sp && !IsBadReadPtr((void*)(sp + SPRITE_GFX), 4))
-                    gfx = *(DWORD*)(sp + SPRITE_GFX);
+                gfx = vortex_good_gfx(sp);
             }
         }
         if (!IsBadReadPtr((void*)(results + RESULT_CTX), 4))
@@ -1947,8 +2056,7 @@ static void vortex_patch_anchor(int on) {
  * and free our texture/sprite/capture. Called at reveal end (+240). MUST
  * restore the anchor BEFORE the diamond trophy swap so the diamond isn't
  * shifted (the diamond draws at the same 0x208,0x63 anchor). */
-static void vortex_disarm(void) {
-    vortex_patch_anchor(0);   /* restore the medal draw anchor (BEFORE diamond swap) */
+static void vortex_swap_restore_write(void) {
     if (g_vortexSwapActive && g_vortexSwapCtx && g_vortexSwapCtx > 0x10000) {
         if (!IsBadReadPtr((void*)(g_vortexSwapCtx + CTX_WEASEL), 4))
             *(volatile DWORD*)(g_vortexSwapCtx + CTX_WEASEL) = g_vortexSwapOrig;
@@ -1956,6 +2064,8 @@ static void vortex_disarm(void) {
     }
     g_vortexSwapActive = 0; g_vortexSwapCtx = 0; g_vortexSwapOrig = 0;
     g_vortexSwapResults = 0;
+}
+static void vortex_free_all(void) {
     if (g_vortexSprite) { VirtualFree((void*)g_vortexSprite,0,MEM_RELEASE); g_vortexSprite=0; }
     if (g_vortexTex) {
         DWORD *rvt = *(DWORD**)g_vortexTex;
@@ -1976,10 +2086,91 @@ static void vortex_disarm(void) {
     g_vortexWeaselW = g_vortexWeaselH = 0;
     g_vortexOrigTex = 0; g_vortexDevice = 0;
 }
+static void vortex_disarm(void) {
+    vortex_patch_anchor(0);   /* restore the medal draw anchor (BEFORE diamond swap) */
+    vortex_swap_restore_write();
+    vortex_free_all();
+}
+/* Forget an armed composite swap WITHOUT writing the sprite slot back. Use
+ * when the results object changed mid-cycle: the stored ctx belongs to a
+ * dead screen (write = use-after-free). Buffers/texture are still freed.
+ * (2026-10-26) */
+static void vortex_forget(void) {
+    vortex_patch_anchor(0);   /* .text anchor restore is always safe */
+    if (g_vortexSwapActive)
+        trace_logf("[vortex] SWAP-FORGET (no write; ctx=%08X dead screen)", g_vortexSwapCtx);
+    g_vortexSwapActive = 0; g_vortexSwapCtx = 0; g_vortexSwapOrig = 0;
+    g_vortexSwapResults = 0;
+    vortex_free_all();
+}
 
 /* Reset the vortex cycle. Called by the weasel cave at WEASEL_WHITE_START. */
 static void vortex_sound_start(void);
 static void vortex_sound_stop(void);
+/* Validate a gfx pointer by its vtable living in the game image. */
+static int vortex_gfx_ok(DWORD gfx) {
+    DWORD vt;
+    if (!gfx || gfx <= 0x10000 || IsBadReadPtr((void*)gfx, 4)) return 0;
+    vt = *(DWORD*)gfx;
+    return (vt >= 0x400000 && vt < 0x600000);
+}
+/* Good gfx for the vortex: live sprite's gfx when valid, else App+0x174
+ * (the slot sprite can be stale/freed on Wine or before first draw). */
+static DWORD vortex_good_gfx(DWORD sprite) {
+    if (sprite && !IsBadReadPtr((void*)(sprite + SPRITE_GFX), 4)) {
+        DWORD gfx = *(DWORD*)(sprite + SPRITE_GFX);
+        if (vortex_gfx_ok(gfx)) return gfx;
+    }
+    {
+        DWORD app = (DWORD)get_app();
+        if (app && !IsBadReadPtr((void*)(app + APP_GFX), 4)) {
+            DWORD gfx = *(DWORD*)(app + APP_GFX);
+            if (vortex_gfx_ok(gfx)) return gfx;
+        }
+    }
+    return 0;
+}
+/* sprite+0x50 is the game's texture RECORD (name/dims/gfx at +8/+14/+0C);
+ * the drawable IDirect3DTexture8 is at record+4 (ApplyMat at 0x4551DD:
+ * SetTexture([[mat+0x48]+4])). Resolve + validate, else 0. */
+static DWORD vortex_real_tex(DWORD rec) {
+    DWORD tex, vt;
+    if (!rec || IsBadReadPtr((void*)(rec + 4), 4)) return 0;
+    tex = *(DWORD*)(rec + 4);
+    if (!tex || IsBadReadPtr((void*)tex, 4)) return 0;
+    vt = *(DWORD*)tex;
+    if (!vt || IsBadReadPtr((void*)(vt + 0x44), 4)) return 0;
+    return tex;
+}
+/* Fallback gold texture for the vortex when the live slot is stale.
+ * Builds ONE persistent gold sprite through the game's own Sprite_ctor
+ * (same path as the diamond sprite), so the composite has real weasel
+ * pixels to lerp even when the award slot can't be captured (Wine, or
+ * any frame where the game hasn't populated it yet). */
+static DWORD g_goldSprite = 0;
+static char  g_goldFile[64] = "GoldenWeasel.png";
+static DWORD vortex_gold_tex(DWORD gfx) {
+    if (!g_goldSprite) {
+        if (gfx && gfx > 0x10000 && !IsBadReadPtr((void*)gfx, 4)) {
+            unsigned char *sp = (unsigned char*)VirtualAlloc(NULL, 0xD4, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
+            if (sp) {
+                memset(sp, 0, 0xD4);
+                __asm__ volatile(
+                    "pushl %2\n\t"        /* filename */
+                    "pushl %1\n\t"        /* gfx */
+                    "movl %0, %%ecx\n\t"  /* sprite */
+                    "call *%3\n\t"        /* Sprite_ctor __thiscall RET 0x8? callee cleans 2 */
+                    : : "r"(sp), "r"(gfx), "r"(g_goldFile), "r"(0x45D0C0)
+                    : "eax", "ecx", "edx", "memory");
+                g_goldSprite = (DWORD)sp;
+            }
+        }
+        trace_logf("[vortex] gold fallback sprite=%08X", g_goldSprite);
+    }
+    if (g_goldSprite && !IsBadReadPtr((void*)(g_goldSprite + 0x50), 4))
+        return *(DWORD*)(g_goldSprite + 0x50);
+    return 0;
+}
 static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
     int i;
     DWORD device = 0, weaselTex = 0;
@@ -1997,11 +2188,33 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
         DWORD app = *(DWORD*)(results + RESULT_APP);
         if (app && !IsBadReadPtr((void*)(app + SPRITE_WEAEL_APP), 4)) {
             DWORD sp = *(DWORD*)(app + SPRITE_WEAEL_APP);
+            /* VALIDATE the sprite: must carry the real sprite vtable 0x4D8F84.
+             * A stale/freed slot (string data, e.g. "Disa"/"Melb") passes
+             * IsBadReadPtr but its "texture" is garbage -> call into string.
+             * Mark the live slot unusable and fall through to the file-loaded
+             * gold fallback below (no early return; the game may populate the
+             * slot later, but the cycle no longer waits for it). */
+            if (sp && !IsBadReadPtr((void*)sp, 4)) {
+                DWORD sprvt = *(DWORD*)sp;
+                if (sprvt != 0x4D8F84) {
+                    diag_logf("[diamond] PROBE bad-sprite vt=%08X (want 4D8F84), fallback", sprvt);
+                    sp = 0;
+                }
+            }
             if (sp && !IsBadReadPtr((void*)(sp + 0x50), 4)) {
                 weaselTex = *(DWORD*)(sp + 0x50);
-                vortex_weasel_size(weaselTex, &capW, &capH);
+                /* resolve the texture RECORD to the real IDirect3DTexture8 */
+                weaselTex = vortex_real_tex(weaselTex);
+                /* GetLevelDesc S_OK + sane dims = live texture. Anything else
+                 * (stale slot, lazy game load) falls through to the file-loaded
+                 * gold fallback below instead of aborting the cycle. */
+                if (weaselTex && !vortex_weasel_size(weaselTex, &capW, &capH)) {
+                    diag_logf("[diamond] PROBE size-fail, fallback");
+                    weaselTex = 0;
+                }
             }
-            if (sp && !IsBadReadPtr((void*)(sp + 0xC8), 8)) {
+            if (sp && !IsBadReadPtr((void*)(sp + 0xC8), 8) &&
+                !IsBadReadPtr((void*)sp, 4) && *(DWORD*)sp == 0x4D8F84) {
                 float fw = *(float*)(sp + 0xC8), fh = *(float*)(sp + 0xCC);
                 if (fw > 1.0f && fh > 1.0f) { g_vortexBoxW = fw; g_vortexBoxH = fh; }
             }
@@ -2015,8 +2228,21 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
     if (capH < VORTEX_TEX_MIN) capH = VORTEX_TEX_MIN;
     if (capW > VORTEX_TEX_MAX) capW = VORTEX_TEX_MAX;
     if (capH > VORTEX_TEX_MAX) capH = VORTEX_TEX_MAX;
-    if (weaselTex)
-        vortex_capture_weasel(device, weaselTex, capW, capH);
+    if (!weaselTex) {
+        /* live slot stale (Wine/lazy load) -> capture from the file-loaded
+         * gold sprite instead; same pixels via the game's own loader.
+         * Always re-size from the fallback texture (the 128 default would
+         * crop a 256-wide texture down to a possibly-empty quadrant). */
+        weaselTex = vortex_gold_tex(gfx);
+        weaselTex = vortex_real_tex(weaselTex);
+        if (weaselTex) {
+            capW = 0; capH = 0;
+            if (!vortex_weasel_size(weaselTex, &capW, &capH)) weaselTex = 0;
+        }
+    }
+    if (weaselTex) {
+        if (!vortex_capture_weasel(device, weaselTex, capW, capH)) return;
+    }
     else
         return;   /* no weasel texture -> can't composite; abort cycle */
     /* The composite CANVAS is the weasel x VORTEX_CANVAS_SCALE (weasel drawn
@@ -2123,7 +2349,7 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
         return;
     }
     if (results != g_vortexResults) {            /* fresh session -> teardown */
-        if (g_vortexActive) { g_vortexActive = 0; vortex_sound_stop(); vortex_disarm(); }
+        if (g_vortexActive) { vortex_sound_stop(); vortex_forget(); }
         g_vortexResults = results;
     }
     frame = diamond_seq_frame(results);
@@ -2135,8 +2361,8 @@ __attribute__((used)) void diamond_vortex_tick(DWORD results) {
             app = *(DWORD*)(results + RESULT_APP);
             if (!app || IsBadReadPtr((void*)(app + SPRITE_WEAEL_APP), 4)) return;
             sprite = *(DWORD*)(app + SPRITE_WEAEL_APP);
-            gfx = (sprite && IsBadReadPtr((void*)(sprite + SPRITE_GFX), 4)==0)
-                    ? *(DWORD*)(sprite + SPRITE_GFX) : 0;
+            gfx = vortex_good_gfx(sprite);
+            if (!gfx) return;
             vortex_start_cycle(gfx, sprite, results);
         }
     } else {
@@ -2187,10 +2413,11 @@ __attribute__((used)) int diamond_trophy_swap(DWORD results) {
     DWORD app;
     cave_enter(results, "trophy_swap");
     /* Cross-screen guard: if a previous results screen armed the swap and we
-     * are now on a DIFFERENT results object, restore the old ctx before doing
-     * anything — the diamond sprite must not leak onto the new screen. */
+     * are now on a DIFFERENT results object, FORGET it without writing — the
+     * stored ctx belongs to a dead screen (restore would be a use-after-free).
+     * The old screen is gone; there is nothing to restore. */
     if (results != g_trophySwapResults)
-        diamond_trophy_restore(results);
+        diamond_trophy_forget();
     if (!results) return 0;
     if (IsBadReadPtr((void*)(results + RESULT_FRAME), 4)) return 0;
     frame = diamond_seq_frame(results);          /* frames since gold award */
@@ -2303,6 +2530,18 @@ __attribute__((used)) void diamond_trophy_restore(DWORD results) {
     }
     trace_logf("[diamond] TROPHY-SWAP disarm ctx=%08X restore=%08X",
                g_trophySwapCtx, g_trophySwapOrig);
+    g_trophySwapCtx = 0; g_trophySwapOrig = 0;
+    g_trophySwapResults = 0; g_trophySwapActive = 0;
+}
+
+/* Forget an armed trophy swap WITHOUT writing anything back. Use when the
+ * results object changed: the stored ctx belongs to a dead screen, so the
+ * restore write would be a use-after-free (or clobber a reused ctx). The old
+ * screen is gone — there is nothing to restore. (2026-10-26) */
+__attribute__((used)) void diamond_trophy_forget(void) {
+    if (!g_trophySwapActive) return;
+    trace_logf("[diamond] TROPHY-SWAP forget (no write; ctx=%08X dead screen)",
+               g_trophySwapCtx);
     g_trophySwapCtx = 0; g_trophySwapOrig = 0;
     g_trophySwapResults = 0; g_trophySwapActive = 0;
 }
@@ -2456,6 +2695,16 @@ __attribute__((used)) void diamond_tt_append(DWORD standings, int race1) {
 static void write_jmp(unsigned char *at, DWORD target) {
     at[0] = 0xE9;
     *(DWORD*)(at + 1) = target - (DWORD)at - 5;
+}
+/* Entry-patch JMP: the 5 bytes are COPIED to dest, so the rel32 MUST be
+ * computed from dest (where the JMP executes), NOT from a stack temp.
+ * write_jmp(tmp,...)+patch_bytes(dest,tmp) gets this wrong (rel off by
+ * dest-tmp -> JMP to wild heap -> heap-EIP crash on first hit). */
+static void write_jmp_at(void *dest, DWORD target) {
+    unsigned char b[5];
+    b[0] = 0xE9;
+    *(DWORD*)(b + 1) = target - (DWORD)dest - 5;
+    patch_bytes(dest, b, 5);
 }
 static void patch_bytes(void *addr, const void *data, DWORD size) {
     DWORD old;
@@ -2755,10 +3004,9 @@ static void install_tt_piggyback(void) {
      * push&slot(5)=11..15 push str(5)=16..20 mov eax(2)=21..22 call(3)=23..25
      * done label = cave+26. jz at cave+9, disp = (cave+26)-(cave+11) = 15. */
     cave[10] = 15;
-    unsigned char patch[6];
-    memset(patch, 0x90, 6);
-    write_jmp(patch, (DWORD)cave);
-    patch_bytes((void*)patchAddr, patch, 6);
+    { static const unsigned char nops[6] = {0x90,0x90,0x90,0x90,0x90,0x90};
+      patch_bytes((void*)patchAddr, nops, 6); }   /* 6th byte stays NOP padding */
+    write_jmp_at((void*)patchAddr, (DWORD)cave);
     diag_log("[diamond] TT PIGGYBACK: diamond mini icon load hooked at 0x42A307 (main-thread gold-icon context)");
 }
 
@@ -2815,10 +3063,7 @@ static void install_tt_cave(void) {
     p[0]=0xE8; *(DWORD*)(p+1)=(DWORD)(ABF0_APPEND)-(DWORD)(p+5); p+=5;
     /* jmp retAddr (inc edi) */
     write_jmp(p, retAddr); p+=5;
-    unsigned char patch[5];
-    memset(patch, 0x90, 5);
-    write_jmp(patch, (DWORD)g_ttCave);
-    patch_bytes((void*)patchAddr, patch, 5);
+    write_jmp_at((void*)patchAddr, (DWORD)g_ttCave);
     g_ttInstalled = 1;
     diag_log("[diamond] TT PROBE: minimal re-emit cave (no diamond handler) installed");
     return;
@@ -2885,10 +3130,7 @@ static void install_skip_cave(void) {
     p[0]=0x38; p[1]=0x5E; p[2]=0x24; p+=3;
     /* jmp back */
     write_jmp(p, retAddr); p+=5;
-    unsigned char patch[5];
-    memset(patch, 0x90, 5);
-    write_jmp(patch, (DWORD)g_skipCave);
-    patch_bytes((void*)patchAddr, patch, 5);
+    write_jmp_at((void*)patchAddr, (DWORD)g_skipCave);
     diag_log("[diamond] skip-latch cave installed at 0x44CBAA");
 }
 
@@ -2944,9 +3186,7 @@ static void install_cb90_probe(void) {
     p[0]=0x56; p+=1;                              /* re-emit: push esi */
     p[0]=0x8B; p[1]=0xF1; p+=2;                   /* re-emit: mov esi,ecx */
     write_jmp(p, resume); p+=5;                   /* jmp 0x44CB94 */
-    unsigned char patch[5];
-    write_jmp(patch, (DWORD)stub);
-    patch_bytes((void*)addr, patch, 5);
+    write_jmp_at((void*)addr, (DWORD)stub);
     diag_log("[diamond] CB90 PROBE: trampoline at 0x44CB90 (non-SEH results fn)");
 }
 #endif /* DIAMOND_CB90_PROBE */
@@ -3005,7 +3245,7 @@ static void __thiscall diamond_reveal_update(void *self) {
      *    diamond_trophy_swap, so without this the diamond sprite pointer would
      *    leak onto the next screen's ctx+0x37C. Restore if the object changed. */
     if (g_trophySwapActive && results != g_trophySwapResults)
-        diamond_trophy_restore(results);
+        diamond_trophy_forget();
     /* 3) now run the reveal (reads the time correctly). The consolidated
      *    procedural-composite vortex (diamond_vortex_tick) now does EVERYTHING
      *    the reveal needs in ONE texture + one ctx+0x37C swap:
@@ -3107,9 +3347,7 @@ static void install_c6f1_probe(void) {
     p[0]=0x5E; p+=1;
     p[0]=0x83; p[1]=0xC4; p[2]=0x08; p+=3;
     p[0]=0xC3; p+=1;
-    unsigned char patch[5];
-    write_jmp(patch, (DWORD)stub);
-    patch_bytes((void*)addr, patch, 5);
+    write_jmp_at((void*)addr, (DWORD)stub);
     diag_log("[diamond] C6F1 PROBE: epilogue trampoline at 0x46C1F1 (non-SEH, installed from init thread)");
 }
 #endif /* DIAMOND_C6F1_PROBE */

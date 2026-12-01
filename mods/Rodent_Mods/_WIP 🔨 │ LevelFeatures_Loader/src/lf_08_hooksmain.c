@@ -2,6 +2,11 @@
 /* Chapter-9 pennants (lf_09_pennants.c, included after this file). */
 void Pennant_PostSetup(void *board, void *ext, int raceIndex);
 static void InstallFlagRenderHook(void);
+static void S1Inventory(void *board, void *ext);
+/* Cross-chapter DETACH restores (defined in their own chapters). */
+void RestoreBoardCtorHooks(void);
+void RestoreAllocSizes(void);
+void RestoreFlagRenderHook(void);
 static void UniversalConstructor(void *board, int raceIndex) {
     void* ext = EnsureBoardExt(board);
     char buf[256];
@@ -32,6 +37,9 @@ static void UniversalConstructor(void *board, int raceIndex) {
         char dbg2[600]; wsprintfA(dbg2, "UniversalConstructor meshPath race=%d raw='%s' resolved='%s'", raceIndex, rawPath, meshPath);
         DebugLog(dbg2);
     }
+    /* Content identity (file, never slot): powers all per-file decisions. */
+    g_loadingContentId = ContentIdFromPath(resolved);
+    if (ext) *(int *)((char *)ext + UNI_CONTENT_FILE) = g_loadingContentId;
 
     /* Extract level dir for texture/sound/sub-mesh fallback.
      * e.g. "levels\\MyLevel\\MyLevel" -> "levels\\MyLevel\\"
@@ -52,16 +60,52 @@ static void UniversalConstructor(void *board, int raceIndex) {
         DebugLog(dbg3);
     }
 
+    /* Tower mesh-reuse note (audit 2026-10-24): INERT right now — Tower
+     * is back on replication (no NATIVE_CTOR flag), so this never fires.
+     * Kept + stepmarks kept: if Tower ever returns to the fast path,
+     * calling MeshWorldCtor on an already-parsed level4 spins re-reading
+     * the file (game parser not re-entrant for level4) — reuse instead. */
+
     DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
     if (!app || IsBadReadPtr((void *)app, 0x200)) return;
     void *gfx = *(void **)((char *)app + 0x174);
     if (!gfx) return;
 
-    /* Step 1: MeshWorld */
-    void *meshMem = g_operatorNew(0x10D0);
-    if (!meshMem) return;
-    void *meshWorld = g_LevelMeshWorldCtor(meshMem, gfx, meshPath);
-    *(DWORD *)((char *)board + BOARD_MESHWORLD) = (DWORD)meshWorld;
+    /* Step 1: MeshWorld. Native-ctor fast-path boards (custom scenes) may
+     * already carry a native-built meshWorld — REUSE it (calling the ctor
+     * twice hangs on Tower's level4 and double-frees elsewhere). */
+    void *meshMem = NULL;
+    void *meshWorld = NULL;
+    {
+        void *preExt = GetBoardExt(board);
+        if (preExt && *(int *)((char *)preExt + UNI_NATIVE_CTOR)) {
+            void *nativeMW = *(void **)((char *)board + BOARD_MESHWORLD);
+            MEMORY_BASIC_INFORMATION mwbi;
+            if (nativeMW && VirtualQuery(nativeMW, &mwbi, sizeof(mwbi)) &&
+                mwbi.State == MEM_COMMIT)
+                meshWorld = nativeMW;
+        }
+    }
+    DebugLog("STEPMARK MeshWorld calling");
+    /* Tower-only bypass (audit 2026-10-24): the native Tower ctor already
+     * built this board's scene; rebuilding the meshWorld here hangs inside
+     * MeshWorldCtor (FD spins re-reading level4). Reuse the native mesh if
+     * valid, else proceed with NULL (scans are NULL-guarded; Board_Setup
+     * below still creates objects via the saved native orig create). */
+    int skipSceneBuild = 0;
+    {
+        void *preExt2 = GetBoardExt(board);
+        if (preExt2 && *(int *)((char *)preExt2 + UNI_NATIVE_CTOR) &&
+            ContentFileId(preExt2) == 5)
+            skipSceneBuild = 1;
+    }
+    if (!meshWorld && !skipSceneBuild) {
+        meshMem = g_operatorNew(0x10D0);
+        if (!meshMem) return;
+        meshWorld = g_LevelMeshWorldCtor(meshMem, gfx, meshPath);
+        *(DWORD *)((char *)board + BOARD_MESHWORLD) = (DWORD)meshWorld;
+    }
+    { char mwdbg[128]; wsprintfA(mwdbg, "STEPMARK MeshWorld done: meshWorld=0x%08X", (DWORD)meshWorld); DebugLog(mwdbg); }
 
     /* Step 1b: Extension heap allocation (Option B) — S1-driven. */
     {
@@ -73,18 +117,37 @@ static void UniversalConstructor(void *board, int raceIndex) {
         if (ext) ScanS1ReferencedMeshesForCollisions(board, ext, meshWorld, meshPath);
         // Build per-board cached collision flags (once, not per-collision)
         if (ext) BuildCollisionFlags(board, ext);
+        /* E:BRANCH(B) trigger quad for the proximity driver (needs flags) */
+        if (ext) ParseBranchQuad(board, ext, meshWorld, meshPath);
+        /* E:ALERTSAW3 presence (S6-driven pipe-saw flag, no S1 needed) */
+        if (ext) ParseAlertSaw3Presence(board, ext, meshPath);
+        /* Glass triggers (S6-driven N:GLASS + N:TENBONUS1/2, no S1s) */
+        if (ext) ParseGlassPresence(board, ext, meshPath);
+        /* Glass smasher DAT floats (native create replica — the S1
+         * SMASHER mirror never fires, so the pane finish drew at origin). */
+        if (ext && meshWorld) FillGlassSmasherDat(board, ext, meshWorld);
+        /* Master hammer triggers (E:CALLHAMMER/E:HAMMERCHASE) for the proximity driver */
+        if (ext) ParseHammerQuads(board, ext, meshWorld, meshPath);
+        /* ParseGravityZones is DORMANT (v13.34): the E:GRAVITY touch path
+         * works, so no proximity driver is needed; the per-frame driver
+         * only multiplied native calls. Kept for custom files if the touch
+         * path ever proves unreliable on some level. */
+        DebugLog("STEPMARK S1 scans done");
     }
 
-    /* Step 2: RenderObj */
+    /* Step 2: RenderObj (Tower reuses its native meshWorld above; render +
+     * init + setup still run — they operate on the reused native mesh). */
     void *renderMem = g_operatorNew(0x10D0);
     void *renderObj = NULL;
     if (renderMem) {
         renderObj = g_LevelRenderCtor(renderMem, meshWorld);
     }
     *(DWORD *)((char *)board + BOARD_RENDEROBJ) = (DWORD)renderObj;
+    DebugLog("STEPMARK RenderObj done");
 
-    /* Step 3: InitScene */
+    /* Step 3: InitScene. */
     g_LevelInitScene(board);
+    DebugLog("STEPMARK InitScene done");
 
     /* Step 4: Config-driven features (BEFORE Board_Setup)
      * The original game loads sub-meshes (bridge, tipper, etc.) in the
@@ -107,6 +170,12 @@ static void UniversalConstructor(void *board, int raceIndex) {
         DebugLog(dbg);
     }
 
+    /* S1 inventory BEFORE setup: one walk of the loaded object database,
+     * recording which LFL-mirrorable kinds are present. Presence (not
+     * slot, not per-name dispatch) drives all tipper/bridge routing —
+     * create runs inside Board_Setup, so this must precede it. */
+    S1Inventory(board, ext);
+
     /* Step 5: Board_Setup via vtable[0x80] */
     DWORD vtable = *(DWORD *)board;
     if (vtable && !IsBadReadPtr((void *)vtable, 0x84)) {
@@ -115,80 +184,166 @@ static void UniversalConstructor(void *board, int raceIndex) {
             DebugLog("Calling Board_Setup (vtable+0x80)...");
             boardSetup(board);
             DebugLog("Board_Setup done");
-        }
-    }
-
-    /* Step 6: Per-level post-Board_Setup extras.
-     * Dizzy's scene loader (0x40D390) scans MESHWORLD section 3 for
-     * "TarBubble" objects and appends them to board+0x11E4. This feeds
-     * the TarBubble particle effect system in DizzyBoard_Update.
-     *
-     * ORIGINAL GAME BUG: FUN_0044fa90 (called from DizzyBoard_Update) picks
-     * a random TarBubble from the list. If the list is empty, it falls
-     * through to iVar1=0 (NULL), then dereferences *(NULL+4) = crash at
-     * address 0x4. This happens when a modded Dizzy level has no TarBubbles.
-     *
-     * FIX: If no TarBubbles are found, create a dummy object with a valid
-     * name pointer and zero position so FUN_0044fa90 reads harmless data
-     * instead of crashing. */
-    if (raceIndex == 4) {
-        int tarBubbleCount = 0;
-        DWORD meshWorldPtr = *(DWORD *)((char *)board + BOARD_MESHWORLD);
-        if (meshWorldPtr && !IsBadReadPtr((void *)meshWorldPtr, 0x500) &&
-            g_AthenaListAppend && g_AthenaListGetIterator && g_AthenaListGetSize) {
-            /* Access the MESHWORLD's section 3 object list:
-             * meshWorld+0x480 = object database, +0x894 = iterator base,
-             * +0x898 = count, +0xCA0 = array pointer */
-            DWORD objDb = *(DWORD *)(meshWorldPtr + 0x480);
-            if (objDb && !IsBadReadPtr((void *)objDb, 0x20)) {
-                int iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
-                *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
-                int count = *(int *)(objDb + 0x898);
-                if (count > 0) {
-                    DWORD *array = *(DWORD **)(objDb + 0xCA0);
-                    if (array && !IsBadReadPtr((void *)array, count * 4)) {
-                        *(DWORD *)(objDb + 0x89C + iter * 4) = 1;
-                        int idx = 0;
-                        while (idx < count) {
-                            DWORD *obj = (DWORD *)array[idx];
-                            if (obj && !IsBadReadPtr((void *)obj, 4)) {
-                                char *name = *(char **)obj;
-                                if (name && !IsBadReadPtr(name, 9)) {
-                                    if (my_strnicmp(name, "TarBubble", 9) == 0) {
-                                        g_AthenaListAppend(
-                                            (void *)((char *)ext + UNI_TARBUBBLE_LIST),
-                                            (int)obj);
-                                        tarBubbleCount++;
+            /* Step 6d: Sky scene tails (native scene 0x410830 post-Setup:
+             * PILLAR hooks + CLOUDSCAPE pos). Pre-Setup hooks get wiped by
+             * Setup's +0x4394 re-init (native setup does the same). */
+            if (ext && ContentFileId(ext) == 13) SkySceneTails(board, ext);
+            /* Universal Toob saw registration: native create owns the pipe saws
+             * (board+0x4380 branch saw, +0x4384 alert saw — Ghidra-verified
+             * 0x410020 arms +0x110C on both), and the native S1 dispatcher
+             * tail (0x40C4A0: append out1 to board+0x10EC and
+             * (board+0x8B0)+0x18) never runs on the fast path — so the
+             * setup-built saw entities sit in NO driven list: never updated
+             * (no blade visuals appended to 0x3B00), never drawn. Mirror the
+             * native slots into ext (alert blocks) AND replicate the
+             * dispatcher tail appends (update+render), but only when the
+             * lists don't already contain the object (dispatcher ran =
+             * nothing to do). Validated objects only; garbage fails safe. */
+            if (ext && *(int *)((char *)ext + UNI_NATIVE_CTOR) && ContentFileId(ext) == 10 &&
+                BoardHasOffset(board, 0x4384 + 4, 4)) {
+                int sA = *(int *)((char *)board + 0x4380);
+                int sB = *(int *)((char *)board + 0x4384);
+                if (sA && !IsBadReadPtr((void *)sA, 0x1110)) *(int *)((char *)ext + UNI_SAW_TOOB_OBJ) = sA;
+                if (sB && !IsBadReadPtr((void *)sB, 0x1110)) *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ) = sB;
+                /* Dispatcher-tail registration for both saw entities. */
+                {
+                    int saws[2]; saws[0] = sA; saws[1] = sB;
+                    int si;
+                    for (si = 0; si < 2; si++) {
+                        int so = saws[si];
+                        int li;
+                        float sx = 0, sy = 0, sz = 0;
+                        if (!so || IsBadReadPtr((void *)so, 0x1110)) continue;
+                        if (!IsBadReadPtr((void *)(so + 0x10D4), 12)) {
+                            sx = *(float *)(so + 0x10D4);
+                            sy = *(float *)(so + 0x10D8);
+                            sz = *(float *)(so + 0x10DC);
+                        }
+                        { char pdbg[160]; wsprintfA(pdbg, "SAWPOS idx=%d obj=0x%08X pos=(%d,%d,%d)",
+                            si, so, (int)sx, (int)sy, (int)sz); ToobDiag(pdbg); }
+                        for (li = 0; li < 3; li++) {
+                            void *lst = NULL;
+                            int preskip = 0;
+                            if (li == 0) {
+                                if (!BoardHasOffset(board, 0x10EC + 0x410, 4)) preskip = 4;
+                                else lst = (void *)((char *)board + 0x10EC);
+                            } else if (li == 2) {
+                                /* 0x2578: the v[11] update pump (0x41B130, runs in
+                                 * base RS). Setup-built saws are never appended
+                                 * here on the fast path (native scene did it). */
+                                if (!BoardHasOffset(board, 0x2578 + 0x410, 4)) preskip = 8;
+                                else lst = (void *)((char *)board + 0x2578);
+                            } else {
+                                int b8 = 0;
+                                if (!BoardHasOffset(board, 0x8B0 + 4, 4)) preskip = 5;
+                                else {
+                                    b8 = *(int *)((char *)board + 0x8B0);
+                                    if (!b8 || IsBadReadPtr((void *)b8, 0x1C)) preskip = 6;
+                                    else {
+                                        lst = (void *)(b8 + 0x18);
+                                        if (IsBadReadPtr(lst, 0x410)) preskip = 7;
                                     }
                                 }
                             }
-                            idx++;
-                            *(DWORD *)(objDb + 0x89C + iter * 4) = idx;
+                            {
+                                int cnt = -1;
+                                int *items = NULL;
+                                int found = 0, ii;
+                                int skipped = preskip;
+                                if (!skipped && lst) {
+                                    if (IsBadReadPtr(lst, 0x410)) skipped = 1;
+                                    else {
+                                        cnt = *(int *)((char *)lst + 4);
+                                        items = *(int **)((char *)lst + 0x40C);
+                                        if (cnt < 0 || cnt > 512 || !items ||
+                                            IsBadReadPtr((void *)items, (unsigned)cnt * 4)) skipped = 2;
+                                    }
+                                } else skipped = 3;
+                                if (!skipped) {
+                                    for (ii = 0; ii < cnt; ii++) if (items[ii] == so) { found = 1; break; }
+                                    if (!found && g_AthenaListAppend) g_AthenaListAppend(lst, so);
+                                }
+                                { char ldbg[160]; wsprintfA(ldbg, "SAWREG idx=%d list=%d cnt=%d found=%d appended=%d skipped=%d",
+                                    si, li, cnt, found, (!skipped && !found) ? 1 : 0, skipped); ToobDiag(ldbg); }
+                            }
                         }
                     }
                 }
+                { char sdbg[128]; wsprintfA(sdbg, "SAWFILL sA=0x%08X sB=0x%08X extA=0x%08X extB=0x%08X",
+                    sA, sB, *(int *)((char *)ext + UNI_SAW_TOOB_OBJ), *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ));
+                  ToobDiag(sdbg); }
             }
         }
-        /* If no TarBubbles were found, create a dummy entry to prevent
-         * FUN_0044fa90 from crashing on an empty list. The dummy needs:
-         * +0x00 = char* name (points to a valid string)
-         * +0x04 = float X position
-         * +0x08 = float Y position
-         * +0x0C = float Z position
-         * FUN_0044fa90 reads these 4 fields when picking a random entry. */
-        if (tarBubbleCount == 0 && g_AthenaListAppend && g_operatorNew) {
-            /* Allocate a 0x10-byte dummy object */
-            DWORD *dummy = (DWORD *)g_operatorNew(0x10);
-            if (dummy) {
-                memset(dummy, 0, 0x10);
-                /* Set name pointer to a static string */
-                static char dummyName[] = "TarBubble";
-                dummy[0] = (DWORD)dummyName;
-                /* Positions at +4, +8, +0xC are already 0 (memset above) */
-                g_AthenaListAppend(
-                    (void *)((char *)ext + UNI_TARBUBBLE_LIST),
-                    (int)dummy);
-                DebugLog("TarBubble scan: no TarBubbles found, added dummy entry");
+    }
+
+    /* Step 6: TarBubble S1 feeds — fully universal, zero race/slot gates.
+     /* Tarbubble feed (ext only, generic): the S1 inventory walk below
+      * appends every TarBubble S1 to the ext list (UNI_TARBUBBLE_LIST) on
+      * replicated boards, whose manual update cannot run the native spawn.
+      * Native-built boards are NOT fed (their native update already spawns;
+      * feeding both would double-spawn). No native board lists are touched:
+      * native consumers are dead code on universal builds. An empty scan
+      * still gets an ext dummy so replica walkers never see an empty list. */
+     {
+         DWORD bvtable = *(DWORD *)board;
+         int extFeed = (ext && !*(int *)((char *)ext + UNI_NATIVE_CTOR));
+         (void)bvtable;
+        {
+            int scanCount = 0;
+            DWORD meshWorldPtr = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+            if (meshWorldPtr && !IsBadReadPtr((void *)meshWorldPtr, 0x500) &&
+                g_AthenaListAppend && g_AthenaListGetIterator && g_AthenaListGetSize) {
+                DWORD objDb = *(DWORD *)(meshWorldPtr + 0x480);
+                if (objDb && !IsBadReadPtr((void *)objDb, 0x20)) {
+                    int iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
+                    if (iter >= 0) {
+                        *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
+                        int count = *(int *)(objDb + 0x898);
+                        if (count > 0 && count <= 8192) {
+                            DWORD *array = *(DWORD **)(objDb + 0xCA0);
+                            if (array && !IsBadReadPtr((void *)array, count * 4)) {
+                                *(DWORD *)(objDb + 0x89C + iter * 4) = 1;
+                                int idx = 0;
+                                while (idx < count) {
+                                    DWORD *obj = (DWORD *)array[idx];
+                                    if (obj && !IsBadReadPtr((void *)obj, 4)) {
+                                        char *name = *(char **)obj;
+                                        if (name && !IsBadReadPtr(name, 9)) {
+                                            if (my_strnicmp(name, "TarBubble", 9) == 0) {
+                                                if (extFeed) {
+                                                    g_AthenaListAppend(
+                                                        (void *)((char *)ext + UNI_TARBUBBLE_LIST),
+                                                        (int)obj);
+                                                }
+                                                scanCount++;
+                                            }
+                                        }
+                                    }
+                                    idx++;
+                                    *(DWORD *)(objDb + 0x89C + iter * 4) = idx;
+                                }
+                            }
+                        }
+                        *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
+                    }
+                }
+            }
+            /* No TarBubbles (custom file): dummy entries so FUN_0044fa90
+             * reads harmless zeros instead of *(NULL+4). Same layout it
+             * reads: +0x00 name ptr, +0x04/0x08/0x0C float X/Y/Z. */
+            if (scanCount == 0 && g_AthenaListAppend && g_operatorNew) {
+                if (extFeed) {
+                    DWORD *edummy = (DWORD *)g_operatorNew(0x10);
+                    if (edummy) {
+                        memset(edummy, 0, 0x10);
+                        static char extDummyName[] = "TarBubble";
+                        edummy[0] = (DWORD)extDummyName;
+                        g_AthenaListAppend(
+                            (void *)((char *)ext + UNI_TARBUBBLE_LIST),
+                            (int)edummy);
+                        DebugLog("TarBubble scan: empty, added ext dummy entry");
+                    }
+                }
             }
         }
     }
@@ -198,6 +353,54 @@ static void UniversalConstructor(void *board, int raceIndex) {
 
     /* Step 6c: Neon glow followers (see lf_10_neon.c) — S3-gap gated. */
     Neon_PostSetup(board, ext, raceIndex, meshPath);
+}
+
+/* S1 inventory: one walk of the loaded MESHWORLD object database at load,
+ * recording which LFL-mirrorable kinds are present. Presence (not slot,
+ * not per-name dispatch) drives all tipper/bridge routing. S6 hook point
+ * reserved (not needed: S1 covers every tipper/bridge ref). */
+static void S1Inventory(void *board, void *ext) {
+    int mask = 0;
+    if (board && ext && !IsBadReadPtr(board, 0x900) && g_AthenaListGetIterator) {
+        DWORD meshWorldPtr = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+        if (meshWorldPtr && !IsBadReadPtr((void *)meshWorldPtr, 0x500)) {
+            DWORD objDb = *(DWORD *)(meshWorldPtr + 0x480);
+            if (objDb && !IsBadReadPtr((void *)objDb, 0x20)) {
+                int iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
+                if (iter >= 0) {
+                    *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
+                    int count = *(int *)(objDb + 0x898);
+                    if (count > 0 && count <= 8192) {
+                        DWORD *array = *(DWORD **)(objDb + 0xCA0);
+                        if (array && !IsBadReadPtr((void *)array, count * 4)) {
+                            *(DWORD *)(objDb + 0x89C + iter * 4) = 1;
+                            int idx = 0;
+                            while (idx < count) {
+                                DWORD *obj = (DWORD *)array[idx];
+                                if (obj && !IsBadReadPtr((void *)obj, 4)) {
+                                    char *name = *(char **)obj;
+                                    if (name && !IsBadReadPtr(name, 8)) {
+                                        int k = S1KindFor(name);
+                                        if (k == 1) mask |= S1P_TIPPER;
+                                        else if (k == 2) mask |= S1P_BRIDGE;
+                                        else if (k == 3) mask |= S1P_BRIDGESPIN;
+                                        else if (k == 4) mask |= S1P_BBRIDGE;
+                                    }
+                                }
+                                idx++;
+                                *(DWORD *)(objDb + 0x89C + iter * 4) = idx;
+                            }
+                        }
+                    }
+                    *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
+                }
+            }
+        }
+        *(int *)((char *)ext + UNI_S1_PRESENT) = mask;
+        /* FEAT bits are owned by the mirrors + postscan registry (ground
+         * truth = the S1 that needs them). Inventory sets no FEATs: e.g.
+         * BBRIDGE presence must NOT arm the drawbridge-deck feature. */
+    }
 }
 
 /* Must be non-static for asm reference */
@@ -306,9 +509,14 @@ __attribute__((naked)) static void Hook_AdvanceRace(void) {
 }
 
 void __cdecl Hook_AdvanceRaceLogic(DWORD a1) { /* non-static + cdecl: referenced from naked asm above */
-    /* Free the outgoing board's ext *before* the call (App+0x178 is the cur board)
-     * and sweep stales *after* the call. Covers both reuse and free cases.
-     * App pointer is at absolute 0x005341E0 (RVA 0x1341E0 from g_moduleBase). */
+    /* Free the outgoing board's ext *before* the call and sweep stales
+     * *after* the call. Covers both reuse and free cases.
+     * App pointer is at absolute 0x005341E0 (RVA 0x1341E0 from g_moduleBase).
+     * NOTE: App+0x178 is ASSUMED to be the current board (binary: AdvanceRace
+     * never reads +0x178; App_Ctor treats 0x174-0x184 as zeroed device
+     * slots). Only free when the pointer actually owns an ext — a device
+     * pointer never matches a map key, so a mistap degrades to sweep-lazy
+     * instead of a wrong free. */
     void* curBoard = NULL;
     DWORD appPtrAddr = g_moduleBase ? g_moduleBase + 0x1341E0 : 0x005341E0;
     MEMORY_BASIC_INFORMATION mbi;
@@ -319,26 +527,36 @@ void __cdecl Hook_AdvanceRaceLogic(DWORD a1) { /* non-static + cdecl: referenced
             curBoard = *(void**)((char*)app + 0x178);
         }
     }
-    if (curBoard) {
+    if (curBoard && GetBoardExt(curBoard)) {
         FreeBoardExt(curBoard);
     }
     if (g_origAdvanceRace) g_origAdvanceRace((void*)g_savedAdvanceECX, a1);
+    /* Re-read the CURRENT board after the transition: the fresh board's ext
+     * was just created by its ctor. The sweep below must never clear it. */
+    void *newBoard = NULL;
+    if (VirtualQuery((void*)appPtrAddr, &mbi, sizeof(mbi)) && mbi.State==MEM_COMMIT) {
+        DWORD app2 = *(DWORD*)appPtrAddr;
+        if (app2 && VirtualQuery((void*)app2, &mbi, sizeof(mbi)) && mbi.State==MEM_COMMIT) {
+            newBoard = *(void**)((char*)app2 + 0x178);
+        }
+    }
     int j;
     for (j=0;j<MAX_EXT_MAP;j++) if (g_extMap[j].ext) {
         void* b = g_extMap[j].board;
-        if (!b || !HeapValidate(GetProcessHeap(),0,b)) {
-            /* Board was freed without AdvanceRace (e.g. immediate restart).
-             * Use HeapValidate — IsBadReadPtr would pass on freed page. */
-            HeapFree(GetProcessHeap(),0,g_extMap[j].ext);
-            g_extMap[j].ext=NULL; g_extMap[j].extSize=0; g_extMap[j].feat=0; g_extMap[j].board=NULL;
-        } else {
-            /* Also sweep if board no longer points to a live Heap block that
-             * contains our offset — VirtualQuery check */
-            MEMORY_BASIC_INFORMATION mb2;
-            if (!VirtualQuery(b, &mb2, sizeof(mb2)) || mb2.State!=MEM_COMMIT) {
-                HeapFree(GetProcessHeap(),0,g_extMap[j].ext);
-                g_extMap[j].ext=NULL; g_extMap[j].extSize=0; g_extMap[j].feat=0; g_extMap[j].board=NULL;
-            }
+        if (b && b == newBoard) continue;
+        /* Fix 2026-10-20: the old HeapValidate(GetProcessHeap(),0,b) branch
+         * is systematically wrong — game boards are not allocated on the
+         * process default heap, so it returns FALSE for LIVE race boards
+         * (proven: SweepClear hv=0 on the just-constructed Beginner board,
+         * emptying the map on every load and killing all ext-gated dispatch
+         * incl. the bumper bounce). A board page that is still committed may
+         * be live, reused, or stale-freed; the ctor's FreeBoardExt+Ensure
+         * already handles address reuse, so only reclaim truly-dead pages. */
+        { MEMORY_BASIC_INFORMATION mb2;
+          if (!b || !VirtualQuery(b, &mb2, sizeof(mb2)) || mb2.State!=MEM_COMMIT) {
+              HeapFree(GetProcessHeap(),0,g_extMap[j].ext);
+              g_extMap[j].ext=NULL; g_extMap[j].extSize=0; g_extMap[j].feat=0; g_extMap[j].board=NULL;
+          }
         }
     }
 }
@@ -537,43 +755,108 @@ static void InstallFileFallbackHook(void) {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 void DebugLog(const char *msg) {
-    /* Write next to the DLL, or fall back to game directory */
-    char logPath[MAX_PATH];
-    if (g_configPath[0]) {
-        strcpy(logPath, g_configPath);
-        char *p = strrchr(logPath, '\\');
-        if (p) {
-            strcpy(p + 1, "lfdebug.log");
+    /* LOGGING DISABLED 2026-11-02 (user: per-frame file I/O on the game
+     * thread lagged loads and dropped Dizzy to ~2fps; 600 identical swirl
+     * lines per session). All call sites stay; re-enable by deleting the
+     * next line when diagnostics are needed. */
+    (void)msg; return;
+    /* Keep-one-handle: open once per process (append), flush per line.
+     * (Per-line open/write/close lost the tail whenever an external
+     * scanner/viewer briefly locked the file mid-run - fix 2026-11-02.)
+     * Handle is never closed; the OS reclaims it at process exit. */
+    static HANDLE hLog = NULL;
+    static int logSeq = 0;
+    static int logInitTried = 0;
+    if (!hLog && !logInitTried) {
+        logInitTried = 1;
+        char logPath[MAX_PATH];
+        if (g_configPath[0]) {
+            strcpy(logPath, g_configPath);
+            char *p = strrchr(logPath, '\\');
+            if (p) { strcpy(p + 1, "lfdebug.log"); }
+            else { strcpy(logPath, "lfdebug.log"); }
         } else {
             strcpy(logPath, "lfdebug.log");
         }
-    } else {
-        /* GetConfigPath failed (common under Wine/BoxedWine) — use game dir */
-        strcpy(logPath, "lfdebug.log");
-    }
-    HANDLE hFile = CreateFileA(logPath, GENERIC_WRITE,
-                               FILE_SHARE_READ, NULL, OPEN_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        /* Stock installs under Program Files are not writable without
-         * elevation — fall back to %TEMP% so diagnostics still land
-         * (fix 2026-09-18). GetTempPathA ends with a separator. */
-        char tmp[MAX_PATH], tlog[MAX_PATH];
-        DWORD tl = GetTempPathA(MAX_PATH, tmp);
-        if (tl > 0 && tl < MAX_PATH - 12) {
-            strcpy(tlog, tmp);
-            strcat(tlog, "lfdebug.log");
-            hFile = CreateFileA(tlog, GENERIC_WRITE,
-                                FILE_SHARE_READ, NULL, OPEN_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL, NULL);
+        hLog = CreateFileA(logPath, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hLog == INVALID_HANDLE_VALUE) {
+            hLog = NULL;
+            char tmp[MAX_PATH], tlog[MAX_PATH];
+            DWORD tl = GetTempPathA(MAX_PATH, tmp);
+            if (tl > 0 && tl < MAX_PATH - 12) {
+                strcpy(tlog, tmp);
+                strcat(tlog, "lfdebug.log");
+                HANDLE ht = CreateFileA(tlog, GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                if (ht != INVALID_HANDLE_VALUE) hLog = ht;
+            }
         }
-        if (hFile == INVALID_HANDLE_VALUE) return;
+        if (hLog) {
+            SetFilePointer(hLog, 0, NULL, FILE_END);
+            logSeq = 0;
+        }
     }
-    SetFilePointer(hFile, 0, NULL, FILE_END);
-    DWORD written;
-    WriteFile(hFile, msg, strlen(msg), &written, NULL);
-    WriteFile(hFile, "\r\n", 2, &written, NULL);
-    CloseHandle(hFile);
+    if (!hLog) return;
+    {
+        char seq[32]; int sl = 0; int v = ++logSeq; char rev[12]; int rl = 0;
+        if (v == 0) { seq[0] = '0'; sl = 1; }
+        else { while (v > 0 && rl < 11) { rev[rl++] = '0' + (v % 10); v /= 10; } while (rl > 0) seq[sl++] = rev[--rl]; }
+        seq[sl++] = ' '; seq[sl] = 0;
+        DWORD written = 0;
+        SetFilePointer(hLog, 0, NULL, FILE_END);
+        WriteFile(hLog, seq, sl, &written, NULL);
+        WriteFile(hLog, msg, strlen(msg), &written, NULL);
+        WriteFile(hLog, "\r\n", 2, &written, NULL);
+        FlushFileBuffers(hLog);
+    }
+}
+
+/* Sky-targeted diag (2026-11-20 Draw-crash hunt, 0001:00052087): always-on
+ * file channel, Sky-content only + throttled runtime lines. Writes
+ * sky_diag.txt next to the DLL. Throwaway: delete when Sky is green. */
+void SkyDiag(const char *msg) {
+    static HANDLE hSky = NULL;
+    static int skyTried = 0;
+    if (!hSky && !skyTried) {
+        skyTried = 1;
+        char logPath[MAX_PATH];
+        if (g_configPath[0]) {
+            strcpy(logPath, g_configPath);
+            { char *p = strrchr(logPath, '\\'); if (p) strcpy(p + 1, "sky_diag.txt"); else strcpy(logPath, "sky_diag.txt"); }
+        } else strcpy(logPath, "sky_diag.txt");
+        hSky = CreateFileA(logPath, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hSky == INVALID_HANDLE_VALUE) hSky = NULL;
+        if (hSky) { DWORD w = 0; const char *init = "SKYDIAG init log=sky_diag.txt\r\n"; WriteFile(hSky, init, strlen(init), &w, NULL); FlushFileBuffers(hSky); }
+    }
+    if (!hSky) return;
+    { DWORD w = 0; WriteFile(hSky, msg, strlen(msg), &w, NULL); WriteFile(hSky, "\r\n", 2, &w, NULL); FlushFileBuffers(hSky); }
+}
+
+/* Temporary Impossible gear-spawn diag (throwaway, delete when green).
+ * Logs each gear S1: name, x/y/z, mesh, obj. 70 lines, safe. */
+void ImpDiag(const char *msg) {
+    static HANDLE hImp = NULL;
+    static int impTried = 0;
+    if (!hImp && !impTried) {
+        impTried = 1;
+        char logPath[MAX_PATH];
+        if (g_configPath[0]) {
+            strcpy(logPath, g_configPath);
+            { char *p = strrchr(logPath, '\\'); if (p) strcpy(p + 1, "imp_diag.txt"); else strcpy(logPath, "imp_diag.txt"); }
+        } else strcpy(logPath, "imp_diag.txt");
+        hImp = CreateFileA(logPath, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hImp == INVALID_HANDLE_VALUE) hImp = NULL;
+        if (hImp) { DWORD w = 0; const char *init = "IMPDIAG init log=imp_diag.txt\r\n"; WriteFile(hImp, init, strlen(init), &w, NULL); FlushFileBuffers(hImp); }
+    }
+    if (!hImp) return;
+    { DWORD w = 0; WriteFile(hImp, msg, strlen(msg), &w, NULL); WriteFile(hImp, "\r\n", 2, &w, NULL); FlushFileBuffers(hImp); }
 }
 
 /* Forward declaration for auto-test (unused, kept for future testing) */
@@ -595,6 +878,7 @@ static void InstallVtablePatches(void) {
         /* Slot 1 (offset +0x04): Board_Update → UniversalBoardUpdate */
         {
             DWORD *slot = (DWORD *)(vtableAddr + 0x04);
+            if (i >= 1 && i <= 15) g_origUpdate[i] = (void *)*slot;
             VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
             *slot = (DWORD)&UniversalBoardUpdate;
             VirtualProtect(slot, 4, oldProtect, &oldProtect);
@@ -617,9 +901,11 @@ static void InstallVtablePatches(void) {
         }
 
         /* Slot 29 (offset +0x74): DispatchCollision → UniversalDispatchCollision
-         * No need to save original — UniversalDispatchCollision calls g_OriginalDispatch directly */
+         * Save original for DETACH restore (dispatch still runs natively
+         * when the mod unloads; g_OriginalDispatch is our own call target). */
         {
             DWORD *slot = (DWORD *)(vtableAddr + 0x74);
+            if (i >= 1 && i <= 15) g_origDispatch[i] = (void *)*slot;
             VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
             *slot = (DWORD)&UniversalDispatchCollision;
             VirtualProtect(slot, 4, oldProtect, &oldProtect);
@@ -627,9 +913,13 @@ static void InstallVtablePatches(void) {
         }
 
         /* Slot 33 (offset +0x84): CreateDynamicObjects → UniversalCreateDynamicObjects
-         * No delegation — universal handler recognizes all object names */
+         * Save original per level — the native-ctor fast path (UNI_NATIVE_CTOR)
+         * delegates to it so native-built boards get native objects. */
         {
             DWORD *slot = (DWORD *)(vtableAddr + 0x84);
+            if (i >= 1 && i <= 15) {
+                g_origCreate[i] = (CreateDynamic_t)*slot;
+            }
             VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
             *slot = (DWORD)&UniversalCreateDynamicObjects;
             VirtualProtect(slot, 4, oldProtect, &oldProtect);
@@ -643,6 +933,9 @@ static void InstallVtablePatches(void) {
             int is_two_param = (i==2 || i==5 || i==10 || i==12 || i==13 || i==14);
             if (is_two_param) {
                 DWORD *slot = (DWORD *)(vtableAddr + 0x60);
+                if (i >= 1 && i <= 15) {
+                    g_origRender[i] = (Render_t)*slot;
+                }
                 VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
                 *slot = (DWORD)&UniversalRender;
                 VirtualProtect(slot, 4, oldProtect, &oldProtect);
@@ -654,7 +947,7 @@ static void InstallVtablePatches(void) {
 }
 
 static DWORD WINAPI PatchThread(LPVOID param) {
-    DebugLog("=== PatchThread started ===");
+    { char boot[64]; wsprintfA(boot, "=== PatchThread started pid=%u ===", (unsigned)GetCurrentProcessId()); DebugLog(boot); }
     Sleep(1000); // 1s: early enough to beat first level load (~3-4s), late enough for BASS init
     DebugLog("Sleep done, resolving module base");
     g_moduleBase = (DWORD)GetModuleHandleA("Hamsterball.exe");
@@ -688,9 +981,13 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     /* Resolve CreateDynamicObjects ctors */
     g_TipperCtor = (Ctor3_t)(g_moduleBase + RVA_Tipper_ctor);
     g_TipperVisualCtor = (TipperVisual_ctor_t)(g_moduleBase + RVA_TipperVisual_ctor);
+    g_TipperUpdate = (TipperUpdate_t)(g_moduleBase + RVA_Tipper_Update);
     g_GluebieCtor = (Ctor3_t)(g_moduleBase + RVA_Gluebie_ctor);
     g_CatapultCtor = (Ctor3_t)(g_moduleBase + RVA_Catapult_ctor);
     g_MaceCtor = (Ctor3_t)(g_moduleBase + RVA_Mace_ctor);
+    g_MaceTowerCtor = (Ctor3_t)(g_moduleBase + 0x00038750);
+    g_TowerBoardCtor = (void *__thiscall (*)(void *, int))(g_moduleBase + 0x0001E340);
+    g_TowerRender = (void *__thiscall (*)(void *, int))(g_moduleBase + 0x0000DFA0);
     g_GlassLevelCtor = (Ctor3_t)(g_moduleBase + RVA_Glass_Level_ctor);
     g_TrapdoorCtor = (Ctor2_t)(g_moduleBase + RVA_Trapdoor_ctor);
     g_StandsCtor = (Stands_ctor_t)(g_moduleBase + RVA_Stands_ctor);
@@ -723,6 +1020,7 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     g_GearCtor = (Ctor7f_t)(g_moduleBase + RVA_Gear_ctor);
     g_PendulumCtor = (Ctor3f_t)(g_moduleBase + RVA_Pendulum_ctor);
     g_BreakBridgeCtor = (Ctor3f_t)(g_moduleBase + RVA_BreakBridge_ctor);
+    g_BreakBridgeBreak = (BreakBridge_Break_t)(g_moduleBase + RVA_BreakBridge_break);
     g_LevelFindObjectByName = (Level_FindObjectByName_t)(g_moduleBase + RVA_Level_FindObjectByName);
     g_SoundInitChannels = (Sound_InitChannels_t)(g_moduleBase + RVA_Sound_InitChannels);
 
@@ -796,6 +1094,7 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     g_PendulumAddIndex = (Pendulum_AddIndex_t)(g_moduleBase + RVA_Pendulum_AddIndex);
     g_ScoreObjectCtor = (ScoreObject_ctor_t)(g_moduleBase + RVA_ScoreObject_ctor);
     g_TimerDecrement = (Timer_Decrement_t)(g_moduleBase + RVA_Timer_Decrement);
+    g_ToobClampZoom = (ToobClampZoom_t)(g_moduleBase + RVA_ToobClampZoom);
     g_ArenaScoreParticleCtor = (ArenaScoreParticle_ctor_t)(g_moduleBase + RVA_ArenaScoreParticle_ctor);
     g_AthenaHashTableLookup = (AthenaHashTable_Lookup_t)(g_moduleBase + RVA_AthenaHashTable_Lookup);
     g_AthenaListContainsValue = (AthenaList_ContainsValue_t)(g_moduleBase + RVA_AthenaList_ContainsValue);
@@ -821,6 +1120,8 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     g_CPUIDRNG = (CPUID_RNG_Fn_t)(g_moduleBase + RVA_CPUID_RNG_Fn);
 
     DebugLog("Function pointers resolved");
+
+    /* DIAG probe removed v13.8b (crashed on load for user; in-race diag kept). */
 
     GetConfigPath();
     {
@@ -864,14 +1165,190 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     DebugLog("InstallHook done");
     InstallFlagRenderHook();
     DebugLog("InstallFlagRenderHook done");
-    DebugLog("=== PatchThread complete (v2 swirlfix) ===\n");
+    DebugLog("=== PatchThread complete ===\n");
     return 0;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * DETACH cleanup — restore every patch so an unload leaves a vanilla game.
+ * Verify-before-write everywhere: only touch sites that still point at us.
+ * No logging here (file I/O at detach is unsafe); failures are silent skips.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+static void RestoreVtablePatches(void) {
+    int i;
+    for (i = 1; i <= 15; i++) {
+        DWORD vtableAddr = g_levelVtables[i];
+        if (!vtableAddr) continue;
+        { MEMORY_BASIC_INFORMATION mbi; if (!VirtualQuery((void*)vtableAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (DWORD)mbi.BaseAddress + mbi.RegionSize < vtableAddr + 0x88) continue; }
+        DWORD oldProtect;
+        /* slot 1 */ {
+            DWORD *slot = (DWORD *)(vtableAddr + 0x04);
+            if (g_origUpdate[i] && *slot == (DWORD)&UniversalBoardUpdate) {
+                VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                *slot = (DWORD)g_origUpdate[i];
+                VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), slot, 4);
+            }
+        }
+        /* slot 19 */ {
+            DWORD *slot = (DWORD *)(vtableAddr + 0x4C);
+            if (g_origRaceState[i] && *slot == (DWORD)&UniversalRaceState) {
+                VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                *slot = (DWORD)g_origRaceState[i];
+                VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), slot, 4);
+            }
+        }
+        /* slot 29 */ {
+            DWORD *slot = (DWORD *)(vtableAddr + 0x74);
+            if (g_origDispatch[i] && *slot == (DWORD)&UniversalDispatchCollision) {
+                VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                *slot = (DWORD)g_origDispatch[i];
+                VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), slot, 4);
+            }
+        }
+        /* slot 33 */ {
+            DWORD *slot = (DWORD *)(vtableAddr + 0x84);
+            if (g_origCreate[i] && *slot == (DWORD)&UniversalCreateDynamicObjects) {
+                VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                *slot = (DWORD)g_origCreate[i];
+                VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), slot, 4);
+            }
+        }
+        /* slot 24 (only the 6 patched levels) */ {
+            int is_two_param = (i==2 || i==5 || i==10 || i==12 || i==13 || i==14);
+            if (is_two_param) {
+                DWORD *slot = (DWORD *)(vtableAddr + 0x60);
+                if (g_origRender[i] && *slot == (DWORD)&UniversalRender) {
+                    VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                    *slot = (DWORD)g_origRender[i];
+                    VirtualProtect(slot, 4, oldProtect, &oldProtect);
+                    FlushInstructionCache(GetCurrentProcess(), slot, 4);
+                }
+            }
+        }
+    }
+}
+
+static void RestoreAdvanceRaceHook(void) {
+    if (!g_moduleBase) return;
+    unsigned char *orig = (unsigned char *)(g_moduleBase + 0x00027080);
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(orig, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) goto freetrap;
+    if (IsBadReadPtr(orig, 5)) goto freetrap;
+    if (orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)&Hook_AdvanceRace) {
+            /* Known prologue (binary-verified): mov eax,fs:[0]. */
+            static const unsigned char prologue[6] = {0x64,0xA1,0x00,0x00,0x00,0x00};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 6, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, prologue, 6);
+                VirtualProtect(orig, 6, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 6);
+            }
+        }
+    }
+freetrap:
+    if (g_advanceTrampoline) { VirtualFree(g_advanceTrampoline, 0, MEM_RELEASE); g_advanceTrampoline = NULL; }
+    g_origAdvanceRace = NULL;
+}
+
+static void RestoreCtorHook(void) {
+    if (!g_moduleBase) return;
+    unsigned char *orig = (unsigned char *)(g_moduleBase + 0x000273E0);
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(orig, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) goto freetrap;
+    if (IsBadReadPtr(orig, 6)) goto freetrap;
+    if (orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)&Hook_UniversalConstructor) {
+            /* Known bytes (install-verified): FF 52 48 8B 4E 04. */
+            static const unsigned char orig6[6] = {0xFF,0x52,0x48,0x8B,0x4E,0x04};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 6, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, orig6, 6);
+                VirtualProtect(orig, 6, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 6);
+            }
+        }
+    }
+freetrap:
+    if (g_ctorTrampoline) { VirtualFree(g_ctorTrampoline, 0, MEM_RELEASE); g_ctorTrampoline = NULL; }
+}
+
+static void RestoreFileFallbackHook(void) {
+    HMODULE exe = GetModuleHandleA(NULL);
+    if (!exe || IsBadReadPtr(exe, 0x100)) return;
+    PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)exe;
+    if (dos->e_magic != 0x5A4D) return;
+    PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((char*)exe + dos->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(IMAGE_NT_HEADERS))) return;
+    if (nt->Signature != 0x00004550) return;
+    DWORD importRVA = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    if (!importRVA) return;
+    PIMAGE_IMPORT_DESCRIPTOR imp = (PIMAGE_IMPORT_DESCRIPTOR)((char*)exe + importRVA);
+    for (; imp->Name; imp++) {
+        char *dllName = (char*)exe + imp->Name;
+        if (!dllName || IsBadReadPtr(dllName, 8)) continue;
+        if (my_stricmp(dllName, "KERNEL32.dll") != 0 && my_stricmp(dllName, "kernel32.dll") != 0) continue;
+        PIMAGE_THUNK_DATA thunk = (PIMAGE_THUNK_DATA)((char*)exe + imp->FirstThunk);
+        PIMAGE_THUNK_DATA origThunk = (PIMAGE_THUNK_DATA)((char*)exe + imp->OriginalFirstThunk);
+        int useOrig = (imp->OriginalFirstThunk != 0);
+        for (; thunk->u1.Function; thunk++, origThunk++) {
+            PIMAGE_THUNK_DATA nameThunk = useOrig ? origThunk : thunk;
+            if (IMAGE_SNAP_BY_ORDINAL(nameThunk->u1.Ordinal)) continue;
+            PIMAGE_IMPORT_BY_NAME byName = (PIMAGE_IMPORT_BY_NAME)((char*)exe + nameThunk->u1.AddressOfData);
+            if (IsBadReadPtr(byName, 4)) continue;
+            char *funcName = (char*)byName->Name;
+            if (!funcName || IsBadReadPtr(funcName, 4)) continue;
+            DWORD oldProtect;
+            if (strcmp(funcName, "CreateFileA")==0 && g_origCreateFileA &&
+                thunk->u1.Function == (DWORD)Hook_CreateFileA) {
+                VirtualProtect(&thunk->u1.Function, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                thunk->u1.Function = (DWORD)g_origCreateFileA;
+                VirtualProtect(&thunk->u1.Function, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, 4);
+            } else if (strcmp(funcName, "CreateFileW")==0 && g_origCreateFileW &&
+                thunk->u1.Function == (DWORD)Hook_CreateFileW) {
+                VirtualProtect(&thunk->u1.Function, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+                thunk->u1.Function = (DWORD)g_origCreateFileW;
+                VirtualProtect(&thunk->u1.Function, 4, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, 4);
+            }
+        }
+    }
+    g_origCreateFileA = NULL;
+    g_origCreateFileW = NULL;
+}
+
+static void RestoreAllHooks(void) {
+    RestoreVtablePatches();
+    RestoreAdvanceRaceHook();
+    RestoreCtorHook();
+    RestoreFileFallbackHook();
+    RestoreFlagRenderHook();
+    RestoreBoardCtorHooks();
+    RestoreAllocSizes();
+    /* Drop ext bindings (heap dies with the process; tidy for FreeLibrary). */
+    { int i; for (i = 0; i < MAX_EXT_MAP; i++) {
+        if (g_extMap[i].ext) {
+            if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext))
+                HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
+        }
+        g_extMap[i].board = NULL; g_extMap[i].ext = NULL;
+        g_extMap[i].feat = 0; g_extMap[i].extSize = 0; g_extMap[i].boardSize = 0;
+    } }
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
         CreateThread(NULL, 0, PatchThread, NULL, 0, NULL);
+    } else if (fdwReason == DLL_PROCESS_DETACH) {
+        RestoreAllHooks();
     }
     return TRUE;
 }

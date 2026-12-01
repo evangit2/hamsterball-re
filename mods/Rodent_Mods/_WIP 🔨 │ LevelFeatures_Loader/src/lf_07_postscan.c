@@ -179,9 +179,15 @@ static void Magnifier_Build(void *board, void *ext) {
     DebugLog("Sky: magnifier built");
 }
 
+static void SkySceneTails(void *board, void *ext);
+static int g_skyFoundPillars = 0;
+float g_skyPillarPos[128 * 3];
+int g_skyPillarCount = 0;
 static void UniversalPostSetup(void *board) {
     void* ext = EnsureBoardExt(board);
     if (!ext) return;
+    /* Re-stamp content id: ext may have been reallocated after the ctor stamp. */
+    *(int *)((char *)ext + UNI_CONTENT_FILE) = g_loadingContentId;
     int level = GetCurrentLevel(board);
     if (level == 0) return;
 
@@ -227,7 +233,7 @@ static void UniversalPostSetup(void *board) {
      * so the vanilla timer-spawner never fires. Replicated dormant-faithful
      * here (flag=0); starting it (flag=1 at load, or wiring a custom E:
      * trigger to set it) is a gameplay call, not a fix. */
-    if (level == 9) {
+    if (level == 9 || ContentFileId(GetBoardExt(board)) == 9) {
         DWORD oddMW = *(DWORD *)((char *)board + BOARD_MESHWORLD);
         if (oddMW && !IsBadReadPtr((void *)oddMW, 0x430)) {
             const char *bbSlots[3] = { "LAUNCH01", "LAUNCH02", "LAUNCH03" };
@@ -258,6 +264,133 @@ static void UniversalPostSetup(void *board) {
      * above). Content-gated: no-op on levels without VAC-IN/MAGNIFYER S1s. */
     Vac_BuildTubes(board, ext);
     Magnifier_Build(board, ext);
+    /* Sky loader-tail replica (native 0x410900, content-13 only): hooks only
+     * (cloudscape lookup disabled 2026-11-16 — 0x4605E0 convention crashed
+     * postscan, aborting Sky load). Magnifier NOT replicated here
+     * (Magnifier_Build above covers it, mirrored to the native slot). */
+    /* Sky scene tails (hooks + cloudpos) run post-Setup (Step 6d, lf_08) —
+     * Board_Setup re-inits +0x4394 and would wipe pre-Setup hooks. */
+}
+
+/* Sky loader-tail replica (native 0x410900, disasm-verified).
+ * Registers PILLAR S1 refs into board+0x4394 via 0x453810 (native 0x410927:
+ * strncmp==0 falls through to the hook) and loads
+ * the CLOUDSCAPE mesh ref to board+0x4378. Runs once per Sky board. */
+/* Sky scene tails (native scene 0x410830/0x4109FE, post-Setup).
+ * Board_Setup re-inits +0x4394 (native setup does the same), so hooks set
+ * here would be wiped pre-Setup — this runs post-Setup like native scene. */
+static void SkySceneTails(void *board, void *ext) {
+    MEMORY_BASIC_INFORMATION mbi;
+    DWORD meshWorld, objDb, listHdr;
+    int iter, count, idx;
+    DWORD *array;
+    DWORD savedIter;
+    (void)ext;
+    { char sdbg[96]; wsprintfA(sdbg, "SKYREPLICA enter board=0x%08X", (DWORD)board); SkyDiag(sdbg); }
+    g_skyFoundPillars = 0;
+    g_skyPillarCount = 0;
+    if (!board) return;
+    meshWorld = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+    if (!meshWorld) return;
+    if (!VirtualQuery(meshWorld, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
+    objDb = *(DWORD *)((char *)meshWorld + 0x480);
+    if (!objDb) return;
+    if (!VirtualQuery((void*)objDb, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
+    if (!g_AthenaListGetIterator || !g_AthenaListGetSize) return;
+    if (!VirtualQuery((void*)(objDb + 0x894), &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
+    /* Hook registry must exist (native ctor inits board+0x4394 header). */
+    listHdr = *(DWORD *)((char *)board + 0x4394);
+    if (!listHdr) return;
+    iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
+    if (iter <0 || iter>16) return;
+    if (!VirtualQuery((void*)(objDb + 0x89C + iter*4), &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) return;
+    savedIter = *(DWORD*)(objDb + 0x89C + iter*4);
+    *(DWORD *)(objDb + 0x89C + iter*4) = 0;
+    if (!VirtualQuery((void*)(objDb + 0x898), &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) { *(DWORD*)(objDb + 0x89C + iter*4)=savedIter; return; }
+    count = *(int *)(objDb + 0x898);
+    if (count <=0 || count>8192) { *(DWORD*)(objDb + 0x89C + iter*4)=savedIter; return; }
+    if (!VirtualQuery((void*)(objDb + 0xCA0), &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) { *(DWORD*)(objDb + 0x89C + iter*4)=savedIter; return; }
+    array = *(DWORD **)(objDb + 0xCA0);
+    if (!array) { *(DWORD*)(objDb + 0x89C + iter*4)=savedIter; return; }
+    if (!VirtualQuery(array, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) { *(DWORD*)(objDb + 0x89C + iter*4)=savedIter; return; }
+    *(DWORD *)(objDb + 0x89C + iter*4) = 1;
+    {
+        /* NOTE: native +0x4394 hooks deliberately NOT replicated — Board_Setup
+         * re-inits the list and 0x453810 merges sublists (obj+4/obj+0x40C),
+         * not single items, so post-setup S1 objs corrupt it. Positions go
+         * to g_skyPillarPos instead; render draws from there. */
+        for (idx=0; idx<count; idx++) {
+            DWORD *obj = (DWORD *)array[idx];
+            char *name;
+            /* Native parity: scene walk STOPS at first null (0x4109F2 test +
+             * 0x4109F8 jne falls through to exit on null, does not skip).
+             * Skipping nulls renders S1s native never sees (wrong places). */
+            if (!obj) {
+                char ndbg[96]; wsprintfA(ndbg, "SKY-NULLSTOP idx=%d count=%d", idx, count);
+                SkyDiag(ndbg); break; }
+            if (!VirtualQuery(obj, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) continue;
+            name = *(char **)obj;
+            if (!name) continue;
+            if (!VirtualQuery(name, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) continue;
+            /* Native 0x410927-0x410944: hooks PILLAR refs into board+0x4394
+             * (strncmp==0 falls through to the hook); non-PILLAR refs go to
+             * the MAGNIFYER check or are skipped. Poles == PILLARs. */
+            if (my_strnicmp(name, "PILLAR", 6) != 0) continue;
+            g_skyFoundPillars++;
+            /* Store pos values (native +0x4394 hooks can't work here: Setup
+             * re-inits the list and 0x453810 merges sublists, not items).
+             * Render loop draws from this array instead. */
+            if (g_skyPillarCount < 128 && !IsBadReadPtr(obj, 16)) {
+                g_skyPillarPos[g_skyPillarCount * 3 + 0] = *(float *)((char *)obj + 4);
+                g_skyPillarPos[g_skyPillarCount * 3 + 1] = *(float *)((char *)obj + 8);
+                g_skyPillarPos[g_skyPillarCount * 3 + 2] = *(float *)((char *)obj + 12);
+                g_skyPillarCount++;
+            }
+        }
+    }
+    *(DWORD *)(objDb + 0x89C + iter*4)=savedIter;
+    { char sdbg[96]; wsprintfA(sdbg, "SKYREPLICA hooks done count=%d", count); SkyDiag(sdbg); }
+    { char hdbg[96];
+      wsprintfA(hdbg, "SKY-PILLARS stored=%d", g_skyPillarCount); SkyDiag(hdbg); }
+    /* CLOUDSCAPE mesh ref (native 0x4109FE-0x410A2C). Re-enabled 2026-11-21
+     * with exact native shape (the 2026-11-16 crash was MinGW __thiscall
+     * caller-cleanup vs native callee-clean ret $0xC). */
+    /* CLOUDSCAPE mesh ref (native 0x4109FE-0x410A2C, binary-verified):
+     * fills board+0x4378/7C/80 with the CLOUDSCAPE mesh node position.
+     * Without it the cloud sprite draws at (0,0,0) — a near white quad that
+     * reads as fog way too close. Native shape: ECX=meshWorld,
+     * push(0, "CLOUDSCAPE", outbuf), callee cleans 12 (ret $0xC).
+     * MinGW __thiscall is caller-clean (that mismatch was the 2026-11-16
+     * postscan crash), so hand-rolled asm with NO caller cleanup. */
+    if (!BoardHasOffset(board, 0x4378, 12)) { SkyDiag("SKY-CLOUDPOS nooff"); return; }
+    /* Native copies unconditionally (only skips if res==dest) — no
+     * nonzero guard (garbage denormals would falsely trip it). */
+    {
+        char outbuf[32];
+        void *res = 0;
+        const char *cname = "CLOUDSCAPE";
+        void *fn = (void *)(g_moduleBase + 0x605E0);
+        DWORD mw = meshWorld;
+        int k;
+        for (k = 0; k < 32; k++) outbuf[k] = 0;
+        __asm__ volatile (
+            "pushl $0\n\t"
+            "pushl %[name]\n\t"
+            "pushl %[out]\n\t"
+            "movl %[mw], %%ecx\n\t"
+            "call *%[fn]\n\t"
+            : "=a" (res)
+            : [mw] "r" (mw), [out] "r" (outbuf),
+              [name] "r" (cname), [fn] "r" (fn)
+            : "ecx", "edx", "memory");
+        if (res && res != (void *)((char *)board + 0x4378) &&
+            !IsBadReadPtr(res, 12)) {
+            *(DWORD *)((char *)board + 0x4378) = *(DWORD *)res;
+            *(DWORD *)((char *)board + 0x437C) = *((DWORD *)res + 1);
+            *(DWORD *)((char *)board + 0x4380) = *((DWORD *)res + 2);
+            SkyDiag("SKY-CLOUDPOS filled");
+        }
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -368,8 +501,12 @@ static void BuildCollisionFlags(void *board, void *ext) {
     /* Feature wiring (S1-driven, no level hardcode):
      * N:BUMPER presence => bumper-lit decay (render reads ext+UNI_BUMPER_LIT).
      * Without this FEAT_BUMPER_DECAY never sets and Beginner (native orig
-     * skipped in UniversalRaceState) loses decay entirely. */
-    if (*(BYTE*)((char*)ext + COLL_FLAG_BUMPER)) OrBoardFeat(board, FEAT_BUMPER_DECAY);
+     * skipped in UniversalRaceState) loses decay entirely.
+     * Content-10 (universal Toob) has no bumper S1s — its bumper slots are
+     * native-built — so the feat is set on native-built content-10 too. */
+    if (*(BYTE*)((char*)ext + COLL_FLAG_BUMPER) ||
+        (ContentFileId(ext) == 10 && *(int *)((char *)ext + UNI_NATIVE_CTOR)))
+        OrBoardFeat(board, FEAT_BUMPER_DECAY);
     { char dbg[96]; int cnt=0; for(int i=0;i<COLL_FLAG_COUNT;i++) if(*(BYTE*)((char*)ext+OFF_COLLISION_FLAGS+i)) cnt++; wsprintfA(dbg,"BuildCollisionFlags: %d/%d enabled",cnt,COLL_FLAG_COUNT); DebugLog(dbg); }
 }
 
@@ -411,27 +548,45 @@ static void ScanS1AndAutoEnable(void *board, void *ext, void *meshWorld) {
         if (!name) continue;
         if (!VirtualQuery(name, &mbi, sizeof(mbi)) || mbi.State!=MEM_COMMIT) continue;
         // name is S1 ref string, e.g. "Levels\\Level3-WaterWheel" or "BRIDGE" etc.
+        /* S1REF census (object audit 2026-10-24): log every S1 ref name so
+         * the log holds the EXPECTED object set (compare vs CREATE census). */
+        {
+            char s1dbg[128];
+            wsprintfA(s1dbg, "S1REF: '%.80s'", name);
+            DebugLog(s1dbg);
+        }
         // Phase1 full registry: every S1 prefix auto-enables its feat / ensures mesh
-        if (my_strnicmp(name, "BRIDGE", 6)==0 || my_strnicmp(name, "BBRIDGE", 7)==0) {
+        /* Drawbridge-anim flag is presence-set by S1Inventory (digit suffix
+         * = spinner via the kind codec, never a slot check). Deck-deck
+         * only: BBRIDGE halves are native-driven via board+0x5418/0x541C
+         * and must NOT arm the shared-deck feature (its pivot belongs to
+         * the S1 BRIDGE deck mirror, absent here). */
+        if (S1KindFor(name) == K_BRIDGE) {
             OrBoardFeat(board, FEAT_BRIDGE_ANIM);
         }
         if (my_strnicmp(name, "WATERWHEEL", 10)==0 || my_strnicmp(name, "WHEELEMBED", 10)==0 || my_strnicmp(name, "SWIRL", 5)==0 || my_strnicmp(name, "TarBubble", 9)==0 || my_strnicmp(name, "GLUEBIE", 7)==0 || my_strnicmp(name, "TIPPER", 6)==0) {
             OrBoardFeat(board, FEAT_SWIRL);
         }
-        if (my_strnicmp(name, "WINDMILL", 8)==0 || my_strnicmp(name, "CHOMPER", 7)==0 || my_strnicmp(name, "TURRET", 6)==0 || my_strnicmp(name, "CATAPULT", 8)==0 || my_strnicmp(name, "MACE", 4)==0 || my_strnicmp(name, "DRAWBRIDGE", 10)==0 || my_strnicmp(name, "TRAPDOOR", 8)==0) {
+        if (my_strnicmp(name, "WINDMILL", 8)==0 || my_strnicmp(name, "CHOMPER", 7)==0) {
+            /* v13.26: ONLY the objects Feature_Windmill actually drives.
+             * TURRET/CATAPULT/MACE/DRAWBRIDGE/TRAPDOOR were legacy Tower-family
+             * lump-ins — the function reads nothing they own, and arming the
+             * feat on Catapult levels fed the windmill fall-through (v13.25).
+             * Load-path safety for the whole family lives in BoardMeshOrZero
+             * (native-ctor check), not in this bit. */
             OrBoardFeat(board, FEAT_WINDMILL);
         }
         if (my_strnicmp(name, "WOBBLY", 6)==0 || my_strnicmp(name, "WAVY", 4)==0) {
             // Wobbly family — no feat flag but S1 presence proves level intent
         }
-        if (my_strnicmp(name, "POPCYLINDER", 11)==0 || my_strnicmp(name, "POPDOOR", 7)==0 || my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
+        if (my_strnicmp(name, "POPCYLINDER", 11)==0 || my_strnicmp(name, "BONKCYLINDER", 12)==0 || my_strnicmp(name, "POPDOOR", 7)==0 || my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
             OrBoardFeat(board, FEAT_SKY_POPCYL);
         }
         if (my_strnicmp(name, "BONK", 4)==0 || my_strnicmp(name, "FAN", 3)==0 || my_strnicmp(name, "SAWBLADE", 8)==0 || my_strnicmp(name, "BELL", 4)==0 || my_strnicmp(name, "JUDGE", 5)==0 || my_strnicmp(name, "SPINNER", 7)==0 || my_strnicmp(name, "LOOPER", 6)==0 || my_strnicmp(name, "GEAR", 4)==0 || my_strnicmp(name, "PENDULUM", 8)==0 || my_strnicmp(name, "ROTATOR", 7)==0) {
             // Expert/Impossible family — handled via S1Ensure* in CreateDynamicObjects
         }
         if (my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
-            S1EnsureSprite(board, ext, REND_SKY_SPRITE, "Textures\\Clouds.png");
+            S1EnsureSprite(board, ext, REND_SKY_SPRITE, "textures\\clouds.png");
         }
         // Option B: every N:/E: S1 ref auto-enables its collision event for this board
         if ((name[0]=='N' || name[0]=='E') && name[1]==':') {
@@ -486,6 +641,460 @@ static void ScanFileForCollisions(void *board, void *ext, const char *filePath) 
     }
     HeapFree(GetProcessHeap(),0,buf);
     if (added) { char lg[320]; wsprintfA(lg, "FileScan: '%s' +%d N:/E:", filePath, added); DebugLog(lg); }
+}
+
+/* E:BRANCH(B) trigger-quad locator (proximity driver for boards whose
+ * dispatcher touches never arrive — native-ctor fast path bypass).
+ * Byte-scans the level file for the E:BRANCH(B) geom record, reads its
+ * strip vrefs, resolves world verts via the live S5 array, stores the
+ * AABB in ext. Runs once per level load; per-frame test is a cheap AABB. */
+static void ParseBranchQuad(void *board, void *ext, void *meshWorld, const char *meshPath) {
+    *(DWORD *)((char *)ext + OFF_BRANCH_QUAD_VALID) = 0;
+    if (!board || !ext || !meshWorld || !meshPath || !meshPath[0]) return;
+    /* No S1 gate: stock Toob carries E:BRANCH(B) as S6 geometry with no S1,
+     * so an S1-derived flag would stay 0 forever. S6 presence IS the feature
+     * presence — set COLL_FLAG_BRANCH when the record is found below. */
+    /* resolve S5 vertex array: meshWorld+0x480 (objDb) -> +0x440 (verts) */
+    DWORD objDb = *(DWORD *)((char *)meshWorld + 0x480);
+    if (!objDb || IsBadReadPtr((void *)objDb, 0x444)) return;
+    float *verts = *(float **)(objDb + 0x440);
+    if (!verts || IsBadReadPtr(verts, 12)) return;
+    /* read file (try as-is, then + .MESHWORLD) */
+    char *buf = NULL; DWORD fsize = 0;
+    {
+        HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        char withExt[MAX_PATH];
+        if (h == INVALID_HANDLE_VALUE && strlen(meshPath) + 10 < MAX_PATH) {
+            strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
+            h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+        if (h == INVALID_HANDLE_VALUE) return;
+        fsize = GetFileSize(h, NULL);
+        if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x500000) { CloseHandle(h); return; }
+        buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
+        if (!buf) { CloseHandle(h); return; }
+        DWORD br = 0;
+        if (!ReadFile(h, buf, fsize, &br, NULL) || br != fsize) { HeapFree(GetProcessHeap(), 0, buf); CloseHandle(h); return; }
+        CloseHandle(h);
+    }
+    /* scan for the E:BRANCH(B) record */
+    static const char tag[] = "E:BRANCH(B)";
+    DWORD i;
+    int found = 0;
+    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (i = 0; i + 12 < fsize && !found; i++) {
+        int k;
+        for (k = 0; k < 11; k++) if (buf[i+k] != tag[k]) break;
+        if (k != 11 || buf[i+11] != 0) continue;
+        /* verify namelen prefix */
+        if (i < 4) continue;
+        int nlen = *(int *)(buf + i - 4);
+        if (nlen != 12) continue;
+        DWORD q = i + 12;
+        if (q + 80 > fsize) continue;
+        q += 72; /* material */
+        int has_tex = *(int *)(buf + q); q += 4;
+        if (has_tex != 0 && has_tex != 1) continue;
+        if (has_tex) {
+            if (q + 4 > fsize) continue;
+            int sl = *(int *)(buf + q); q += 4;
+            if (sl < 1 || sl > 256 || q + (DWORD)sl > fsize) continue;
+            q += sl;
+        }
+        if (q + 4 > fsize) continue;
+        int sc = *(int *)(buf + q); q += 4;
+        if (sc < 1 || sc > 8) continue;
+        if (q + (DWORD)sc * 8 > fsize) continue;
+        /* read strips -> verts -> AABB */
+        int s, ok = 0;
+        for (s = 0; s < sc; s++) {
+            int tri = *(int *)(buf + q); int vref = *(int *)(buf + q + 4); q += 8;
+            if (tri < 1 || tri > 10000 || vref < 0 || vref > 2000000) break;
+            int v;
+            for (v = 0; v < tri + 2; v++) {
+                float *vp;
+                if (IsBadReadPtr(verts + (vref + v) * 8, 32)) break;
+                vp = verts + (vref + v) * 8;
+                if (vp[0] != vp[0] || vp[1] != vp[1] || vp[2] != vp[2]) break;
+                if (vp[0] > 2e6f || vp[0] < -2e6f || vp[1] > 2e6f || vp[1] < -2e6f || vp[2] > 2e6f || vp[2] < -2e6f) break;
+                if (vp[0] < mn[0]) mn[0] = vp[0];
+                if (vp[1] < mn[1]) mn[1] = vp[1];
+                if (vp[2] < mn[2]) mn[2] = vp[2];
+                if (vp[0] > mx[0]) mx[0] = vp[0];
+                if (vp[1] > mx[1]) mx[1] = vp[1];
+                if (vp[2] > mx[2]) mx[2] = vp[2];
+                ok++;
+            }
+        }
+        if (ok >= 3 && mx[0]-mn[0] > 1 && mx[1]-mn[1] > 1) {
+            float *dmin = (float *)((char *)ext + OFF_BRANCH_QUAD_MIN);
+            float *dmax = (float *)((char *)ext + OFF_BRANCH_QUAD_MAX);
+            dmin[0]=mn[0]; dmin[1]=mn[1]; dmin[2]=mn[2];
+            dmax[0]=mx[0]; dmax[1]=mx[1]; dmax[2]=mx[2];
+            *(DWORD *)((char *)ext + OFF_BRANCH_QUAD_VALID) = 1;
+            *(BYTE *)((char *)ext + COLL_FLAG_BRANCH) = 1;
+            found = 1;
+            { char lg[160]; wsprintfA(lg, "BRANCHQUAD min=(%d,%d,%d) max=(%d,%d,%d)",
+                (int)mn[0], (int)mn[1], (int)mn[2], (int)mx[0], (int)mx[1], (int)mx[2]); ToobDiag(lg); }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+}
+/* E:ALERTSAW3 presence (S6-driven, no S1 needed): stock/custom files carry
+ * saw triggers as S6 geometry without S1s (same disease as E:BRANCH(B)).
+ * Sets COLL_FLAG_ALERTSAW3 when the record exists; absence leaves the
+ * S1-derived flag untouched. Tag-only scan (no verts needed). */
+static void ParseAlertSaw3Presence(void *board, void *ext, const char *meshPath) {
+    if (!board || !ext || !meshPath || !meshPath[0]) return;
+    if (*(BYTE *)((char *)ext + COLL_FLAG_ALERTSAW3)) return;
+    {
+        char withExt[MAX_PATH];
+        HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE && strlen(meshPath) + 10 < MAX_PATH) {
+            strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
+            h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD fsize = GetFileSize(h, NULL);
+            if (fsize != 0 && fsize != (DWORD)-1 && fsize <= 0x500000) {
+                char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
+                if (buf) {
+                    DWORD br = 0;
+                    if (ReadFile(h, buf, fsize, &br, NULL) && br == fsize) {
+                        static const char tag[] = "E:ALERTSAW3";
+                        DWORD i;
+                        for (i = 0; i + 12 < fsize; i++) {
+                            int k;
+                            for (k = 0; k < 11; k++) if (buf[i+k] != tag[k]) break;
+                            if (k == 11 && buf[i+11] == 0) {
+                                *(BYTE *)((char *)ext + COLL_FLAG_ALERTSAW3) = 1;
+                                break;
+                            }
+                        }
+                    }
+                    HeapFree(GetProcessHeap(), 0, buf);
+                }
+            }
+            CloseHandle(h);
+        }
+    }
+}
+/* Glass smasher DAT floats (native create 0x40AD80 replica at load).
+ * Native S1 create for SMASHER1/2 copies the S1 DAT pos to board+0x436C
+ * (+0x4378) and zeroes +0x4384/+0x438C (-90.0f/+0x4388 for smasher2) — the
+ * pane render (slot-24) positions the reflective finish from these. The
+ * universal S1-SMASHER mirror never fires (the native scene consumes the
+ * SMASHER S1s itself via its 2 op_news), so the board kept the init zeros
+ * and the finish drew degenerate at the origin: panes visible, no
+ * reflection. Fill from the file S1 here (load-time, after init zeroing).
+ * REND_GLASS ext offsets filled too (mirror parity). */
+static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld) {
+    float p[3];
+    if (!board || !ext || !meshWorld) return;
+    if (FindS1Position(meshWorld, "SMASHER1", p)) {
+        if (BoardHasOffset(board, 0x436C, 16)) {
+            *(float *)((char *)board + 0x436C) = p[0];
+            *(float *)((char *)board + 0x4370) = p[1];
+            *(float *)((char *)board + 0x4374) = p[2];
+            *(DWORD *)((char *)board + 0x4384) = 0;
+        }
+        if (BoardHasOffset(board, 0x438C, 1)) *(BYTE *)((char *)board + 0x438C) = 0;
+        if (ExtHasOffset(ext, REND_GLASS_S1_X, 12)) {
+            *(float *)((char *)ext + REND_GLASS_S1_X) = p[0];
+            *(float *)((char *)ext + REND_GLASS_S1_Y) = p[1];
+            *(float *)((char *)ext + REND_GLASS_S1_Z) = p[2];
+        }
+        if (ExtHasOffset(ext, REND_GLASS_TRANSP1, 4))
+            *(DWORD *)((char *)ext + REND_GLASS_TRANSP1) = 0;
+        if (ExtHasOffset(ext, REND_GLASS_FLAG1, 1))
+            *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
+    }
+    if (FindS1Position(meshWorld, "SMASHER2", p)) {
+        if (BoardHasOffset(board, 0x4378, 16)) {
+            *(float *)((char *)board + 0x4378) = p[0];
+            *(float *)((char *)board + 0x437C) = p[1];
+            *(float *)((char *)board + 0x4380) = p[2];
+            *(float *)((char *)board + 0x4388) = -90.0f;
+        }
+        if (BoardHasOffset(board, 0x438D, 1)) *(BYTE *)((char *)board + 0x438D) = 0;
+        if (ExtHasOffset(ext, REND_GLASS_S2_X, 12)) {
+            *(float *)((char *)ext + REND_GLASS_S2_X) = p[0];
+            *(float *)((char *)ext + REND_GLASS_S2_Y) = p[1];
+            *(float *)((char *)ext + REND_GLASS_S2_Z) = p[2];
+        }
+        if (ExtHasOffset(ext, REND_GLASS_TRANSP2, 4))
+            *(DWORD *)((char *)ext + REND_GLASS_TRANSP2) = 0xC2B40000;
+        if (ExtHasOffset(ext, REND_GLASS_FLAG2, 1))
+            *(char *)((char *)ext + REND_GLASS_FLAG2) = 0;
+    }
+}
+/* Glass triggers presence (S6-driven, no S1 needed): stock Glass carries
+ * N:GLASS + N:TENBONUS1/2 as S6 quads with SMASHER1/2 S1s only, so the
+ * S1-derived flags stay 0 forever and the smashers never smash (same
+ * disease as E:BRANCH(B)). Tag scan sets all three flags. */
+static void ParseGlassPresence(void *board, void *ext, const char *meshPath) {
+    if (!board || !ext || !meshPath || !meshPath[0]) return;
+    if (*(BYTE *)((char *)ext + COLL_FLAG_GLASS) &&
+        *(BYTE *)((char *)ext + COLL_FLAG_TENBONUS1) &&
+        *(BYTE *)((char *)ext + COLL_FLAG_TENBONUS2)) return;
+    {
+        char withExt[MAX_PATH];
+        HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE && strlen(meshPath) + 10 < MAX_PATH) {
+            strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
+            h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD fsize = GetFileSize(h, NULL);
+            if (fsize != 0 && fsize != (DWORD)-1 && fsize <= 0x500000) {
+                char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
+                if (buf) {
+                    DWORD br = 0;
+                    if (ReadFile(h, buf, fsize, &br, NULL) && br == fsize) {
+                        static const char t1[] = "N:TENBONUS1";
+                        static const char t2[] = "N:TENBONUS2";
+                        static const char tg[] = "N:GLASS";
+                        DWORD i;
+                        for (i = 0; i + 12 < fsize; i++) {
+                            int k;
+                            for (k = 0; k < 11; k++) if (buf[i+k] != t1[k]) break;
+                            if (k == 11 && buf[i+11] == 0)
+                                *(BYTE *)((char *)ext + COLL_FLAG_TENBONUS1) = 1;
+                            for (k = 0; k < 11; k++) if (buf[i+k] != t2[k]) break;
+                            if (k == 11 && buf[i+11] == 0)
+                                *(BYTE *)((char *)ext + COLL_FLAG_TENBONUS2) = 1;
+                            for (k = 0; k < 7; k++) if (buf[i+k] != tg[k]) break;
+                            if (k == 7 && buf[i+7] == 0)
+                                *(BYTE *)((char *)ext + COLL_FLAG_GLASS) = 1;
+                        }
+                    }
+                    HeapFree(GetProcessHeap(), 0, buf);
+                }
+            }
+            CloseHandle(h);
+        }
+    }
+}
+/* Master hammer triggers (E:CALLHAMMER/E:HAMMERCHASE) quad parser for the
+ * proximity driver. Same record walk as ParseBranchQuad (S6 geom record ->
+ * strips -> vrefs -> live S5 verts -> AABB). The dispatcher touch path for
+ * S6 trigger volumes never arrives post-load (only the load-time initial
+ * sweep dispatches), so without this the bonk popup/chase never fires and
+ * the bridge never breaks. Runs once per level load; per-frame test is a
+ * cheap AABB entry check. */
+static void ParseOneHammerQuad(void *board, void *ext, float *verts, char *buf, DWORD fsize,
+                               const char *tag, int taglen, int nlen, int occur,
+                               DWORD minOff, DWORD maxOff, DWORD validBit, const char *diagTag) {
+    DWORD i;
+    int found = 0, seen = 0;
+    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (i = 0; i + (DWORD)taglen + 1 < fsize && !found; i++) {
+        int k;
+        for (k = 0; k < taglen; k++) if (buf[i+k] != tag[k]) break;
+        if (k != taglen || buf[i+taglen] != 0) continue;
+        if (i < 4) continue;
+        int rnlen = *(int *)(buf + i - 4);
+        if (rnlen != nlen) continue;
+        mn[0]=mn[1]=mn[2]=1e30f; mx[0]=mx[1]=mx[2]=-1e30f; /* per-record reset */
+        DWORD q = i + (DWORD)nlen;
+        if (q + 80 > fsize) continue;
+        q += 72; /* material */
+        int has_tex = *(int *)(buf + q); q += 4;
+        if (has_tex != 0 && has_tex != 1) continue;
+        if (has_tex) {
+            if (q + 4 > fsize) continue;
+            int sl = *(int *)(buf + q); q += 4;
+            if (sl < 1 || sl > 256 || q + (DWORD)sl > fsize) continue;
+            q += sl;
+        }
+        if (q + 4 > fsize) continue;
+        int sc = *(int *)(buf + q); q += 4;
+        if (sc < 1 || sc > 8) continue;
+        if (q + (DWORD)sc * 8 > fsize) continue;
+        int s, ok = 0;
+        for (s = 0; s < sc; s++) {
+            int tri = *(int *)(buf + q); int vref = *(int *)(buf + q + 4); q += 8;
+            if (tri < 1 || tri > 10000 || vref < 0 || vref > 2000000) break;
+            int v;
+            for (v = 0; v < tri + 2; v++) {
+                float *vp;
+                if (IsBadReadPtr(verts + (vref + v) * 8, 32)) break;
+                vp = verts + (vref + v) * 8;
+                if (vp[0] != vp[0] || vp[1] != vp[1] || vp[2] != vp[2]) break;
+                if (vp[0] > 2e6f || vp[0] < -2e6f || vp[1] > 2e6f || vp[1] < -2e6f || vp[2] > 2e6f || vp[2] < -2e6f) break;
+                if (vp[0] < mn[0]) mn[0] = vp[0];
+                if (vp[1] < mn[1]) mn[1] = vp[1];
+                if (vp[2] < mn[2]) mn[2] = vp[2];
+                if (vp[0] > mx[0]) mx[0] = vp[0];
+                if (vp[1] > mx[1]) mx[1] = vp[1];
+                if (vp[2] > mx[2]) mx[2] = vp[2];
+                ok++;
+            }
+        }
+        if (ok >= 3) {
+            int dx = (mx[0]-mn[0] > 1), dy = (mx[1]-mn[1] > 1), dz = (mx[2]-mn[2] > 1);
+            if (dx+dy+dz < 2) continue; /* need a real plane/volume, any orientation */
+            if (seen < occur) { seen++; continue; } /* not the Nth occurrence yet */
+            float *dmin = (float *)((char *)ext + minOff);
+            float *dmax = (float *)((char *)ext + maxOff);
+            dmin[0]=mn[0]; dmin[1]=mn[1]; dmin[2]=mn[2];
+            dmax[0]=mx[0]; dmax[1]=mx[1]; dmax[2]=mx[2];
+            *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_VALID) |= validBit;
+            *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_STATE) |= validBit; /* armed */
+            found = 1;
+            { char lg[160]; wsprintfA(lg, "%s min=(%d,%d,%d) max=(%d,%d,%d)",
+                diagTag, (int)mn[0], (int)mn[1], (int)mn[2], (int)mx[0], (int)mx[1], (int)mx[2]); ToobDiag(lg); }
+        }
+    }
+}
+static void ParseHammerQuads(void *board, void *ext, void *meshWorld, const char *meshPath) {
+    *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_VALID) = 0;
+    *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_STATE) = 0;
+    if (!board || !ext || !meshWorld || !meshPath || !meshPath[0]) return;
+    if (!(*(BYTE *)((char *)ext + COLL_FLAG_CALLHAMMER)) && !(*(BYTE *)((char *)ext + COLL_FLAG_HAMMERCHASE))) return;
+    DWORD objDb = *(DWORD *)((char *)meshWorld + 0x480);
+    if (!objDb || IsBadReadPtr((void *)objDb, 0x444)) return;
+    float *verts = *(float **)(objDb + 0x440);
+    if (!verts || IsBadReadPtr(verts, 12)) return;
+    char *buf = NULL; DWORD fsize = 0;
+    {
+        HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        char withExt[MAX_PATH];
+        if (h == INVALID_HANDLE_VALUE && strlen(meshPath) + 10 < MAX_PATH) {
+            strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
+            h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+        if (h == INVALID_HANDLE_VALUE) return;
+        fsize = GetFileSize(h, NULL);
+        if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x500000) { CloseHandle(h); return; }
+        buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
+        if (!buf) { CloseHandle(h); return; }
+        DWORD br = 0;
+        if (!ReadFile(h, buf, fsize, &br, NULL) || br != fsize) { HeapFree(GetProcessHeap(), 0, buf); CloseHandle(h); return; }
+        CloseHandle(h);
+    }
+    if (*(BYTE *)((char *)ext + COLL_FLAG_CALLHAMMER))
+        ParseOneHammerQuad(board, ext, verts, buf, fsize, "E:CALLHAMMER", 12, 13, 0,
+                           OFF_CALLHAMMER_MIN, OFF_CALLHAMMER_MAX, 1, "HAMMERQUAD-CALL");
+    if (*(BYTE *)((char *)ext + COLL_FLAG_HAMMERCHASE)) {
+        ParseOneHammerQuad(board, ext, verts, buf, fsize, "E:HAMMERCHASE", 13, 14, 0,
+                           OFF_HAMMERCHASE_MIN, OFF_HAMMERCHASE_MAX, 2, "HAMMERQUAD-CHASE");
+        ParseOneHammerQuad(board, ext, verts, buf, fsize, "E:HAMMERCHASE", 13, 14, 1,
+                           OFF_HAMMERCHASE2_MIN, OFF_HAMMERCHASE2_MAX, 4, "HAMMERQUAD-CHASE2");
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+}
+/* Odd gravity zones (E:GRAVITY<TYPE>X</TYPE> volumes, any suffix) for the
+ * proximity driver. Same dead-touch disease as the hammer triggers: S6
+ * volume touches never arrive post-load, so gravity never flips. Parses
+ * every E:GRAVITY* record (up to 16): AABB via strips + live S5, type from
+ * the inline <TYPE> tag. Per-frame apply is idempotent (latching, like
+ * the native touch), so no edge state needed. */
+static void ParseGravityZones(void *board, void *ext, void *meshWorld, const char *meshPath) {
+    *(DWORD *)((char *)ext + OFF_GRAV_ZONE_COUNT) = 0;
+    if (!board || !ext || !meshWorld || !meshPath || !meshPath[0]) return;
+    if (!(*(BYTE *)((char *)ext + COLL_FLAG_GRAVITY))) return;
+    DWORD objDb = *(DWORD *)((char *)meshWorld + 0x480);
+    if (!objDb || IsBadReadPtr((void *)objDb, 0x444)) return;
+    float *verts = *(float **)(objDb + 0x440);
+    if (!verts || IsBadReadPtr(verts, 12)) return;
+    char *buf = NULL; DWORD fsize = 0;
+    {
+        HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        char withExt[MAX_PATH];
+        if (h == INVALID_HANDLE_VALUE && strlen(meshPath) + 10 < MAX_PATH) {
+            strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
+            h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+        if (h == INVALID_HANDLE_VALUE) return;
+        fsize = GetFileSize(h, NULL);
+        if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x500000) { CloseHandle(h); return; }
+        buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
+        if (!buf) { CloseHandle(h); return; }
+        DWORD br = 0;
+        if (!ReadFile(h, buf, fsize, &br, NULL) || br != fsize) { HeapFree(GetProcessHeap(), 0, buf); CloseHandle(h); return; }
+        CloseHandle(h);
+    }
+    {
+        static const char prefix[] = "E:GRAVITY";
+        DWORD i;
+        int count = 0;
+        for (i = 0; i + 10 < fsize && count < 16; i++) {
+            int k;
+            for (k = 0; k < 9; k++) if (buf[i+k] != prefix[k]) break;
+            if (k != 9) continue;
+            /* record name runs to NUL (bounded, in-file); verify file nlen */
+            int nl = 0;
+            while (nl < 64 && i + (DWORD)nl < fsize && buf[i+nl]) nl++;
+            if (nl < 10 || nl > 63 || i + (DWORD)nl >= fsize || buf[i+nl] != 0) continue;
+            if (i < 4) continue;
+            if (*(int *)(buf + i - 4) != nl + 1) continue;
+            /* type from inline <TYPE> tag */
+            int type = -1, t;
+            for (t = 9; t + 8 < nl; t++) {
+                if (buf[i+t]=='<' && buf[i+t+1]=='T' && buf[i+t+2]=='Y' && buf[i+t+3]=='P' &&
+                    buf[i+t+4]=='E' && buf[i+t+5]=='>') {
+                    char *tv = buf + i + t + 6;
+                    if (tv[0]=='N') type = 0;        /* NORMAL */
+                    else if (tv[0]=='X' && tv[1]=='<') type = 1;
+                    else if (tv[0]=='Z' && tv[1]=='<') type = 2;
+                    break;
+                }
+            }
+            if (type < 0) continue;
+            DWORD q = i + (DWORD)(nl + 1);
+            if (q + 80 > fsize) continue;
+            q += 72; /* material */
+            int has_tex = *(int *)(buf + q); q += 4;
+            if (has_tex != 0 && has_tex != 1) continue;
+            if (has_tex) {
+                if (q + 4 > fsize) continue;
+                int sl = *(int *)(buf + q); q += 4;
+                if (sl < 1 || sl > 256 || q + (DWORD)sl > fsize) continue;
+                q += sl;
+            }
+            if (q + 4 > fsize) continue;
+            int sc = *(int *)(buf + q); q += 4;
+            if (sc < 1 || sc > 8) continue;
+            if (q + (DWORD)sc * 8 > fsize) continue;
+            float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+            int s, ok = 0, bad = 0;
+            for (s = 0; s < sc && !bad; s++) {
+                int tri = *(int *)(buf + q); int vref = *(int *)(buf + q + 4); q += 8;
+                if (tri < 1 || tri > 10000 || vref < 0 || vref > 2000000) { bad = 1; break; }
+                int v;
+                for (v = 0; v < tri + 2; v++) {
+                    float *vp;
+                    if (IsBadReadPtr(verts + (vref + v) * 8, 32)) { bad = 1; break; }
+                    vp = verts + (vref + v) * 8;
+                    if (vp[0] != vp[0] || vp[1] != vp[1] || vp[2] != vp[2]) { bad = 1; break; }
+                    if (vp[0] > 2e6f || vp[0] < -2e6f || vp[1] > 2e6f || vp[1] < -2e6f || vp[2] > 2e6f || vp[2] < -2e6f) { bad = 1; break; }
+                    if (vp[0] < mn[0]) mn[0] = vp[0];
+                    if (vp[1] < mn[1]) mn[1] = vp[1];
+                    if (vp[2] < mn[2]) mn[2] = vp[2];
+                    if (vp[0] > mx[0]) mx[0] = vp[0];
+                    if (vp[1] > mx[1]) mx[1] = vp[1];
+                    if (vp[2] > mx[2]) mx[2] = vp[2];
+                    ok++;
+                }
+            }
+            if (!bad && ok >= 3) {
+                int dx = (mx[0]-mn[0] > 1), dy = (mx[1]-mn[1] > 1), dz = (mx[2]-mn[2] > 1);
+                if (dx+dy+dz >= 2) {
+                    char *slot = (char *)ext + OFF_GRAV_ZONES + count * 28;
+                    ((float *)slot)[0]=mn[0]; ((float *)slot)[1]=mn[1]; ((float *)slot)[2]=mn[2];
+                    ((float *)slot)[3]=mx[0]; ((float *)slot)[4]=mx[1]; ((float *)slot)[5]=mx[2];
+                    *(int *)(slot + 24) = type;
+                    count++;
+                    { char lg[160]; wsprintfA(lg, "GRAVZONE t=%d min=(%d,%d,%d)",
+                        type, (int)mn[0], (int)mn[1], (int)mn[2]); ToobDiag(lg); }
+                }
+            }
+            i += (DWORD)nl; /* skip past this record */
+        }
+        *(DWORD *)((char *)ext + OFF_GRAV_ZONE_COUNT) = count;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
 }
 // Targeted scan: only scan mesh files actually referenced by S1 (not whole folder wildcard).
 // Prevents hitch from scanning 30+ files every level load. Falls back to basePath file.
@@ -543,12 +1152,12 @@ static void ScanS1ReferencedMeshesForCollisions(void *board, void *ext, void *me
              * contain zero Levels\\ path strings). Fall back to the known owner file. */
             static const char *s_subMeshFallback =
                 "CATAPULT\0Levels\\Level4-Catapult\0" "MACE\0Levels\\Level4-Mace\0" "DRAWBRIDGE\0Levels\\Level4-Drawbridge\0" "WINDMILL\0Levels\\Level4-Windmill\0"
-                "TRAPDOOR\0Levels\\Level9-TrapDoor\0" "TURRET\0Levels\\Level4-Turret\0" "CHOMPER\0Meshes\\Chomper\0" "TIPPER\0Levels\\Level3-Tipper\0"
+                "TRAPDOOR\0Levels\\Level4-Trapdoor1\0" "TURRET\0Levels\\Level4-Turret\0" "CHOMPER\0Meshes\\Chomper\0" "TIPPER\0Levels\\Level3-Tipper\0"
                 "GLUEBIE\0Levels\\Level3-Gluebie\0" "SWIRL\0Levels\\Level3-Swirl\0" "WATERWHEEL\0Levels\\Level3-WaterWheel\0" "WHEELEMBED\0Levels\\Level3-WaterWheel\0"
                 "SAWBRIDGE\0Levels\\Level2-Bridge\0" "SAW\0Levels\\Level8-Saw\0" "BBRIDGE\0Levels\\Level10-Bridge1\0" "SPINNY\0Levels\\Level8-Spinny\0"
                 "SAW\0Levels\\Level8-Saw\0" "FALLOUT\0Levels\\Level8-Fallout\0" "BLOCKDAWG\0Levels\\Level8-BlockDawg1\0" "LIFTER\0Levels\\LevelUp-Lifter\0"
                 "DROPPER\0Levels\\LevelUp-Lifter\0" "SPEEDCYLINDER\0Levels\\LevelUp-SpeedCylinder\0" "TIMEBUTTON\0Levels\\LevelUp-Button\0" "NEONPLATFORM\0Levels\\LevelDark-NeonPlatform\0"
-                "DFLOOR\0Levels\\LevelDark-DFloor1\0" "TRODE\0Levels\\LevelDark-Trode\0" "POPCYLINDER\0Levels\\Level9-PopCylinder1\0" "POPDOOR\0Levels\\Level9-TrapDoor\0"
+                "DFLOOR\0Levels\\LevelDark-DFloor1\0" "TRODE\0Levels\\LevelDark-Trode\0" "POPCYLINDER\0Levels\\Level9-PopCylinder1\0" "BONKCYLINDER\0Levels\\Level9-PopCylinder1\0"
                 "CLOUDSCAPE\0Levels\\Level9-PopCylinder1\0" "WOBBLY\0Levels\\Level7-Wobbly1\0" "WAVY\0Levels\\Level7-Wavy1\0" "LOOPER\0Levels\\LevelImpossible-Looper\0"
                 "GEAR\0Levels\\LevelImpossible-Gear\0" "BIGGEAR\0Levels\\LevelImpossible-BigGear\0" "ROTATOR\0Levels\\LevelImpossible-Rotator\0" "PENDULUM\0Levels\\LevelImpossible-Pendulum\0"
                 "BONK\0Levels\\Level2-Bridge\0" "FAN\0Levels\\Level2-Bridge\0" "BELL\0Levels\\Level2-Bridge\0" "JUDGE\0Levels\\Level2-Bridge\0";
@@ -564,6 +1173,19 @@ static void ScanS1ReferencedMeshesForCollisions(void *board, void *ext, void *me
                     break;
                 }
                 f += pn + 1; { size_t ml = strlen(f); f += ml + 1; }
+            }
+            /* Tower trapdoors: bare TRAPDOOR S1s load Levels\Level4-Trapdoor1/2
+             * (both carry the N:TRAPDOOR trigger plate). The fallback above
+             * used to point at the Sky file Levels\Level9-TrapDoor (zero N:/E:
+             * tokens) — now points at Trapdoor1; this block adds Trapdoor2.
+             * Skipped on Sky (level 13: its door has no trigger plate, and the
+             * Sky file is deliberately not scanned). Harmless elsewhere (no
+             * trapdoor objects exist to false-match outside Tower). */
+            if (GetCurrentLevel(board) != 13 && my_strnicmp(name, "TRAPDOOR", 8) == 0) {
+                ScanFileForCollisions(board, ext, "Levels\\Level4-Trapdoor1");
+                ScanFileForCollisions(board, ext, "Levels\\Level4-Trapdoor1.MESHWORLD");
+                ScanFileForCollisions(board, ext, "Levels\\Level4-Trapdoor2");
+                ScanFileForCollisions(board, ext, "Levels\\Level4-Trapdoor2.MESHWORLD");
             }
             continue;
         }
