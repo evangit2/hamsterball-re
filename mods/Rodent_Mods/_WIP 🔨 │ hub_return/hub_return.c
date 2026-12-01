@@ -24,10 +24,11 @@
  *   fires a direct full-size LOAD, WARPMINI(name) a mini leg (double on
  *   spawn; the hub return halves). 25u proximity, one LOAD per board.
  *   No event planes.
- *   INBOUND DEFAULT: S1 RETURN(name[,spawn]) - the level declares its own
- *   exit (win -> native LOAD of that race, natural start; spawn# parsed +
- *   logged, dynamic spots later). Precedence: N:GOAL(name) file >
- *   RETURN slot > static hub. Size carries (warp-like).
+ *   INBOUND DEFAULT: S1 RETURN(name[,spawn]) points - the level declares
+ *   its exits (win -> native LOAD of the race nearest the win spot,
+ *   natural start; spawn# parsed + logged, dynamic spots later).
+ *   Precedence: N:GOAL(name) file > nearest RETURN > static hub.
+ *   Size carries (warp-like).
  *
  *   DYNAMIC HUB (C): N:GOAL(name) routes through slot 1 (rig-proven).
  *   Memory census: the parser truncates MB names to bare "N:GOAL" (all
@@ -120,8 +121,11 @@ static int g_hubArmed = 0;        /* dynamic hub armed: LOAD slot 1 + redirect f
 static DWORD g_dceSeenBoard = 0;   /* DCE-side one-save-per-board edge */
 static DWORD g_warpSeenBoard = 0;   /* one warp LOAD per board edge */
 static DWORD g_retSeenBoard = 0;    /* RETURN scan runs once per board */
-static int g_retSlot = 0;           /* this level's RETURN race (0 = none) */
-static int g_retSpawn = 0;          /* RETURN spawn# (parsed, deferred) */
+#define MAX_RETURNS 8
+static int g_retSlot[MAX_RETURNS];  /* this level's RETURN races */
+static int g_retSpawn[MAX_RETURNS]; /* their spawn#s (parsed, deferred) */
+static float g_retX[MAX_RETURNS], g_retY[MAX_RETURNS], g_retZ[MAX_RETURNS];
+static int g_retN = 0;              /* RETURN points on this board */
 
 static int g_hubSlot = 1;          /* hub_return.txt HUB_SLOT, default Warm-Up slot */
 static int g_pendingLevel = 0;     /* >0 = LOAD this race index on next tick */
@@ -291,9 +295,10 @@ static int findRaceSlot(const char *race) {
     return findRaceIndex(tmp);
 }
 
-/* S1 RETURN scan: same live-S1 walk as the warp scan (presence only,
- * no proximity - the whole level declares one exit). First valid
- * RETURN per board wins; unknown race names log and keep scanning. */
+/* S1 RETURN scan: same live-S1 walk as the warp scan (presence only -
+ * the level declares its exits; the nearest one to the win spot is used).
+ * Every valid RETURN point is recorded with its position; unknown race
+ * names log and keep scanning. */
 static void scan_return_node(DWORD board) {
     DWORD meshWorld, section3, nodeCount, nodeDataArray, entry;
     const char *name;
@@ -330,18 +335,40 @@ static void scan_return_node(DWORD board) {
             diag_logf("RETURN unknown race=%s (ignored)", race);
             continue;
         }
-        g_retSeenBoard = board;
-        g_retSlot = slot;
-        g_retSpawn = spawn;
-        diag_logf("RETURN race=%s slot=%d spawn=%d (native LOAD; spawn# deferred, natural start)",
-                  race, slot, spawn);
-        return;
+        if (g_retN >= MAX_RETURNS) {
+            diag_logf("RETURN overflow (max %d, ignored)", MAX_RETURNS);
+            continue;
+        }
+        g_retSlot[g_retN] = slot;
+        g_retSpawn[g_retN] = spawn;
+        g_retX[g_retN] = *(float*)((char*)entry + NODE_X_OFFSET);
+        g_retY[g_retN] = *(float*)((char*)entry + NODE_Y_OFFSET);
+        g_retZ[g_retN] = *(float*)((char*)entry + NODE_Z_OFFSET);
+        diag_logf("RETURN #%d race=%s slot=%d spawn=%d at=(%.0f,%.0f,%.0f)",
+                  g_retN, race, slot, spawn,
+                  g_retX[g_retN], g_retY[g_retN], g_retZ[g_retN]);
+        g_retN++;
     }
-    g_retSeenBoard = board;   /* none on this board: stay silent */
+    g_retSeenBoard = board;   /* scanned: silent until next board */
+}
+/* Nearest RETURN to the win spot (the SAVE snapshot: ball pos at the
+ * winning touch). Returns index or -1. */
+static int nearest_return(void) {
+    int bi = -1, k;
+    float bd = 0.0f;
+    if (g_retN <= 0 || !g_saveBValid) return -1;
+    for (k = 0; k < g_retN; k++) {
+        float dx = g_saveBX - g_retX[k];
+        float dy = g_saveBY - g_retY[k];
+        float dz = g_saveBZ - g_retZ[k];
+        float d = dx * dx + dy * dy + dz * dz;
+        if (bi < 0 || d < bd) { bi = k; bd = d; }
+    }
+    return bi;
 }
 
 /* Win-destination scheduler, shared by tournament DONE and TT dismiss:
- * N:GOAL(name) file (touch-specific) > RETURN slot (level default) >
+ * N:GOAL(name) file (touch-specific) > nearest RETURN (level default) >
  * static hub slot. Dyn/static hub returns halve on spawn (g_returning);
  * RETURN carries size as-is (warp-like, g_returning=0). */
 static void schedule_win_destination(const char *why) {
@@ -352,17 +379,20 @@ static void schedule_win_destination(const char *why) {
         swap_root_in();   /* dyn target over root before slot-1 LOAD */
         diag_logf("RETURN %s: dyn file=%s swap over root, LOAD 1 next tick",
                   why, g_hubFile);
-    } else if (g_retSlot >= 1 && g_retSlot <= 15) {
-        g_pendingLevel = g_retSlot;
-        g_returning = 0;
-        g_hubExit = 0;
-        diag_logf("RETURN %s: race slot=%d spawn=%d (native LOAD, natural start)",
-                  why, g_retSlot, g_retSpawn);
     } else {
-        g_pendingLevel = g_hubSlot;
-        g_returning = 1;
-        g_hubExit = 0;
-        diag_logf("RETURN %s: static hub slot=%d", why, g_hubSlot);
+        int ri = nearest_return();
+        if (ri >= 0) {
+            g_pendingLevel = g_retSlot[ri];
+            g_returning = 0;
+            g_hubExit = 0;
+            diag_logf("RETURN %s: nearest #%d race slot=%d spawn=%d (native LOAD, natural start)",
+                      why, ri, g_retSlot[ri], g_retSpawn[ri]);
+        } else {
+            g_pendingLevel = g_hubSlot;
+            g_returning = 1;
+            g_hubExit = 0;
+            diag_logf("RETURN %s: static hub slot=%d", why, g_hubSlot);
+        }
     }
 }
 /* S1 warp-point scan (time_warp's pattern, verbatim offsets).
@@ -813,8 +843,7 @@ static void learn_level_file(DWORD board) {
     DWORD mw;
     char path[MAX_PATH];
     g_fgoalN = 0;
-    g_retSlot = 0;
-    g_retSpawn = 0;
+    g_retN = 0;
     g_learnArmed = 0;
     g_goalSeenBoard = 0;
     if (IsBadReadPtr((void*)(board + BOARD_MESHWORLD_PTR), 4)) return;
