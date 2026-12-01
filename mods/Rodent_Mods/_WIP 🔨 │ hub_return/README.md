@@ -14,10 +14,11 @@ What it does
   (App+0x23C==1). Proven live: TT Intermediate win -> GOAL REACHED
   (Bronze 37.8) -> dismiss -> RETURN TT -> LOAD race=1 -> halve ->
   RESTORE 13.00 + speed 2.5, new board, Warm-Up gameplay in TT mode.
-- Mini machine: leaving the hub through WARPMINI doubles the carried size on
-  spawn; returning halves it. WARP (no MINI) is full-size, no transform.
-  Small-in starts normal, normal-in shows up double (52 radius, speed 10).
-  Round trip closes.
+- The four rules: enter a mini at any size -> spawn double; win at any
+  size -> hub at half the win size; quit from pause -> hub at 13 (half
+  of normal); restart -> natural size. Full-size WARP legs carry the
+  win size unchanged. Proven live: TT Warm-Up quit -> QUIT + LOAD race=1
+  -> RESTORE 13.00, new board Warm-Up gameplay.
 - Outbound: S1 warp points (time_warp's pattern, same offsets) — WARP(name)
   full-size LOAD, WARPMINI(name) mini leg (double on spawn). 25u proximity,
   one LOAD per board. No event planes.

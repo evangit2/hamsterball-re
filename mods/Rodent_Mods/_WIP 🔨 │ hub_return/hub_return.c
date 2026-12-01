@@ -83,7 +83,6 @@ static HMODULE g_bassReal = NULL;
 static char g_modDir[MAX_PATH] = { 0 };
 
 static float g_savedRadius = 0.0f;   /* 0 = no save pending */
-static float g_spawnSize = 0.0f;    /* ball size right after spawn transform */
 static DWORD g_lastBoard = 0;
 static int g_restored = 0;
 static DWORD g_dceSeenBoard = 0;   /* DCE-side one-save-per-board edge */
@@ -95,6 +94,8 @@ static int g_returning = 0;        /* LOAD was a hub return: halve on spawn */
 static int g_hubExit = 0;          /* LOAD was a hub exit: double on spawn */
 static int g_legMini = 0;         /* the current leg is a mini one (WARPMINI) */
 static int g_armed = 0;            /* results-dismiss seen with a win: DONE goes home */
+static int g_quitSeen = 0;         /* pause-menu button fired; tick sorts quit vs restart */
+static DWORD g_quitBoard = 0;      /* board paused at the pause-menu note */
 
 #define HOOK_TICK            0x0046C1F1
 #define HOOK_TICK_RET        (HOOK_TICK + 5)
@@ -268,9 +269,34 @@ static void tick_handler(void) {
     }
 
     profile = *(DWORD*)(app + APP_PROFILE_PTR);
-    if (!profile) return;
-    board = *(DWORD*)(profile + PROFILE_BOARD_PTR);
+    board = profile ? *(DWORD*)(profile + PROFILE_BOARD_PTR) : 0;
+
+    /* Pause-menu note outstanding: quit (board gone) loads the hub at 13;
+     * a new board is a restart (natural size); same board unpaused is
+     * a resume. Still paused = user still in the menus, keep waiting. */
+    if (g_quitSeen) {
+        if (!board) {
+            g_savedRadius = 13.0f;          /* half of normal, per spec */
+            g_pendingLevel = g_hubSlot;
+            g_returning = 1;
+            g_hubExit = 0;
+            g_legMini = 0;
+            g_armed = 0;
+            g_quitSeen = 0; g_quitBoard = 0;
+            diag_logf("QUIT: hub=%d at 13.0 next tick", g_hubSlot);
+            return;   /* pending LOAD runs next tick, pre-board */
+        }
+        if (board != g_quitBoard) {
+            g_quitSeen = 0; g_quitBoard = 0;
+            diag_logf("RESTART: natural size (board=%08X)", board);
+        } else if (!IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG + 1), 1)
+                   && !*((BYTE*)board + BOARD_PAUSED_FLAG)) {
+            g_quitSeen = 0; g_quitBoard = 0;
+            diag_logf("RESUMED (board=%08X)", board);
+        }
+    }
     if (!board) return;
+    if (!profile) return;
     if (*((BYTE*)board + BOARD_PAUSED_FLAG)) return;
 
     ballData = *(DWORD*)(board + BOARD_BALLDATA);
@@ -291,16 +317,17 @@ static void tick_handler(void) {
     /* Level start: transform the carried size for hub legs, then consume
      * the pending save exactly once and hand off. No save pending after
      * transform = do nothing (game runs size normally). Leaving a mini
-     * race defaults to mini: the return halves ONLY if the win size still
-     * matches the spawn size; a win at a different size carries as-is. */
+     * leg: win at any size returns at half that size; full-size legs
+     * carry the win size unchanged. Quit (pause menu) loads the hub
+     * at half of normal (13); restart naturally starts at normal. */
     if (!g_restored) {
         g_restored = 1;
         if (g_returning && g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
-            if (g_legMini && g_spawnSize > 0.0f && g_savedRadius == g_spawnSize) {
+            if (g_legMini) {
                 g_savedRadius /= MINI_MULT;
                 diag_logf("MINI return: halved to %.2f", g_savedRadius);
             } else {
-                diag_logf("MINI return: win size %.2f kept (spawn was %.2f mini=%d)", g_savedRadius, g_spawnSize, g_legMini);
+                diag_logf("MINI return: full-size win %.2f carried", g_savedRadius);
             }
             g_legMini = 0;   /* leg closed at the hub door */
         }
@@ -312,7 +339,6 @@ static void tick_handler(void) {
         g_hubExit = 0;
         if (g_savedRadius >= RADIUS_MIN && g_savedRadius <= RADIUS_MAX) {
             float spd = g_savedRadius / 5.2f;   /* the game's line: 13->2.5, 26->5.0, 52->10.0 */
-            g_spawnSize = g_savedRadius;        /* remember for the return-half check */
             *(float*)(ball + BALL_RADIUS) = g_savedRadius;
             *(float*)(ball + BALL_SPEEDMULT) = spd;
             diag_logf("RESTORE radius=%.2f speed=%.1f consumed", g_savedRadius, spd);
@@ -531,6 +557,7 @@ static void build_results_hook(void) {
 
 /* DONE is a menu-class button: its +0x14 fires here. Swallow when armed. */
 static int __cdecl menu_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
+    DWORD app, profile, board;
     diag_logf("MENU fire obj=%08X armed=%d save=%.2f", obj, g_armed, g_savedRadius);
     (void)a1; (void)a2; (void)a3;
     if (g_armed) {
@@ -540,6 +567,18 @@ static int __cdecl menu_handler(DWORD obj, DWORD a1, DWORD a2, DWORD a3) {
         diag_logf("RETURN armed: DONE swallowed, hub=%d next tick (save=%.2f)",
                   g_hubSlot, g_savedRadius);
         return 1;
+    }
+    /* A menu button fired while a race board sits paused: pause-menu
+     * territory (QUIT / RESTART / OPTIONS). Note it; the tick sorts out
+     * quit (board gone -> hub at 13) vs restart/resume (board alive). */
+    app = *(DWORD*)APP_PTR;
+    profile = app ? *(DWORD*)(app + APP_PROFILE_PTR) : 0;
+    board = profile ? *(DWORD*)(profile + PROFILE_BOARD_PTR) : 0;
+    if (board && board >= 0x10000 && !IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG + 1), 1)
+        && *((BYTE*)board + BOARD_PAUSED_FLAG)) {
+        g_quitSeen = 1;
+        g_quitBoard = board;
+        diag_logf("PAUSEMENU note (board=%08X)", board);
     }
     return 0;
 }
