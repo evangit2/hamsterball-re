@@ -1925,10 +1925,8 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             float t0=(float)seg/(float)VORTEX_SEGS, t1=(float)(seg+1)/(float)VORTEX_SEGS;
             float r0 = p->r - L*t0;
             float r1 = p->r - L*t1;
-            float mid=0.5f;
-            float f0=(t0<=mid)?(t0/mid):((1.0f-t0)/(1.0f-mid));
-            float f1=(t1<=mid)?(t1/mid):((1.0f-t1)/(1.0f-mid));
-            int a0=(int)(p->alpha*(f0*f0)), a1=(int)(p->alpha*(f1*f1));
+            /* TEST 2026-12-01: no end taper — full alpha end to end */
+            int a0 = p->alpha, a1 = p->alpha;
             float x0=(float)cx+ca*r0, y0=(float)cy+sa*r0;
             float x1=(float)cx+ca*r1, y1=(float)cy+sa*r1;
             int steps=6, k, ox, oy;
@@ -2355,11 +2353,10 @@ static void vortex_start_cycle(DWORD gfx, DWORD sprite, DWORD results) {
 /* Advance one vortex streak (spiral-in + fade). Radii/stretch in TEXTURE
  * pixels (relative to captured width). Called every frame the cycle runs. */
 static void vortex_update_streak(Diamond_VortexP *p, int frame) {
-    float L, cf;
+    float L;
     if (!p->active) return;
     p->r -= p->vr;                       /* inward pull */
     L  = VORTEX_TEX_STRETCH * (float)g_vortexCaptW;
-    cf = VORTEX_TEX_CENTER_FADE * (float)g_vortexCaptW;
     if (p->r - L <= 0.0f || p->r > 4000.0f) { p->active = 0; return; }
     if (p->born < 13) {
         p->alpha = (BYTE)(p->born * 20);   /* full white by born 13 (old 17-ramp never got there: ~6-frame lives) */
@@ -2371,14 +2368,8 @@ static void vortex_update_streak(Diamond_VortexP *p, int frame) {
     } else {
         p->alpha = 255;
     }
-    {
-        float tip = p->r - L;
-        if (tip < cf) {
-            float f = tip / cf;
-            if (f <= 0.0f) p->alpha = 0;
-            else p->alpha = (BYTE)((int)p->alpha * (f * f));
-        }
-    }
+    /* TEST 2026-12-01: tip fade removed — streak keeps full alpha right up to
+     * the kill radius instead of dissolving over the last cf pixels. */
     p->born++;
 }
 
