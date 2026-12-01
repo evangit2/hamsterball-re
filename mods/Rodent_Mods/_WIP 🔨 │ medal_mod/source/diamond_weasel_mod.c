@@ -2615,6 +2615,10 @@ __attribute__((used)) void diamond_load_mini_icon_impl(DWORD app) {
     DWORD gfx = 0;
     unsigned char *sp;
     if (g_miniIconLoaded) return;
+    /* No diamonds earned yet -> the icon PNG doesn't exist on disk
+     * (write-on-first-unlock). Loading it now pops a TEXTURE LOAD
+     * FAILED dialog, so stay out until the first unlock. */
+    if (!g_anyDiamond) return;
     if (!app || !g_configLoaded) return;
     if (!IsBadReadPtr((void*)(app + APP_GFX), 4)) gfx = *(DWORD*)(app + APP_GFX);
     if (!gfx || gfx <= 0x10000 || IsBadReadPtr((void*)gfx, 4)) return;
