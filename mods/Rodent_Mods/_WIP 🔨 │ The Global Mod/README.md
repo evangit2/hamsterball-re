@@ -141,6 +141,12 @@ hook). TT list rows follow each slot's Name Color (15 row-color sites mapped
 in slot order). Menu lists re-read
 RaceFiles plus each folder file whenever tourney icons load (max once per
 2s), so opening the TT menu picks up edits without a restart.
+Menu pictures: the Tournament lineup (tourney-*.png strip) and the practice
+menu (practice-*.png sprites, 15-slot tables verified against AddTexture
+push order) redirect to the slot's folder -- ship the exact stock basename
+(tourney-beginner.png, practice-level1.png, ...) or the generic fallback
+(tourney.png / Practice.png, any case). Verified live: Loopy Race's
+tourney.png renders on the Tournament NEXT UP screen.
 
 Folder siblings (no config): Music.mo3 in the folder replaces
 music/music.mo3 while that race is loaded (in-race gated, menu music stays
