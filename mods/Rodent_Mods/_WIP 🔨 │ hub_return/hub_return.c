@@ -26,13 +26,15 @@
  *   No event planes, no fade phases in v01.
  *
  *   DYNAMIC HUB (C): N:GOAL(name) routes through slot 1 (rig-proven).
- *   The game drops suffixed goals at parse (exact cmpsb incl. NUL at
- *   0x40CEA8) and stores a junk tail, so a repair cave (0x40CEA2, NUL
- *   byte 6, verify-or-skip, idempotent) gives the native path a clean
- *   bare N:GOAL: native touch, win, results. The mod self-parses root
+ *   Memory census: the parser truncates MB names to bare "N:GOAL" (all
+ *   goals look identical live; the full suffix survives only in the raw
+ *   file image). A repair cave (0x40CEA2, NUL byte 6, verify-or-skip,
+ *   idempotent) covers files that keep the tail. The mod self-parses root
  *   Level1 (S1 START-set verify), records N:GOAL* centers; SAVE snapshots
  *   the ball pos and the tick resolver latches the nearest center within
- *   100u. Return swaps the latched file over root, LOADs slot 1, restores
+ *   100u. The ball rests inside the trigger it touched (d^2 ~ 0), so
+ *   nearest-wins: no spacing rule, just don't overlap triggers.
+ *   Return swaps the latched file over root, LOADs slot 1, restores
  *   at spawn (disk pristine). Secret goals: several per level welcome.
  *
  * Proven patterns only:
@@ -844,6 +846,28 @@ static void __cdecl dce_handler(DWORD board, DWORD ball, DWORD collEntry) {
                   r, nm, g_saveBX, g_saveBY, g_saveBZ);
         diag_logf("SAVE mb=%08X nmptr=%08X pair0=%08X coll=%08X board=%08X",
                   mb, namePtr, pair[0], collEntry, board);
+        /* exact destination when the live name still carries its suffix
+         * (memory scan: the parser usually truncates to bare "N:GOAL",
+         * so this is a backstop; the tick's nearest-match is the workhorse).
+         * Falls back to the tick's 100u nearest-match when bare. */
+        if (nm[6] != 0) {
+            /* live suffix: chunked-copy (page-safe, flat probes can fail
+             * near page ends), then resolve. L==0 falls to capture. */
+            char full[140];
+            int L = 0;
+            memcpy(full, "N:GOAL", 6);
+            while (L < 120) {
+                if (IsBadReadPtr((void*)(namePtr + 6 + (L & ~15)), 16)) break;
+                if (!nm[6 + L]) break;
+                full[6 + L] = nm[6 + L];
+                L++;
+            }
+            if (L > 0) {
+                full[6 + L] = 0;
+                set_hub_file(full);
+                diag_logf("DESTEXACT live suffix (hubFile=%s)", g_hubFile);
+            }
+        }
         txt_record("SAVE", r);
         return;
     }

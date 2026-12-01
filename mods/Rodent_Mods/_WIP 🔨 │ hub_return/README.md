@@ -25,16 +25,15 @@ Dynamic hub: N:GOAL(name) (rig-proven 2026-12-01)
 - Author N:GOAL(levelname) anywhere (secret goals welcome, several per
   level). Slot 1 reads root Level1.MESHWORLD; name = Levels\<name> (or
   .MESHWORLD suffixed), path chars rejected, missing file falls back.
-- The game exact-matches goal names AND drops suffixed entries at parse,
-  so the mod repairs the in-memory MB name (NUL at byte 6, idempotent
-  cave at 0x40CEA9 site 0x40CEA2, verify-or-skip) — the whole native path
-  then sees a clean bare N:GOAL: native touch, native win, results.
-- The destination is recovered mod-side: at boot the mod self-parses root
-  Level1 (S1 START-set verify against the live board), records every
+- Live memory census: the parser truncates every MB name to bare "N:GOAL"
+  (all goals identical live; suffix survives only in the raw file image),
+  so the mod recovers the destination by position: at boot it self-parses
+  root Level1 (S1 START-set verify against the live board), records every
   N:GOAL* center. At SAVE it snapshots the ball pos; the tick resolver
-  picks the nearest recorded center within 100u and latches that goal's
-  file (single goal = direct). Balls that rest in the trigger match at
-  d^2 ~ 0; pass-through/teleport artifacts stay far and stay static.
+  latches the nearest center within 100u. The ball rests inside the
+  trigger it touched (d^2 ~ 0), so nearest-wins: no spacing rule, just
+  don't overlap triggers. A repair cave (0x40CEA9 site 0x40CEA2, NUL
+  byte 6, verify-or-skip) covers files whose parser keeps the tail.
 - Return: results-dismiss with a latched file swaps that file over root
   Level1, LOADs slot 1 (Warm-Up constructor), restores root at spawn
   (disk ends pristine, md5-verified), then applies the mini transform.
