@@ -511,7 +511,7 @@ static char  g_fmtDiamond[]  = "%dD";
  * These are baked into the DLL and used ONLY when racedata.xml has no <DIAMOND>
  * element for that race's block. Listed in the user's requested order. */
 static const float g_default_diamond_s[15] = {
-    3.5f,   /* WARM-UP     -> BEGINNERRACE   block */
+    6.0f,   /* WARM-UP     -> BEGINNERRACE   block */
     12.3f,  /* BEGINNER    -> CASCADERACE    block */
     14.0f,  /* INTERMEDIATE-> INTERMEDIATERACE block */
     23.0f,  /* DIZZY       -> DIZZYRACE      block */
