@@ -1926,7 +1926,7 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
             int a0 = p->alpha, a1 = p->alpha;
             float x0=(float)cx+ca*r0, y0=(float)cy+sa*r0;
             float x1=(float)cx+ca*r1, y1=(float)cy+sa*r1;
-            int steps=6, k, ox, oy;
+            int steps=6, k;
             /* no disk stop: spokes continue behind the body to the center */
             for (k=0;k<=steps;k++){
                 float tt=(float)k/(float)steps;
@@ -1936,8 +1936,9 @@ static void vortex_composite_render(DWORD results, float t, int frame) {
                 a = (a*8)/5; if (a > 255) a = 255;   /* approved opacity lift */
                 {
                     int ix=(int)lx, iy=(int)ly;
-                    for(oy=-1;oy<=1;oy++) for(ox=-1;ox<=1;ox++){
-                        int px=ix+ox, py=iy+oy; BYTE *pix;
+                    /* 1px stamp (reverted from 3x3): single pixel write */
+                    {
+                        int px=ix, py=iy; BYTE *pix;
                         if(px<0||py<0||px>=w||py>=h) continue;
                         /* skip where the captured weasel pixel is opaque */
                         {
