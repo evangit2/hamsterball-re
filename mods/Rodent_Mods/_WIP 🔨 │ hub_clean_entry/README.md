@@ -1,4 +1,4 @@
-hub_clean_entry v03 — hub-world clean entry (hide 3-2-1, drivable at once, no timer/target).
+hub_clean_entry v05 — hub-world clean entry (hide 3-2-1, live ball, no timer/target).
 
 What it does (ENABLE=1)
 - Countdown phases run their NATURAL course: the level banner shows for
@@ -6,12 +6,13 @@ What it does (ENABLE=1)
 - 3-2-1 numbers hidden: render gate 0x41B829 JE->JMP takes the native
   countdown-done path for the number section only (phase->App+0x394/398/39C
   draws skipped; banner draws before the gate, untouched).
-- Ball drivable during countdown: native input produces zero force while
-  board+0x3A4C==0, so the mod reads arrows from the game's own keyboard
-  buffer (App+0x180 -> manager, +0x44C = 256B DirectInput state) and adds
-  camera-relative force (board+0x29BC yaw) into ball acc at 0.6/tick —
-  ONLY while done==0. Native input owns acc after done. Event/goal
-  handlers keep their own countdown gates.
+- Ball drivable during countdown: zeroes ball+0x808 (impact_freeze —
+  the same flag time_warp/level_warp set to stop steering) per tick,
+  ONLY while board+0x3A4C==0. Native owns it after done. Native writers
+  verified in exe: spawn/E:ACTION=10 (0x40C92A), N:WATER (0x40CBE9),
+  entity-init=50 (0x40D642), E:CATAPULTBOTTOM=1000 (0x40DD13);
+  per-tick clamped decrement (0x4061E7). Event/goal handlers keep
+  their own countdown gates.
 - Timer + Target hidden: HUD-global alpha board+0x4340=0 (digits, Target,
   and blot share the global — blot hides too).
 - ENABLE=0: all native (numbers gate restored, alpha restored to 1.0).
