@@ -1,8 +1,8 @@
 /*
- * hub_clean_entry v02 — hub-world clean level entry: hide 3-2-1, live ball.
+ * hub_clean_entry v03 — hub-world clean level entry: hide 3-2-1, live ball.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
- *   ENABLE=1 -> clean entry active (numbers hidden, ball live from spawn)
+ *   ENABLE=1 -> clean entry active (numbers hidden, ball drivable at once)
  *   ENABLE=0 -> native behavior (countdown shows, ball gated by countdown)
  * Any outside tool/mod can flip the file; the mod re-reads it ~1/sec.
  * Missing file -> auto-created with ENABLE=1, treated as ON.
@@ -13,13 +13,18 @@
  *     becomes E9 09 02 00 00 90), taking the native countdown-done render
  *     path for the number section only. Banner draws before the gate,
  *     untouched. Restored to JE when disabled.
- *   - Ball live from spawn: 0x4085CB JE->JMP (2B: 74 67 becomes EB 67),
- *     opening the per-ball input gate (board+0x3A4C check) so the ball
- *     steers while phases run. Restored when disabled.
+ *   - Ball drivable during countdown: native input produces ZERO force
+ *     while board+0x3A4C==0 (rig mem-poll proven: Up held, acc=0.0;
+ *     ball+0x14C stays 0, no +0x3A4C reader is the steering gate).
+ *     The mod reads arrows itself (GetAsyncKeyState) and adds
+ *     camera-relative force (board+0x29BC yaw, degrees, negate matched
+ *     rig displacement) into ball acc at 1.2/tick — ONLY while done==0.
+ *     Physics consumes acc during countdown (proven by direct acc write:
+ *     ball launched while ph=1). Native input owns acc after done.
  *     (Event/goal handlers keep their own countdown gates — untouched.)
  *   - board+0x4340 = 0.0f (HUD-global alpha: timer digits + Target + blot
  *     invisible). Restored to 1.0f when disabled.
- * Both .text patches are verify-or-skip (exact bytes, else no write) and
+ * The .text patch is verify-or-skip (exact bytes, else no write) and
  * applied only on state change, never blindly every tick.
  *
  * Provenance (all patterns verbatim from shipping RodentRacer mods):
@@ -33,8 +38,8 @@
  *   0x41B821 mov al,[esi+0x3A4C] / 0x41B829 je 0x41BA37 (numbers) /
  *   0x41B83F/56/67 phase->App+0x394/398/39C (3/2/1 textures), banner at
  *   0x41B76C/7C3/7E0 draws before the gate.
- *   0x4085C3 mov al,[edx+0x3A4C] / 0x4085CB je 0x408634 (per-ball input,
- *   EDI=ball, ESI+0x14=board, +0x324 tube / +0x18 index pre-checks).
+ *   0x4085CB block is pure math (0x4BA754/0x458130, no stores) — not input;
+ *   left native (v02 briefly opened it, reverted v03).
  * HUD-global alpha board+0x4340 per mknp_levels_plus (timer digits/Target).
  *
  * Build:
@@ -48,6 +53,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 /* ============ Diagnostic logging (vsnprintf supports %f) ============ */
 
@@ -221,13 +227,22 @@ static void load_real_bass(void)
 #define BOARD_COUNTDOWN_SKIP 0x8B4   /* dword: nonzero = skip countdown */
 #define BOARD_HUD_ALPHA      0x4340  /* float: HUD-global alpha (timer digits + Target + blot) */
 
-/* Render/input gates (verify-or-skip, applied on state change only) */
+/* Render gate (verify-or-skip, applied on state change only) */
 #define HOOK_NUMBERS         0x0041B829  /* je 0x41BA37 (6B) over 3-2-1 number section */
 static const BYTE NUMBERS_ON[6]  = { 0xE9, 0x09, 0x02, 0x00, 0x00, 0x90 }; /* jmp done-path */
 static const BYTE NUMBERS_OFF[6] = { 0x0F, 0x85, 0x08, 0x02, 0x00, 0x00 }; /* native je */
-#define HOOK_INPUT           0x004085CB  /* je 0x408634 (2B) over per-ball input */
-static const BYTE INPUT_ON[2]  = { 0xEB, 0x67 }; /* jmp: input runs during countdown */
-static const BYTE INPUT_OFF[2] = { 0x74, 0x67 }; /* native je */
+
+/* Mod-side drive during countdown (native input produces zero force while
+ * board+0x3A4C==0; physics consumes acc normally, proven by mem-write).
+ * Camera-relative via board+0x29BC yaw (degrees; negate matched rig data).
+ * Magnitude 0.6/tick ~= native full-press parity (rig-measured: same
+ * spawn->pocket trip as native). Active ONLY while countdown runs;
+ * native input owns acc after done. */
+#define DRIVE_FORCE 0.6f
+#define BOARD_CAM_YAW          0x29BC  /* float, degrees */
+#define BOARD_BALL_LIST        0x29D4  /* AthenaList: +0x04 count, +0x40C items */
+#define BALL_ACC_X             0x170
+#define BALL_ACC_Z             0x178
 
 #define HOOK_TICK            0x0046C1F1
 #define HOOK_TICK_RET        0x0046C1F6
@@ -325,12 +340,103 @@ static int apply_gate(DWORD addr, const BYTE *want_on, const BYTE *want_off,
 
 static void apply_gates(int enable) {
     if (enable == g_gateState) return;  /* write on change only */
+    if (apply_gate(HOOK_NUMBERS, NUMBERS_ON, NUMBERS_OFF, 6,
+                   enable, "numbers"))
+        g_gateState = enable;
+}
+
+/* Mod-side countdown drive: camera-relative force into player-ball acc.
+ * Runs ONLY while board+0x3A4C==0. Reads arrows itself and adds
+ * camera-relative force (board+0x29BC yaw, degrees, negate matched
+ * rig displacement) into ball acc at 1.2/tick — ONLY while done==0.
+ * Physics consumes acc during countdown (proven by direct acc write:
+ * ball launched while ph=1). Native input owns acc after done.
+ * Input source: the GAME's own keyboard buffer (no new device, no acquire
+ * fight). App+0x180 -> input manager, +0x44C = 256B DirectInput kbd state
+ * (rig-verified: bytes toggle 0x00/0x80 with keys; buffer lives inside the
+ * manager struct). Read byte at +DIK, high bit = held. GetAsyncKeyState
+ * kept as fallback. DIK_UP=0xC8/DOWN=0xD0/LEFT=0xCB/RIGHT=0xCD.
+ */
+#define APP_INPUT_MGR          0x180   /* App+ = input manager object */
+#define INMGR_KBD_BUF          0x44C   /* manager+ = 256B kbd state */
+
+static int key_down(int app, int vk, int dik) {
+    int mgr;
+    if (is_valid_ptr((DWORD)app) && !IsBadReadPtr((void*)(app + APP_INPUT_MGR), 4)) {
+        mgr = *(int*)((char*)app + APP_INPUT_MGR);
+        if (is_valid_ptr((DWORD)mgr) &&
+            !IsBadReadPtr((void*)(mgr + INMGR_KBD_BUF + dik), 1)) {
+            if (*((unsigned char*)((char*)mgr + INMGR_KBD_BUF + dik)) & 0x80)
+                return 1;
+        }
+    }
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;  /* fallback */
+}
+static void countdown_drive(int app, int board) {
+    int done, cnt, items, ball;
+    float yaw, rad, fx, fz, s, c;
+    int ix = 0, iz = 0;
+    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
+    done = *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE));
+    if (done != 0) return;  /* countdown over: native owns input */
     {
-        int ok1 = apply_gate(HOOK_NUMBERS, NUMBERS_ON, NUMBERS_OFF, 6,
-                             enable, "numbers");
-        int ok2 = apply_gate(HOOK_INPUT, INPUT_ON, INPUT_OFF, 2,
-                             enable, "input");
-        if (ok1 && ok2) g_gateState = enable;
+        /* raw key-state diagnostic (throttled): proves what the mod sees */
+        static DWORD dkMs = 0;
+        DWORD n = GetTickCount();
+        if (n - dkMs > 1000) {
+            int mgr = 0;
+            BYTE bu = 0, bd = 0, bl = 0, br = 0;
+            dkMs = n;
+            if (is_valid_ptr((DWORD)app) &&
+                !IsBadReadPtr((void*)(app + APP_INPUT_MGR), 4)) {
+                mgr = *(int*)((char*)app + APP_INPUT_MGR);
+                if (is_valid_ptr((DWORD)mgr) &&
+                    !IsBadReadPtr((void*)(mgr + INMGR_KBD_BUF), 256)) {
+                    bu = *((BYTE*)mgr + INMGR_KBD_BUF + 0xC8);
+                    bd = *((BYTE*)mgr + INMGR_KBD_BUF + 0xD0);
+                    bl = *((BYTE*)mgr + INMGR_KBD_BUF + 0xCB);
+                    br = *((BYTE*)mgr + INMGR_KBD_BUF + 0xCD);
+                }
+            }
+            diag_logf("keys gamebuf U=%02X D=%02X L=%02X R=%02X mgr=0x%08X",
+                bu, bd, bl, br, (unsigned)mgr);
+        }
+    }
+    if (key_down(app, VK_UP, 0xC8)) iz += 1;
+    if (key_down(app, VK_DOWN, 0xD0)) iz -= 1;
+    if (key_down(app, VK_RIGHT, 0xCD)) ix += 1;
+    if (key_down(app, VK_LEFT, 0xCB)) ix -= 1;
+    if (ix == 0 && iz == 0) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4)) return;
+    cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
+    if (cnt < 1) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) return;
+    items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
+    if (!is_valid_ptr((DWORD)items)) return;
+    if (IsBadReadPtr((void*)items, 4)) return;
+    ball = *(int*)items;
+    if (!is_valid_ptr((DWORD)ball)) return;
+    if (IsBadReadPtr((void*)(ball + BALL_ACC_X), 16)) return;
+    if (IsBadReadPtr((void*)(board + BOARD_CAM_YAW), 4)) return;
+    yaw = *(float*)((char*)board + BOARD_CAM_YAW);
+    rad = yaw * 3.14159265f / 180.0f;
+    s = (float)sin(rad);
+    c = (float)cos(rad);
+    /* forward = -(sin, cos); right = (-fz, fx) */
+    fx = (-s) * (float)iz + (-(-c)) * (float)ix;
+    fz = (-c) * (float)iz + (-s) * (float)ix;
+    if (ix != 0 && iz != 0) { fx *= 0.7071f; fz *= 0.7071f; }
+    *(float*)((char*)ball + BALL_ACC_X) += fx * DRIVE_FORCE;
+    *(float*)((char*)ball + BALL_ACC_Z) += fz * DRIVE_FORCE;
+    {
+        static DWORD ddMs = 0;
+        static DWORD ddBoard = 0;
+        DWORD n = GetTickCount();
+        if ((DWORD)board != ddBoard) { ddBoard = (DWORD)board; ddMs = 0; }
+        if (n - ddMs > 1000) {
+            ddMs = n;
+            diag_logf("drive b=0x%08X ix=%d iz=%d fx=%.2f fz=%.2f", (unsigned)ball, ix, iz, fx, fz);
+        }
     }
 }
 
@@ -402,9 +508,12 @@ static void tick_handler(void) {
         VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4, oldProt, &oldProt);
     }
 
+    /* drivable during countdown: mod-side force (native input is zero) */
+    countdown_drive(app, board);
+
     if (!g_loggedBoard) {
         g_loggedBoard = 1;
-        diag_logf("clean entry active board=0x%08X (numbers hidden, input live, alpha 0)", (unsigned)board);
+        diag_logf("clean entry active board=0x%08X (numbers hidden, drive on, alpha 0)", (unsigned)board);
     } else if ((g_tickN % 600) == 1) {
         diag_logf("still clean board=0x%08X ENABLE=1", (unsigned)board);
     }
@@ -468,7 +577,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v02] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v03] hooks installed (tick only).");
     return 0;
 }
 
@@ -489,7 +598,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== HUB_CLEAN_ENTRY v02 LOADED ===");
+        diag_log("=== HUB_CLEAN_ENTRY v03 LOADED ===");
         diag_log("INIT log=hub_clean_entry.log cfg=hub_clean_entry.txt");
         load_real_bass();
         {
