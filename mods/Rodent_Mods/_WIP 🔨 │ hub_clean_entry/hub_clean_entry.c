@@ -1,19 +1,26 @@
 /*
- * hub_clean_entry v01 — hub-world clean level entry: skip 3-2-1 + hide timer/target.
+ * hub_clean_entry v02 — hub-world clean level entry: hide 3-2-1, live ball.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
- *   ENABLE=1 -> clean entry active (skip + hide)
- *   ENABLE=0 -> native behavior (countdown shows, timer shows)
+ *   ENABLE=1 -> clean entry active (numbers hidden, ball live from spawn)
+ *   ENABLE=0 -> native behavior (countdown shows, ball gated by countdown)
  * Any outside tool/mod can flip the file; the mod re-reads it ~1/sec.
  * Missing file -> auto-created with ENABLE=1, treated as ON.
  *
- * Effects (per tick, in-race only, paused/goal/quit gated):
- *   board+0x3A4C = 1 (countdown done)
- *   board+0x3A50 = 3 (phase done)
- *   board+0x3A54 = 0.0f (phase timer clear)
- *   board+0x8B4  = 1 (skip flag, Scene_HandleRaceEnd 0x41B130 gate)
- *   board+0x4340 = 0.0f (HUD-global alpha: timer digits + Target + blot invisible)
- * When disabled mid-board, board+0x4340 is restored to 1.0f once.
+ * Effects (in-race only, paused/goal/quit gated):
+ *   - Countdown phases run their NATURAL course (banner shows full time).
+ *   - 3-2-1 numbers hidden: 0x41B829 JE->JMP (6B: 0F 85 08 02 00 00
+ *     becomes E9 09 02 00 00 90), taking the native countdown-done render
+ *     path for the number section only. Banner draws before the gate,
+ *     untouched. Restored to JE when disabled.
+ *   - Ball live from spawn: 0x4085CB JE->JMP (2B: 74 67 becomes EB 67),
+ *     opening the per-ball input gate (board+0x3A4C check) so the ball
+ *     steers while phases run. Restored when disabled.
+ *     (Event/goal handlers keep their own countdown gates — untouched.)
+ *   - board+0x4340 = 0.0f (HUD-global alpha: timer digits + Target + blot
+ *     invisible). Restored to 1.0f when disabled.
+ * Both .text patches are verify-or-skip (exact bytes, else no write) and
+ * applied only on state change, never blindly every tick.
  *
  * Provenance (all patterns verbatim from shipping RodentRacer mods):
  *   - BASS proxy exports + load_real_bass + DllMain/CreateThread/Sleep(2000)
@@ -22,9 +29,12 @@
  *   - Board resolve App(0x5341E0)+0x220 profile +0x0C board (interact_trigger)
  *   - Pause gate board+0x874, quit gate App+0x159 (interact_trigger/hub_return)
  *   - Game-folder logs only, no MessageBox, no %TEMP%
- * Countdown flags binary-verified on test_env exe via objdump (2026-12-02):
- *   0x41B292 mov al,[esi+0x3A4C] / 0x41B2A0 mov eax,[esi+0x8B4] /
- *   0x41B2AE cmp [esi+0x3620],0x19 / 0x41B365 mov [esi+0x3A4C],1.
+ * Sites binary-verified on test_env exe via objdump (2026-12-02):
+ *   0x41B821 mov al,[esi+0x3A4C] / 0x41B829 je 0x41BA37 (numbers) /
+ *   0x41B83F/56/67 phase->App+0x394/398/39C (3/2/1 textures), banner at
+ *   0x41B76C/7C3/7E0 draws before the gate.
+ *   0x4085C3 mov al,[edx+0x3A4C] / 0x4085CB je 0x408634 (per-ball input,
+ *   EDI=ball, ESI+0x14=board, +0x324 tube / +0x18 index pre-checks).
  * HUD-global alpha board+0x4340 per mknp_levels_plus (timer digits/Target).
  *
  * Build:
@@ -211,6 +221,14 @@ static void load_real_bass(void)
 #define BOARD_COUNTDOWN_SKIP 0x8B4   /* dword: nonzero = skip countdown */
 #define BOARD_HUD_ALPHA      0x4340  /* float: HUD-global alpha (timer digits + Target + blot) */
 
+/* Render/input gates (verify-or-skip, applied on state change only) */
+#define HOOK_NUMBERS         0x0041B829  /* je 0x41BA37 (6B) over 3-2-1 number section */
+static const BYTE NUMBERS_ON[6]  = { 0xE9, 0x09, 0x02, 0x00, 0x00, 0x90 }; /* jmp done-path */
+static const BYTE NUMBERS_OFF[6] = { 0x0F, 0x85, 0x08, 0x02, 0x00, 0x00 }; /* native je */
+#define HOOK_INPUT           0x004085CB  /* je 0x408634 (2B) over per-ball input */
+static const BYTE INPUT_ON[2]  = { 0xEB, 0x67 }; /* jmp: input runs during countdown */
+static const BYTE INPUT_OFF[2] = { 0x74, 0x67 }; /* native je */
+
 #define HOOK_TICK            0x0046C1F1
 #define HOOK_TICK_RET        0x0046C1F6
 
@@ -279,11 +297,49 @@ static int GetApp(void) {
     return *(int*)APP_PTR;
 }
 
+/* verify-or-skip .text gate: returns 1 if written/verified, 0 if skipped */
+static int g_gateState = -1;  /* -1 unknown, 0 native, 1 clean */
+
+static int apply_gate(DWORD addr, const BYTE *want_on, const BYTE *want_off,
+                      int len, int enable, const char *name) {
+    const BYTE *want = enable ? want_on : want_off;
+    if (IsBadReadPtr((void*)addr, len)) {
+        diag_logf("gate %s unreadable - skipped", name);
+        return 0;
+    }
+    if (memcmp((const void*)addr, want, len) == 0) return 1;  /* already set */
+    if (memcmp((const void*)addr, enable ? want_off : want_on, len) != 0) {
+        diag_logf("gate %s bytes mismatch - skipped (safe)", name);
+        return 0;
+    }
+    {
+        DWORD oldProt;
+        VirtualProtect((void*)addr, len, PAGE_EXECUTE_READWRITE, &oldProt);
+        memcpy((void*)addr, want, len);
+        FlushInstructionCache(GetCurrentProcess(), (void*)addr, len);
+        VirtualProtect((void*)addr, len, oldProt, &oldProt);
+    }
+    diag_logf("gate %s %s", name, enable ? "clean" : "native");
+    return 1;
+}
+
+static void apply_gates(int enable) {
+    if (enable == g_gateState) return;  /* write on change only */
+    {
+        int ok1 = apply_gate(HOOK_NUMBERS, NUMBERS_ON, NUMBERS_OFF, 6,
+                             enable, "numbers");
+        int ok2 = apply_gate(HOOK_INPUT, INPUT_ON, INPUT_OFF, 2,
+                             enable, "input");
+        if (ok1 && ok2) g_gateState = enable;
+    }
+}
+
 /* ============ Tick handler ============ */
 
 static void tick_handler(void) {
     int app, profile, board;
     DWORD now;
+    DWORD oldProt;
     g_tickN++;
 
     app = GetApp();
@@ -305,7 +361,7 @@ static void tick_handler(void) {
     if (IsBadReadPtr((void*)(board + BOARD_GOAL_REACHED), 1)) return;
     if (*((char*)board + BOARD_GOAL_REACHED) != 0) return;
 
-    /* throttle config re-read: every ~60 ticks */
+    /* throttle config re-read: every ~1s */
     now = GetTickCount();
     if (now - g_lastCfgMs > 1000) {
         int prev = g_enabled;
@@ -320,12 +376,14 @@ static void tick_handler(void) {
         g_loggedBoard = 0;
     }
 
+    /* .text gates follow ENABLE live (idempotent, change-only) */
+    apply_gates(g_enabled);
+
     if (!g_enabled) {
         /* restore HUD alpha once when returning to native mid-board */
         if (!IsBadReadPtr((void*)(board + BOARD_HUD_ALPHA), 4)) {
             float a = *(float*)((char*)board + BOARD_HUD_ALPHA);
             if (a == 0.0f) {
-                DWORD oldProt;
                 if (VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4,
                         PAGE_EXECUTE_READWRITE, &oldProt)) {
                     *(float*)((char*)board + BOARD_HUD_ALPHA) = 1.0f;
@@ -336,38 +394,17 @@ static void tick_handler(void) {
         return;
     }
 
-    /* guard full field range before writing */
-    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
-    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_PHASE), 8)) return;
-    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_SKIP), 4)) return;
+    /* hide timer/target: HUD-global alpha 0 (phases/banner run native) */
     if (IsBadReadPtr((void*)(board + BOARD_HUD_ALPHA), 4)) return;
-
-    {
-        DWORD oldProt;
-        /* countdown: mark done + skip so 0x41B130 shows nothing */
-        if (VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 16,
-                PAGE_EXECUTE_READWRITE, &oldProt)) {
-            *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) = 1;
-            *(DWORD*)((char*)board + BOARD_COUNTDOWN_PHASE) = 3;
-            *(float*)((char*)board + BOARD_COUNTDOWN_TMR) = 0.0f;
-            VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 16, oldProt, &oldProt);
-        }
-        if (VirtualProtect((void*)(board + BOARD_COUNTDOWN_SKIP), 4,
-                PAGE_EXECUTE_READWRITE, &oldProt)) {
-            *(DWORD*)((char*)board + BOARD_COUNTDOWN_SKIP) = 1;
-            VirtualProtect((void*)(board + BOARD_COUNTDOWN_SKIP), 4, oldProt, &oldProt);
-        }
-        /* hide timer/target: HUD-global alpha 0 */
-        if (VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4,
-                PAGE_EXECUTE_READWRITE, &oldProt)) {
-            *(float*)((char*)board + BOARD_HUD_ALPHA) = 0.0f;
-            VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4, oldProt, &oldProt);
-        }
+    if (VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4,
+            PAGE_EXECUTE_READWRITE, &oldProt)) {
+        *(float*)((char*)board + BOARD_HUD_ALPHA) = 0.0f;
+        VirtualProtect((void*)(board + BOARD_HUD_ALPHA), 4, oldProt, &oldProt);
     }
 
     if (!g_loggedBoard) {
         g_loggedBoard = 1;
-        diag_logf("clean entry active board=0x%08X (skip 3-2-1, alpha 0)", (unsigned)board);
+        diag_logf("clean entry active board=0x%08X (numbers hidden, input live, alpha 0)", (unsigned)board);
     } else if ((g_tickN % 600) == 1) {
         diag_logf("still clean board=0x%08X ENABLE=1", (unsigned)board);
     }
@@ -431,7 +468,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v01] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v02] hooks installed (tick only).");
     return 0;
 }
 
@@ -452,7 +489,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== HUB_CLEAN_ENTRY v01 LOADED ===");
+        diag_log("=== HUB_CLEAN_ENTRY v02 LOADED ===");
         diag_log("INIT log=hub_clean_entry.log cfg=hub_clean_entry.txt");
         load_real_bass();
         {
