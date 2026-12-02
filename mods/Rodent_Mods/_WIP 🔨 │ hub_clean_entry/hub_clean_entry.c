@@ -1,5 +1,5 @@
 /*
- * hub_clean_entry v05 — hub-world clean level entry: hide 3-2-1, live ball.
+ * hub_clean_entry v08steer — hub-world clean level entry: hide 3-2-1, live ball.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
  *   ENABLE=1 -> clean entry active (numbers hidden, ball drivable at once)
@@ -228,6 +228,14 @@ static void load_real_bass(void)
 static const BYTE NUMBERS_ON[6]  = { 0xE9, 0x09, 0x02, 0x00, 0x00, 0x90 }; /* jmp done-path */
 static const BYTE NUMBERS_OFF[6] = { 0x0F, 0x85, 0x08, 0x02, 0x00, 0x00 }; /* native je */
 
+/* Steering gate (v08, the native unblock): update-side input block reads
+ * done=[edx+0x3A4C] at 0x4085C3 and skips all force computation while 0.
+ * JE->JMP opens it; every other guard (ball+0x768/+0x2F9/+0x300/+0x324,
+ * ghost +0x18, f808 decrement) stays native. */
+#define HOOK_STEER           0x004085CB  /* je 0x408634 (2B) over force block */
+static const BYTE STEER_ON[2]  = { 0xEB, 0x67 }; /* jmp: compute during countdown */
+static const BYTE STEER_OFF[2] = { 0x74, 0x67 }; /* native je */
+
 #define HOOK_TICK            0x0046C1F1
 #define HOOK_TICK_RET        0x0046C1F6
 
@@ -238,6 +246,7 @@ static DWORD g_lastCfgMs = 0;
 static DWORD g_lastBoard = 0;
 static int g_loggedBoard = 0;
 static DWORD g_tickN = 0;
+static int g_d768 = -1, g_d2F9 = -1, g_d300 = -1, g_d324 = -1; /* steer sub-gates */
 
 static int is_valid_ptr(DWORD p) {
     return p && p >= 0x10000;
@@ -322,20 +331,117 @@ static int apply_gate(DWORD addr, const BYTE *want_on, const BYTE *want_off,
     return 1;
 }
 
+static int g_gateSteerState = -1;  /* -1 unknown, 0 native, 1 clean */
+
 static void apply_gates(int enable) {
-    if (enable == g_gateState) return;  /* write on change only */
+    if (enable == g_gateState) {
+        /* numbers already in desired state; still ensure steer matches
+         * (independent state so a half-applied boot self-heals) */
+        if (enable == g_gateSteerState) return;
+    }
     if (apply_gate(HOOK_NUMBERS, NUMBERS_ON, NUMBERS_OFF, 6,
                    enable, "numbers"))
         g_gateState = enable;
+    if (apply_gate(HOOK_STEER, STEER_ON, STEER_OFF, 2,
+                   enable, "steer"))
+        g_gateSteerState = enable;
+}
+
+#define APP_INPUT_MGR          0x180
+#define INMGR_KBD_BUF          0x44C  /* 256B DirectInput kbd state */
+#define DIK_UP                 0xC8
+#define BALL_IMPACT_FREEZE       0x808
+#define BOARD_BALL_LIST        0x29D4  /* AthenaList: +0x04 count, +0x40C items */
+
+/* Countdown diag (v06): every 15 ticks while done==0, log what the game
+ * sees: phase, impact_freeze, acc, pos, and the game's own Up key byte. */
+static void diag_countdown_state(int app, int board) {
+    int mgr, up, f808, ph;
+    int b, items, cnt;
+    float ax, az, px, pz;
+    if ((g_tickN % 15) != 0) return;
+    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
+    if (*((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) != 0) return;
+    ph = -1;
+    if (!IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_PHASE), 4))
+        ph = *(int*)((char*)board + BOARD_COUNTDOWN_PHASE);
+    cnt = 0; b = 0;
+    if (!IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4))
+        cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
+    if (cnt >= 1 && cnt <= 16 &&
+        !IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) {
+        items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
+        if (is_valid_ptr((DWORD)items) &&
+            !IsBadReadPtr((void*)items, 4)) {
+            b = *(int*)items;
+            if (!is_valid_ptr((DWORD)b)) b = 0;
+        }
+    }
+    f808 = -1; ax = 0; az = 0; px = 0; pz = 0;
+    if (b) {
+        if (!IsBadReadPtr((void*)(b + BALL_IMPACT_FREEZE), 4))
+            f808 = *(int*)((char*)b + BALL_IMPACT_FREEZE);
+        if (!IsBadReadPtr((void*)(b + 0x170), 8)) {
+            ax = *(float*)((char*)b + 0x170);
+            az = *(float*)((char*)b + 0x178);
+        }
+        if (!IsBadReadPtr((void*)(b + 0x164), 8)) {
+            px = *(float*)((char*)b + 0x164);
+            pz = *(float*)((char*)b + 0x16C);
+        }
+        /* v08: steer-block sub-gates live here (0x408590+); log them */
+        if (!IsBadReadPtr((void*)(b + 0x768), 1))
+            g_d768 = *((unsigned char*)((char*)b + 0x768));
+        if (!IsBadReadPtr((void*)(b + 0x2F9), 1))
+            g_d2F9 = *((unsigned char*)((char*)b + 0x2F9));
+        if (!IsBadReadPtr((void*)(b + 0x300), 4))
+            g_d300 = *(int*)((char*)b + 0x300);
+        if (!IsBadReadPtr((void*)(b + 0x324), 1))
+            g_d324 = *((unsigned char*)((char*)b + 0x324));
+        /* v08: synthetic Up into the REAL key buffer the steer block
+         * reads: [[ball+0x10]+0x44C] (0x408E06-0x408E09 path C).
+         * The App+0x180 buffer below is a different object. */
+        if (!IsBadReadPtr((void*)(b + 0x10), 4)) {
+            int b10 = *(int*)((char*)b + 0x10);
+            if (is_valid_ptr((DWORD)b10) &&
+                !IsBadReadPtr((void*)(b10 + INMGR_KBD_BUF + DIK_UP), 1)) {
+                DWORD wp;
+                if (VirtualProtect((void*)(b10 + INMGR_KBD_BUF + DIK_UP), 1,
+                        PAGE_EXECUTE_READWRITE, &wp)) {
+                    *((unsigned char*)((char*)b10 + INMGR_KBD_BUF + DIK_UP)) = 0x80;
+                    VirtualProtect((void*)(b10 + INMGR_KBD_BUF + DIK_UP), 1, wp, &wp);
+                }
+            }
+        }
+    }
+    up = -1;
+    if (!IsBadReadPtr((void*)(app + APP_INPUT_MGR), 4)) {
+        mgr = *(int*)((char*)app + APP_INPUT_MGR);
+        if (is_valid_ptr((DWORD)mgr) &&
+            !IsBadReadPtr((void*)(mgr + INMGR_KBD_BUF + DIK_UP), 1)) {
+            up = *((unsigned char*)((char*)mgr + INMGR_KBD_BUF + DIK_UP));
+            /* v07 proof: feed synthetic Up into the game's own buffer so
+             * the NATIVE steering path (not mod force) drives the ball.
+             * Real key arrives as 128 too; log shows pre-write value.
+             * (reached only while done==0 — early return above otherwise) */
+            {
+                DWORD wp;
+                if (VirtualProtect((void*)(mgr + INMGR_KBD_BUF + DIK_UP), 1,
+                        PAGE_EXECUTE_READWRITE, &wp)) {
+                    *((unsigned char*)((char*)mgr + INMGR_KBD_BUF + DIK_UP)) = 0x80;
+                    VirtualProtect((void*)(mgr + INMGR_KBD_BUF + DIK_UP), 1, wp, &wp);
+                }
+            }
+        }
+    }
+    diag_logf("DIAG done=0 ph=%d f808=%d up=%d ax=%.2f az=%.2f x=%.0f z=%.0f g768=%d g2f9=%d g300=%d g324=%d",
+        ph, f808, up, ax, az, px, pz, g_d768, g_d2F9, g_d300, g_d324);
 }
 
 /* Native input unblock (time_warp/level_warp mechanism): the game sets
  * ball+0x808 (impact_freeze) at race start and decrements it per tick;
  * steering is disabled while nonzero. Zero it per tick during the
  * countdown window only (done==0); native owns it after. */
-#define BALL_IMPACT_FREEZE       0x808
-#define BOARD_BALL_LIST        0x29D4  /* AthenaList: +0x04 count, +0x40C items */
-
 static void clear_impact_freeze(int board) {
     int done, cnt, items, i;
     if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
@@ -428,6 +534,7 @@ static void tick_handler(void) {
 
     /* native unblock: clear impact_freeze during countdown (time_warp flag) */
     clear_impact_freeze(board);
+    diag_countdown_state(app, board);
 
     if (!g_loggedBoard) {
         g_loggedBoard = 1;
@@ -495,7 +602,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v05] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v08steer] hooks installed (tick only).");
     return 0;
 }
 
