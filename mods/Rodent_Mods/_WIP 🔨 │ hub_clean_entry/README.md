@@ -1,26 +1,35 @@
-hub_clean_entry v11 — hub-world clean entry (hide READY/SET/GO, live ball, no timer/target).
+hub_clean_entry v12 — hub-world clean level entry: instant-GO live board, no READY/SET/GO, no timer/target.
 
 What it does (ENABLE=1)
-- Countdown phases run their NATURAL course: the level banner (race name
-  on yellow strip) shows for its full normal time, then play continues.
-  Nothing is cut short. done flips 0->1 on its own (rig-verified).
+- Instant GO: when the engine's own ready signal fires (board+0x3620 > 25,
+  spawn long done), the mod sets board+0x3A4C done 0->1. The whole race
+  then runs natively live under the banner: input producer, entities,
+  RNG, music, timers, physics. Re-asserted every tick (idempotent).
+- Countdown phases are superseded (phase machine freezes at READY, never
+  advances). READY/SET/GO sounds never fire. No other phase readers exist.
+- Banner: the yellow race-name strip is drawn by native code whose only
+  lifetime input is board+0x29B8 (800->-800, done-independent) plus the
+  non-party/practice profile flags. The mod never touches it.
+- Numbers/RSG hidden: render gate at 0x41B829 (JE->JMP) plus the native
+  done==1 skip. No state machine touched.
+- Timer/target hidden: HUD-global alpha board+0x4340 = 0 per tick.
+- Ball drivable from frame one: native producer (steer block at 0x4085C3
+  passes natively once done==1). Steer JE->JMP + ball+0x808 zeroing +
+  App->ball arrow-byte forwarding retained for the pre-flip window.
+  v11 mod-side drive retained dormant in source as fallback.
+- Impact_freeze: zeroes ball+0x808 per tick while done==0 (pre-flip).
 - READY/SET/GO hidden: render gate 0x41B829 JE->JMP takes the native
   countdown-done path for the number section only. That section draws the
   phase textures readytext/settext/gotext.png (App+0x394/398/39C), so
   READY/SET/GO never draws; banner draws before the gate, untouched.
   Render-only, does not touch the state machine.
-- Ball drivable during countdown: update-side steering block reads
-  done=[edx+0x3A4C] at 0x4085C3 and skips ALL force computation while 0
-  (je 0x408634 at 0x4085CB). The mod patches it JE->JMP (verify-or-skip,
-  restored on ENABLE=0), zeroes ball+0x808 per tick, and forwards the
-  four arrow bytes App-buffer -> ball-buffer (the steer block reads the
-  ball's own buffer). BUT the native input->force path stays dead while
-  done==0 (rig-proven: keys present, guards pass, zero accumulation).
-  So the mod also applies camera-relative arrow force itself during
-  done==0 (v11 countdown_drive: yaw = ball+0x198, 30 units/sec * real
-  dt; Up verified +X at Warm-Up spawn, matching native post-GO). Y
-  untouched. Every other guard stays native: ball+0x768 / +0x2F9 /
-  +0x300 / +0x324, ghost +0x18, f808 decrement.
+- Ball drivable from frame one: instant GO flips done before the player
+  can touch input, so update-side steering (0x4085C3 block) and the whole
+  native input producer run from the start. Steer JE->JMP + ball+0x808
+  zeroing + App->ball arrow-byte forwarding retained for the pre-flip
+  window only. (v11 mod-side drive superseded, dormant in source.)
+  Every other guard stays native: ball+0x768 / +0x2F9 / +0x300 / +0x324,
+  ghost +0x18, f808 decrement.
 - impact_freeze: zeroes ball+0x808 per tick while done==0 (the
   time_warp/level_warp flag; native writers: spawn/E:ACTION=10,
   N:WATER, entity-init=50, E:CATAPULTBOTTOM=1000, per-tick decrement).
@@ -47,5 +56,8 @@ Gate (EXTERNAL binary flag)
 Hook map (verify-or-skip, landing-checked)
 - tick 0x46C1F1 (sig 5E 83 C4 08 C3, the only hook)
 - numbers 0x41B829 (JE 0F 85 08 02 00 00 -> JMP E9 09 02 00 00 + NOP)
-- steer 0x4085CB (JE 74 67 -> JMP EB 67, countdown force gate)
-- No other patches. Countdown update, sounds, banner, events run stock.
+- steer 0x4085CB (JE 74 67 -> JMP EB 67, pre-flip force gate)
+- instant GO: board+0x3A4C done 0->1 written per tick once board+0x3620 > 25
+  (idempotent byte write). No other patches. Countdown update runs stock
+  (phases freeze at READY by design); banner, timer, music, events, physics
+  all run their native post-GO paths.

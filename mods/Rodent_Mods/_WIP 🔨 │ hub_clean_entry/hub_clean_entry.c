@@ -1,12 +1,13 @@
 /*
- * hub_clean_entry v11 — hub-world clean level entry: hide READY/SET/GO, live ball.
+ * hub_clean_entry v12 — hub-world clean level entry: hide READY/SET/GO, live board.
  *
- * v11: countdown drive. Rig-proven 2026-12-03: the native input->force
- * path is dead while done==0 (keys reach the ball buffer, all guards
- * pass, f808==0, yet zero accumulation; direct acc writes roll the ball
- * with natural collision). So the mod applies camera-relative arrow
- * force itself during done==0 (yaw = ball+0x198). Up verified +X at
- * Warm-Up spawn, matching native post-GO direction; strafe consistent.
+ * v12: instant GO. The engine's own ready signal (board+0x3620 > 25) flips
+ * board+0x3A4C done 0->1, so the whole race runs natively live under the
+ * banner (input producer, entities, RNG, music, timers). Banner lifetime
+ * is done-independent (board+0x29B8 800->-800); RSG skips natively at
+ * done==1. Loose end cleared 2026-12-03: ball+0x18 is 0 pre- and post-GO
+ * (that ApplyForce path is for non-player balls; player force flows via
+ * the producer). v11 mod-side drive retained dormant as fallback.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
  *   ENABLE=1 -> clean entry active (numbers hidden, ball drivable at once)
@@ -432,6 +433,41 @@ static void diag_countdown_state(int app, int board) {
         ph, f808, up, g_bup, ax, az, px, pz, g_d768, g_d2F9, g_d300, g_d324);
 }
 
+/* v12: instant GO. The engine's own ready signal is board+0x3620 > 25
+ * (phase machine starts past it; spawn is long done). Once seen with a
+ * ball present, set done=1 so the whole race runs natively live under
+ * the banner: input producer, entities, RNG, music, timers. Re-asserted
+ * every tick (idempotent); logged on first flip per board. */
+static DWORD g_flippedBoard = 0;
+
+static void instant_go(int board) {
+    int cnt, items, ready;
+    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
+    if (*((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) != 0) return;
+    if (IsBadReadPtr((void*)(board + 0x3620), 4)) return;
+    ready = *(int*)((char*)board + 0x3620) > 25;
+    if (!ready) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4)) return;
+    cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
+    if (cnt < 1 || cnt > 16) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) return;
+    items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
+    if (!is_valid_ptr((DWORD)items)) return;
+    {
+        DWORD wp;
+        if (VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 1,
+                PAGE_EXECUTE_READWRITE, &wp)) {
+            *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) = 1;
+            VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 1, wp, &wp);
+        }
+    }
+    if ((DWORD)board != g_flippedBoard) {
+        g_flippedBoard = (DWORD)board;
+        diag_logf("instant GO applied board=0x%08X (native live under banner)",
+            (unsigned)board);
+    }
+}
+
 /* v10: arrow forwarding. The steer block (0x4085D3+, path C at
  * 0x408E06) reads keys from the BALL's input buffer ([ball+0x10]+0x44C),
  * not the App+0x180 buffer. Real keys demonstrably reach the App buffer
@@ -481,16 +517,10 @@ static void forward_arrows(int board, int app) {
     }
 }
 
-/* v11: countdown drive. The native input->force path stays dead during
- * done==0 (proven: keys in ball buffer + all guards pass + f808==0, yet
- * zero accumulation), while direct accumulator writes DO move the ball
- * (probe: +X roll to the rail, natural collision stop). So while
- * done==0 the mod applies camera-relative arrow force itself:
- *   yaw = ball+0x198 (deg, camera/steering heading; 270 at Warm-Up spawn)
- *   Up    = (-sin yaw, -cos yaw)   (matches observed +X at spawn)
- *   Right = (-sin(yaw-90), -cos(yaw-90)), Left/Down mirrored.
- * Rate-scaled (30.0 units/sec * real dt) so feel is machine-independent.
- * Only P1... actually all balls in the list, Y untouched. */
+/* v11: mod-side countdown drive — SUPERSEDED by v12 instant GO (native
+ * producer runs, so this is dormant fallback; left in source intentionally).
+ * Original note: native input->force dead while done==0; mod applied
+ * camera-relative arrow force itself (yaw = ball+0x198, 30 u/s * dt). */
 static DWORD g_lastDriveMs = 0;
 
 static void countdown_drive(int board) {
@@ -650,8 +680,8 @@ static void tick_handler(void) {
     clear_impact_freeze(board);
     /* v10: forward real arrow state App->ball buffer during countdown */
     forward_arrows(board, app);
-    /* v11: mod-side countdown drive (native input->force dead pre-done) */
-    countdown_drive(board);
+    /* v12: instant GO supersedes mod-side drive (native producer live) */
+    instant_go(board);
     diag_countdown_state(app, board);
 
     if (!g_loggedBoard) {
@@ -720,7 +750,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v11] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v12] hooks installed (tick only).");
     return 0;
 }
 
@@ -741,7 +771,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== HUB_CLEAN_ENTRY v11 LOADED ===");
+        diag_log("=== HUB_CLEAN_ENTRY v12 LOADED ===");
         diag_log("INIT log=hub_clean_entry.log cfg=hub_clean_entry.txt");
         load_real_bass();
         {
