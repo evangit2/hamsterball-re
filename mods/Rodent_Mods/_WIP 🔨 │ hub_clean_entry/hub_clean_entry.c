@@ -1,13 +1,11 @@
 /*
- * hub_clean_entry v12 — hub-world clean level entry: hide READY/SET/GO, live board.
+ * hub_clean_entry v13 — hub-world clean level entry: hide READY/SET/GO, live board.
  *
- * v12: instant GO. The engine's own ready signal (board+0x3620 > 25) flips
- * board+0x3A4C done 0->1, so the whole race runs natively live under the
- * banner (input producer, entities, RNG, music, timers). Banner lifetime
- * is done-independent (board+0x29B8 800->-800); RSG skips natively at
- * done==1. Loose end cleared 2026-12-03: ball+0x18 is 0 pre- and post-GO
- * (that ApplyForce path is for non-player balls; player force flows via
- * the producer). v11 mod-side drive retained dormant as fallback.
+ * v13: spawn-gated instant GO. Flip board+0x3A4C done 0->1 on the spawn
+ * TELEPORT (not on 0x3620>25, which goes live during load and burned the
+ * whole banner life pre-spawn) + reset banner counter 29B8=800, so the
+ * race runs natively live with the full 160-tick banner sweep from spawn.
+ * v11 mod-side drive retained dormant as fallback.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
  *   ENABLE=1 -> clean entry active (numbers hidden, ball drivable at once)
@@ -229,6 +227,8 @@ static void load_real_bass(void)
 #define BOARD_PAUSED_FLAG    0x874
 
 #define BOARD_COUNTDOWN_DONE 0x3A4C  /* byte: 1 = countdown finished */
+#define BOARD_BANNER_LIFE    0x29B8  /* int: 800->-800 at -10/tick (banner) */
+#define BOARD_READY_COUNT    0x3620  /* int: >25 = engine ready signal */
 #define BOARD_COUNTDOWN_PHASE 0x3A50 /* dword: 0..3, 3 = done */
 #define BOARD_COUNTDOWN_TMR  0x3A54  /* float: per-phase timer */
 #define BOARD_COUNTDOWN_SKIP 0x8B4   /* dword: nonzero = skip countdown */
@@ -433,19 +433,35 @@ static void diag_countdown_state(int app, int board) {
         ph, f808, up, g_bup, ax, az, px, pz, g_d768, g_d2F9, g_d300, g_d324);
 }
 
-/* v12: instant GO. The engine's own ready signal is board+0x3620 > 25
- * (phase machine starts past it; spawn is long done). Once seen with a
- * ball present, set done=1 so the whole race runs natively live under
- * the banner: input producer, entities, RNG, music, timers. Re-asserted
- * every tick (idempotent); logged on first flip per board. */
+/* v13: spawn-gated instant GO. v12 flipped done as soon as board+0x3620 > 25
+ * with a ball present — but that signal goes live DURING LOAD, and the banner
+ * counter 29B8 ticks 800->-800 (-10/tick) from board init regardless of done
+ * (done==0 floors at 0, done==1 floors at -800; ticker 0x419E53-0x419E71,
+ * render kill-all at 0x41B72D). So v12 burned the whole 160-tick banner life
+ * during load: rig frames show no strip from the very first gameplay frame.
+ * Fix: flip only on the spawn TELEPORT (single-tick discontinuity; load
+ * physics is continuous) and reset 29B8=800 on the same tick, giving the full
+ * native 160-tick banner sweep starting at spawn. A 30s wall-clock fallback
+ * covers boards where no discontinuity is ever seen. Re-asserted every tick
+ * after flip (idempotent); logged once per board. */
 static DWORD g_flippedBoard = 0;
+static DWORD g_prevBoard = 0;
+static float g_prevX = 0, g_prevY = 0, g_prevZ = 0;
+static int g_havePrev = 0;
+static DWORD g_boardFirstMs = 0;
 
 static void instant_go(int board) {
-    int cnt, items, ready;
+    int cnt, items, ready, b0, teleported;
+    float x, y, z, dx, dy, dz;
+    if ((DWORD)board != g_prevBoard) {
+        g_prevBoard = (DWORD)board;
+        g_havePrev = 0;
+        g_boardFirstMs = GetTickCount();
+    }
     if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
     if (*((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) != 0) return;
-    if (IsBadReadPtr((void*)(board + 0x3620), 4)) return;
-    ready = *(int*)((char*)board + 0x3620) > 25;
+    if (IsBadReadPtr((void*)(board + BOARD_READY_COUNT), 4)) return;
+    ready = *(int*)((char*)board + BOARD_READY_COUNT) > 25;
     if (!ready) return;
     if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4)) return;
     cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
@@ -453,6 +469,34 @@ static void instant_go(int board) {
     if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) return;
     items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
     if (!is_valid_ptr((DWORD)items)) return;
+    if (IsBadReadPtr((void*)items, 4)) return;
+    b0 = *(int*)items;
+    if (!is_valid_ptr((DWORD)b0)) return;
+    if (IsBadReadPtr((void*)(b0 + 0x164), 12)) return;
+    x = *(float*)((char*)b0 + 0x164);
+    y = *(float*)((char*)b0 + 0x168);
+    z = *(float*)((char*)b0 + 0x16C);
+    if (x != x || y != y || z != z) return;  /* NaN pre-spawn: no data yet */
+    if (!g_havePrev) {
+        /* First sighting. If the ball is born AT spawn (sane non-origin
+         * pos on first read) there is no observable jump, so flip now.
+         * Origin first read = ball existed pre-spawn: stash and watch. */
+        g_prevX = x; g_prevY = y; g_prevZ = z;
+        g_havePrev = 1;
+        if (x == 0.0f && y == 0.0f && z == 0.0f) return;
+        if (x < -50000.0f || x > 50000.0f ||
+            y < -50000.0f || y > 50000.0f ||
+            z < -50000.0f || z > 50000.0f) return;  /* insane: no data */
+        teleported = 2;  /* born at spawn */
+    } else {
+        dx = x - g_prevX; dy = y - g_prevY; dz = z - g_prevZ;
+        teleported = ((g_prevX == 0.0f && g_prevY == 0.0f && g_prevZ == 0.0f &&
+                       (x != 0.0f || y != 0.0f || z != 0.0f)) ||
+                      (dx * dx + dy * dy + dz * dz) > 400.0f);  /* >20u */
+        g_prevX = x; g_prevY = y; g_prevZ = z;
+        if (!teleported && (GetTickCount() - g_boardFirstMs) <= 30000) return;
+        if (!teleported) teleported = 3;  /* 30s fallback */
+    }
     {
         DWORD wp;
         if (VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 1,
@@ -460,11 +504,18 @@ static void instant_go(int board) {
             *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE)) = 1;
             VirtualProtect((void*)(board + BOARD_COUNTDOWN_DONE), 1, wp, &wp);
         }
+        if (VirtualProtect((void*)(board + BOARD_BANNER_LIFE), 4,
+                PAGE_EXECUTE_READWRITE, &wp)) {
+            *(int*)((char*)board + BOARD_BANNER_LIFE) = 800;
+            VirtualProtect((void*)(board + BOARD_BANNER_LIFE), 4, wp, &wp);
+        }
     }
     if ((DWORD)board != g_flippedBoard) {
         g_flippedBoard = (DWORD)board;
-        diag_logf("instant GO applied board=0x%08X (native live under banner)",
-            (unsigned)board);
+        diag_logf("instant GO applied board=0x%08X (%s x=%.0f z=%.0f)",
+            (unsigned)board, teleported == 2 ? "born at spawn" :
+            teleported == 3 ? "30s fallback" : "spawn teleport",
+            x, z);
     }
 }
 
@@ -750,7 +801,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v12] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v13] hooks installed (tick only).");
     return 0;
 }
 
@@ -771,7 +822,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== HUB_CLEAN_ENTRY v12 LOADED ===");
+        diag_log("=== HUB_CLEAN_ENTRY v13 LOADED ===");
         diag_log("INIT log=hub_clean_entry.log cfg=hub_clean_entry.txt");
         load_real_bass();
         {
