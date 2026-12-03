@@ -1,5 +1,12 @@
 /*
- * hub_clean_entry v09 — hub-world clean level entry: hide READY/SET/GO, live ball.
+ * hub_clean_entry v11 — hub-world clean level entry: hide READY/SET/GO, live ball.
+ *
+ * v11: countdown drive. Rig-proven 2026-12-03: the native input->force
+ * path is dead while done==0 (keys reach the ball buffer, all guards
+ * pass, f808==0, yet zero accumulation; direct acc writes roll the ball
+ * with natural collision). So the mod applies camera-relative arrow
+ * force itself during done==0 (yaw = ball+0x198). Up verified +X at
+ * Warm-Up spawn, matching native post-GO direction; strafe consistent.
  *
  * Gated by an EXTERNAL binary flag (hub_clean_entry.txt next to the DLL):
  *   ENABLE=1 -> clean entry active (numbers hidden, ball drivable at once)
@@ -250,6 +257,7 @@ static DWORD g_lastBoard = 0;
 static int g_loggedBoard = 0;
 static DWORD g_tickN = 0;
 static int g_d768 = -1, g_d2F9 = -1, g_d300 = -1, g_d324 = -1; /* steer sub-gates */
+static int g_bup = -1;  /* ball-buffer Up byte, for DIAG (v10 forward) */
 
 static int is_valid_ptr(DWORD p) {
     return p && p >= 0x10000;
@@ -353,6 +361,9 @@ static void apply_gates(int enable) {
 #define APP_INPUT_MGR          0x180
 #define INMGR_KBD_BUF          0x44C  /* 256B DirectInput kbd state */
 #define DIK_UP                 0xC8
+#define DIK_DOWN               0xD0
+#define DIK_LEFT               0xCB
+#define DIK_RIGHT              0xCD
 #define BALL_IMPACT_FREEZE       0x808
 #define BOARD_BALL_LIST        0x29D4  /* AthenaList: +0x04 count, +0x40C items */
 
@@ -417,8 +428,128 @@ static void diag_countdown_state(int app, int board) {
              * writes removed. */
         }
     }
-    diag_logf("DIAG done=0 ph=%d f808=%d up=%d ax=%.2f az=%.2f x=%.0f z=%.0f g768=%d g2f9=%d g300=%d g324=%d",
-        ph, f808, up, ax, az, px, pz, g_d768, g_d2F9, g_d300, g_d324);
+    diag_logf("DIAG done=0 ph=%d f808=%d up=%d bup=%d ax=%.2f az=%.2f x=%.0f z=%.0f g768=%d g2f9=%d g300=%d g324=%d",
+        ph, f808, up, g_bup, ax, az, px, pz, g_d768, g_d2F9, g_d300, g_d324);
+}
+
+/* v10: arrow forwarding. The steer block (0x4085D3+, path C at
+ * 0x408E06) reads keys from the BALL's input buffer ([ball+0x10]+0x44C),
+ * not the App+0x180 buffer. Real keys demonstrably reach the App buffer
+ * (DIAG up=128) while the ball sits frozen, so during done==0 copy the
+ * four arrow bytes App->ball verbatim each tick. No synthesis: unheld
+ * keys copy 0x00 the same as held keys copy 0x80. */
+
+static void forward_arrows(int board, int app) {
+    int done, cnt, items, i, mgr, b;
+    static const unsigned char codes[4] = { DIK_UP, DIK_DOWN, DIK_LEFT, DIK_RIGHT };
+    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
+    done = *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE));
+    if (done != 0) return;
+    if (IsBadReadPtr((void*)(app + APP_INPUT_MGR), 4)) return;
+    mgr = *(int*)((char*)app + APP_INPUT_MGR);
+    if (!is_valid_ptr((DWORD)mgr)) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4)) return;
+    cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
+    if (cnt < 1 || cnt > 16) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) return;
+    items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
+    if (!is_valid_ptr((DWORD)items)) return;
+    for (i = 0; i < cnt; i++) {
+        int b10, k;
+        if (IsBadReadPtr((void*)(items + i * 4), 4)) break;
+        b = *(int*)(items + i * 4);
+        if (!is_valid_ptr((DWORD)b)) continue;
+        if (IsBadReadPtr((void*)(b + 0x10), 4)) continue;
+        b10 = *(int*)((char*)b + 0x10);
+        if (!is_valid_ptr((DWORD)b10)) continue;
+        for (k = 0; k < 4; k++) {
+            unsigned char v = 0;
+            if (!IsBadReadPtr((void*)(mgr + INMGR_KBD_BUF + codes[k]), 1))
+                v = *((unsigned char*)((char*)mgr + INMGR_KBD_BUF + codes[k]));
+            if (IsBadReadPtr((void*)(b10 + INMGR_KBD_BUF + codes[k]), 1))
+                continue;
+            {
+                DWORD wp;
+                if (VirtualProtect((void*)(b10 + INMGR_KBD_BUF + codes[k]), 1,
+                        PAGE_EXECUTE_READWRITE, &wp)) {
+                    *((unsigned char*)((char*)b10 + INMGR_KBD_BUF + codes[k])) = v;
+                    VirtualProtect((void*)(b10 + INMGR_KBD_BUF + codes[k]), 1, wp, &wp);
+                }
+            }
+            if (codes[k] == DIK_UP && i == 0) g_bup = v;
+        }
+    }
+}
+
+/* v11: countdown drive. The native input->force path stays dead during
+ * done==0 (proven: keys in ball buffer + all guards pass + f808==0, yet
+ * zero accumulation), while direct accumulator writes DO move the ball
+ * (probe: +X roll to the rail, natural collision stop). So while
+ * done==0 the mod applies camera-relative arrow force itself:
+ *   yaw = ball+0x198 (deg, camera/steering heading; 270 at Warm-Up spawn)
+ *   Up    = (-sin yaw, -cos yaw)   (matches observed +X at spawn)
+ *   Right = (-sin(yaw-90), -cos(yaw-90)), Left/Down mirrored.
+ * Rate-scaled (30.0 units/sec * real dt) so feel is machine-independent.
+ * Only P1... actually all balls in the list, Y untouched. */
+static DWORD g_lastDriveMs = 0;
+
+static void countdown_drive(int board) {
+    int done, cnt, items, i;
+    DWORD now;
+    float dt, yaw, rad, fx, fz;
+    float dx_up, dz_up, dx_rt, dz_rt;
+    static const unsigned char codes[4] = { DIK_UP, DIK_DOWN, DIK_LEFT, DIK_RIGHT };
+    if (IsBadReadPtr((void*)(board + BOARD_COUNTDOWN_DONE), 1)) return;
+    done = *((unsigned char*)((char*)board + BOARD_COUNTDOWN_DONE));
+    now = GetTickCount();
+    if (done != 0) { g_lastDriveMs = now; return; }
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 4), 4)) return;
+    cnt = *(int*)((char*)board + BOARD_BALL_LIST + 4);
+    if (cnt < 1 || cnt > 16) return;
+    if (IsBadReadPtr((void*)(board + BOARD_BALL_LIST + 0x40C), 4)) return;
+    items = *(int*)((char*)board + BOARD_BALL_LIST + 0x40C);
+    if (!is_valid_ptr((DWORD)items)) return;
+    dt = (float)(now - g_lastDriveMs) / 1000.0f;
+    g_lastDriveMs = now;
+    if (dt <= 0.0f || dt > 0.25f) return;
+    for (i = 0; i < cnt; i++) {
+        int b, b10, k;
+        float held[4] = { 0, 0, 0, 0 };
+        if (IsBadReadPtr((void*)(items + i * 4), 4)) break;
+        b = *(int*)(items + i * 4);
+        if (!is_valid_ptr((DWORD)b)) continue;
+        if (IsBadReadPtr((void*)(b + 0x10), 4)) continue;
+        b10 = *(int*)((char*)b + 0x10);
+        if (!is_valid_ptr((DWORD)b10)) continue;
+        if (IsBadReadPtr((void*)(b + 0x198), 4)) continue;
+        yaw = *(float*)((char*)b + 0x198);
+        for (k = 0; k < 4; k++) {
+            if (IsBadReadPtr((void*)(b10 + INMGR_KBD_BUF + codes[k]), 1))
+                continue;
+            if (*((unsigned char*)((char*)b10 + INMGR_KBD_BUF + codes[k])) == 0x80)
+                held[k] = 1.0f;
+        }
+        if (!held[0] && !held[1] && !held[2] && !held[3]) continue;
+        rad = yaw * 3.14159265f / 180.0f;
+        dx_up = -(float)sin(rad); dz_up = -(float)cos(rad);
+        rad = (yaw - 90.0f) * 3.14159265f / 180.0f;
+        dx_rt = -(float)sin(rad); dz_rt = -(float)cos(rad);
+        fx = (held[0] * dx_up - held[1] * dx_up
+            + held[3] * dx_rt - held[2] * dx_rt) * 30.0f * dt;
+        fz = (held[0] * dz_up - held[1] * dz_up
+            + held[3] * dz_rt - held[2] * dz_rt) * 30.0f * dt;
+        if (fx == 0.0f && fz == 0.0f) continue;
+        if (IsBadReadPtr((void*)(b + 0x170), 8)) continue;
+        {
+            DWORD wp;
+            if (VirtualProtect((void*)(b + 0x170), 8,
+                    PAGE_EXECUTE_READWRITE, &wp)) {
+                *(float*)((char*)b + 0x170) += fx;
+                *(float*)((char*)b + 0x178) += fz;
+                VirtualProtect((void*)(b + 0x170), 8, wp, &wp);
+            }
+        }
+    }
 }
 
 /* Native input unblock (time_warp/level_warp mechanism): the game sets
@@ -517,6 +648,10 @@ static void tick_handler(void) {
 
     /* native unblock: clear impact_freeze during countdown (time_warp flag) */
     clear_impact_freeze(board);
+    /* v10: forward real arrow state App->ball buffer during countdown */
+    forward_arrows(board, app);
+    /* v11: mod-side countdown drive (native input->force dead pre-done) */
+    countdown_drive(board);
     diag_countdown_state(app, board);
 
     if (!g_loggedBoard) {
@@ -585,7 +720,7 @@ static DWORD WINAPI InitThread(LPVOID param) {
     read_config();
     diag_logf("config ENABLE=%d", g_enabled);
     build_tick_hook();
-    diag_log("[hub_clean_entry v09] hooks installed (tick only).");
+    diag_log("[hub_clean_entry v11] hooks installed (tick only).");
     return 0;
 }
 
@@ -606,7 +741,7 @@ BOOL APIENTRY DllMain(HMODULE hInst, DWORD reason, LPVOID lpReserved) {
                 }
             }
         }
-        diag_log("=== HUB_CLEAN_ENTRY v09 LOADED ===");
+        diag_log("=== HUB_CLEAN_ENTRY v11 LOADED ===");
         diag_log("INIT log=hub_clean_entry.log cfg=hub_clean_entry.txt");
         load_real_bass();
         {

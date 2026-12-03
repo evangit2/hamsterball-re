@@ -1,4 +1,4 @@
-hub_clean_entry v09 — hub-world clean entry (hide READY/SET/GO, live ball, no timer/target).
+hub_clean_entry v11 — hub-world clean entry (hide READY/SET/GO, live ball, no timer/target).
 
 What it does (ENABLE=1)
 - Countdown phases run their NATURAL course: the level banner (race name
@@ -11,9 +11,16 @@ What it does (ENABLE=1)
   Render-only, does not touch the state machine.
 - Ball drivable during countdown: update-side steering block reads
   done=[edx+0x3A4C] at 0x4085C3 and skips ALL force computation while 0
-  (je 0x408634 at 0x4085CB). v08 patches it JE->JMP (verify-or-skip,
-  restored on ENABLE=0). Every other guard stays native: ball+0x768 /
-  +0x2F9 / +0x300 / +0x324, ghost +0x18, f808 decrement.
+  (je 0x408634 at 0x4085CB). The mod patches it JE->JMP (verify-or-skip,
+  restored on ENABLE=0), zeroes ball+0x808 per tick, and forwards the
+  four arrow bytes App-buffer -> ball-buffer (the steer block reads the
+  ball's own buffer). BUT the native input->force path stays dead while
+  done==0 (rig-proven: keys present, guards pass, zero accumulation).
+  So the mod also applies camera-relative arrow force itself during
+  done==0 (v11 countdown_drive: yaw = ball+0x198, 30 units/sec * real
+  dt; Up verified +X at Warm-Up spawn, matching native post-GO). Y
+  untouched. Every other guard stays native: ball+0x768 / +0x2F9 /
+  +0x300 / +0x324, ghost +0x18, f808 decrement.
 - impact_freeze: zeroes ball+0x808 per tick while done==0 (the
   time_warp/level_warp flag; native writers: spawn/E:ACTION=10,
   N:WATER, entity-init=50, E:CATAPULTBOTTOM=1000, per-tick decrement).
