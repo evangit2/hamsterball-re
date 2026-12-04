@@ -6,7 +6,15 @@
  *      8-ball you touched. Variable defaults to 0 every new race.
  *   2. Pressing 8 (normal 0x38 or numpad 0x68) spawns an 8-ball 60 units
  *      in front of the hamster, facing direction from ball+0x194/0x198.
+ *      The spawn ANGLE is frozen at press time: while 8 is held, the ball
+ *      is re-driven every frame to player+dir0*60 via force accumulators
+ *      (never pos-written), so it does not pivot when the hamster turns.
+ *      Fused walls: if game collision holds the ball off its spot, the
+ *      player is pushed back too, so walls block both. Letting GO of 8
+ *      wakes the native chase AI (ball+0xC74 = 1).
  *      Spawned ball radius = variable. If variable == 0, no spawn.
+ *      Pressing 8 while the ball is live instantly despawns it
+ *      (holding after that does nothing).
  *
  * TOUCH DETECT:
  *   Hook 0x00406FD1 (Ball_Update collision, fld [edi+0x284]).
@@ -187,6 +195,7 @@ static void load_real_bass(void)
 #define BALL_FALL_TIMER     0xC60
 #define BALL_HOME           0xC70
 #define BALL_CHASE          0xC6C
+#define BALL_AI_FLAG        0xC74
 #define BALL_SPINDISTANCE   0xC7C
 #define BALL_ALLOC_SIZE     0xC98
 
@@ -215,6 +224,10 @@ static volatile DWORD g_log_pending = 0;      /* 1 = touch needs log line */
 static void* g_last_board = NULL;
 static void* g_spawned_ball = NULL;   /* toggled ball, NULL = none yet */
 static volatile int g_ball_alive = 0; /* 1 = spawned ball currently live */
+static volatile int g_held = 0;       /* 1 = 8 key down, ball pinned to player */
+static float g_hold_dirx = 0.0f;      /* frozen facing dir captured at spawn */
+static float g_hold_dirz = 1.0f;
+static volatile DWORD g_hold_log_tick = 0;
 #define BALL_VTABLE_ADDR 0x004CF3A0
 
 static int is_spawned_valid(void)
@@ -406,12 +419,93 @@ static void despawn_stored_8ball(void)
     /* park far underground so a lingering list entry can't collide */
     *(float*)(b + BALL_DISPLAY_Y) = -5000.0f;
     g_ball_alive = 0;
+    g_held = 0;
     g_despawn_count++;
 
     {
         char buf[64];
         int n = wsprintfA(buf, "[DESPAWN %lu] ball hidden\r\n",
             (unsigned long)g_despawn_count);
+        write_log_line(buf, n);
+    }
+}
+
+static void release_stored_8ball(void)
+{
+    /* Key UP: wake native chase AI (Gate 0x4083AE needs +0xC74 nonzero). */
+    BYTE *b = (BYTE*)g_spawned_ball;
+    *(DWORD*)(b + BALL_AI_FLAG) = 1;
+    g_ball_alive = 1;
+    g_held = 0;
+
+    {
+        char buf[64];
+        int n = wsprintfA(buf, "[RELEASE] AI on\r\n");
+        write_log_line(buf, n);
+    }
+}
+
+/* Per-frame while 8 is held: drive ball toward player+dir0*60 via force
+ * accumulators (never pos-write a live ball). Wall fusion: if the game's
+ * own collision holds the ball off the desired spot (err stays large),
+ * push the player back by a fraction of err so the wall blocks both. */
+static void hold_follow_drive(void* player_ball)
+{
+    if (!is_spawned_valid() || !g_ball_alive) { g_held = 0; return; }
+    BYTE *src = (BYTE*)player_ball;
+    BYTE *b = (BYTE*)g_spawned_ball;
+    if (IsBadReadPtr(src, 0x300) || IsBadReadPtr(b, 0x300)) return;
+
+    float px = *(float*)(src + BALL_DISPLAY_X);
+    float py = *(float*)(src + BALL_DISPLAY_Y);
+    float pz = *(float*)(src + BALL_DISPLAY_Z);
+    float pvx = *(float*)(src + BALL_VEL_X);
+    float pvy = *(float*)(src + BALL_VEL_Y);
+    float pvz = *(float*)(src + BALL_VEL_Z);
+
+    float des_x = px + g_hold_dirx * SPAWN_DISTANCE;
+    float des_y = py + 20.0f;
+    float des_z = pz + g_hold_dirz * SPAWN_DISTANCE;
+
+    float bx = *(float*)(b + BALL_DISPLAY_X);
+    float by = *(float*)(b + BALL_DISPLAY_Y);
+    float bz = *(float*)(b + BALL_DISPLAY_Z);
+    float bvx = *(float*)(b + BALL_VEL_X);
+    float bvy = *(float*)(b + BALL_VEL_Y);
+    float bvz = *(float*)(b + BALL_VEL_Z);
+
+    /* keep AI off while pinned */
+    *(DWORD*)(b + BALL_AI_FLAG) = 0;
+
+    float ex = des_x - bx, ey = des_y - by, ez = des_z - bz;
+
+    /* ball drive: err * 1.5 + velocity feedforward, clamped */
+    float fx = ex * 1.5f + (pvx - bvx) * 0.5f;
+    float fy = ey * 1.5f + (pvy - bvy) * 0.5f;
+    float fz = ez * 1.5f + (pvz - bvz) * 0.5f;
+    if (fx > 20.0f) fx = 20.0f; if (fx < -20.0f) fx = -20.0f;
+    if (fy > 20.0f) fy = 20.0f; if (fy < -20.0f) fy = -20.0f;
+    if (fz > 20.0f) fz = 20.0f; if (fz < -20.0f) fz = -20.0f;
+    *(float*)(b + BALL_VEL_X) = fx;
+    *(float*)(b + BALL_VEL_Y) = fy;
+    *(float*)(b + BALL_VEL_Z) = fz;
+
+    /* fused walls: ball stuck off-spot => wall is between; hold player too */
+    float exz2 = ex * ex + ez * ez;
+    if (exz2 > 36.0f) {
+        float pfx = *(float*)(src + BALL_VEL_X);
+        float pfz = *(float*)(src + BALL_VEL_Z);
+        pfx += -ex * 0.25f;
+        pfz += -ez * 0.25f;
+        if (pfx > 20.0f) pfx = 20.0f; if (pfx < -20.0f) pfx = -20.0f;
+        if (pfz > 20.0f) pfz = 20.0f; if (pfz < -20.0f) pfz = -20.0f;
+        *(float*)(src + BALL_VEL_X) = pfx;
+        *(float*)(src + BALL_VEL_Z) = pfz;
+    }
+
+    if (++g_hold_log_tick % 120 == 0) {
+        char buf[128];
+        int n = wsprintfA(buf, "[HOLD] err=(%.0f,%.0f,%.0f)\r\n", ex, ey, ez);
         write_log_line(buf, n);
     }
 }
@@ -479,7 +573,12 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
         *(float*)(b + BALL_ALPHA) = 1.0f;
         *(float*)(b + BALL_FALL_TIMER) = 1.0f;
         *(float*)(b + BALL_RADIUS) = size;
+        *(DWORD*)(b + BALL_AI_FLAG) = 0;
         g_ball_alive = 1;
+        g_held = 1;
+        g_hold_dirx = dirx;
+        g_hold_dirz = dirz;
+        g_hold_log_tick = 0;
         g_spawn_count++;
 
         {
@@ -522,6 +621,9 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     /* radius = stored size (the whole point of the mod) */
     *(float*)(b + BALL_RADIUS) = size;
 
+    /* AI stays OFF until key release */
+    *(DWORD*)(b + BALL_AI_FLAG) = 0;
+
     *(float*)(b + BALL_CHASE) = 100000.0f;
     *(float*)(b + BALL_HOME) = 100000.0f;
     *(float*)(b + BALL_SPINDISTANCE) = 1.0f;
@@ -531,6 +633,10 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
 
     g_spawned_ball = ball;
     g_ball_alive = 1;
+    g_held = 1;                 /* spawned under a held key: pinned */
+    g_hold_dirx = dirx;         /* frozen angle: never re-read while held */
+    g_hold_dirz = dirz;
+    g_hold_log_tick = 0;
     g_spawn_count++;
 
     {
@@ -568,6 +674,7 @@ static DWORD WINAPI mod_thread(LPVOID param)
             g_stored_size = 0.0f;
             g_spawned_ball = NULL;
             g_ball_alive = 0;
+            g_held = 0;
             if (scene) write_log_line("[RESET] new race: stored size = 0\r\n", 37);
             prev_down = 0;
         }
@@ -589,8 +696,8 @@ static DWORD WINAPI mod_thread(LPVOID param)
         int down = ((k8 & 0x8000) != 0) || ((kNum8 & 0x8000) != 0);
 
         if (down && !prev_down) {
-            /* Toggle: live ball → despawn even if size is 0.
-               No ball → spawn only if size != 0. */
+            /* DOWN edge: live ball -> instant despawn (hold does nothing).
+               No ball -> spawn+pinned only if size != 0. */
             if (is_spawned_valid() && g_ball_alive) {
                 despawn_stored_8ball();
             } else {
@@ -602,6 +709,20 @@ static DWORD WINAPI mod_thread(LPVOID param)
                     }
                 }
             }
+        } else if (down && prev_down) {
+            /* HELD: keep ball pinned at frozen spawn angle. */
+            if (g_held && is_spawned_valid() && g_ball_alive) {
+                void *pb = find_player_ball(scene);
+                if (pb && !IsBadReadPtr(pb, 0x20)) {
+                    hold_follow_drive(pb);
+                }
+            }
+        } else if (!down && prev_down) {
+            /* UP edge: release -> native chase AI on. */
+            if (g_held && is_spawned_valid() && g_ball_alive) {
+                release_stored_8ball();
+            }
+            g_held = 0;
         }
         prev_down = down;
     }
