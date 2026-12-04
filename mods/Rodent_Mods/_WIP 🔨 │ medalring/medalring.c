@@ -27,71 +27,84 @@
 #include <string.h>
 #include <ctype.h>
 
+static void load_real_bass(void);
+
 /* ══════════ BASS proxy ══════════ */
 static HMODULE g_hRealBass = NULL;
 typedef int  (__stdcall *BASS_ChannelSetAttributes_t)(DWORD, float, int, int);
 static BASS_ChannelSetAttributes_t real_BASS_ChannelSetAttributes = NULL;
 __declspec(dllexport) int __stdcall BASS_ChannelSetAttributes(DWORD a, float b, int c, int d) {
+    if (!real_BASS_ChannelSetAttributes) load_real_bass();
     if (real_BASS_ChannelSetAttributes) return real_BASS_ChannelSetAttributes(a, b, c, d);
     return 1;
 }
 typedef int  (__stdcall *BASS_MusicPlayEx_t)(DWORD, DWORD, BOOL);
 static BASS_MusicPlayEx_t real_BASS_MusicPlayEx = NULL;
 __declspec(dllexport) int __stdcall BASS_MusicPlayEx(DWORD a, DWORD b, BOOL c) {
+    if (!real_BASS_MusicPlayEx) load_real_bass();
     if (real_BASS_MusicPlayEx) return real_BASS_MusicPlayEx(a, b, c);
     return 1;
 }
 typedef int  (__stdcall *BASS_SetConfig_t)(DWORD, DWORD);
 static BASS_SetConfig_t real_BASS_SetConfig = NULL;
 __declspec(dllexport) int __stdcall BASS_SetConfig(DWORD a, DWORD b) {
+    if (!real_BASS_SetConfig) load_real_bass();
     if (real_BASS_SetConfig) return real_BASS_SetConfig(a, b);
     return 1;
 }
 typedef int  (__stdcall *BASS_Init_t)(int, DWORD, DWORD, HWND, void*);
 static BASS_Init_t real_BASS_Init = NULL;
 __declspec(dllexport) int __stdcall BASS_Init(int a, DWORD b, DWORD c, HWND d, void* e) {
+    if (!real_BASS_Init) load_real_bass();
     if (real_BASS_Init) return real_BASS_Init(a, b, c, d, e);
     return 1;
 }
 typedef int  (__stdcall *BASS_Free_t)(void);
 static BASS_Free_t real_BASS_Free = NULL;
 __declspec(dllexport) int __stdcall BASS_Free(void) {
+    if (!real_BASS_Free) load_real_bass();
     if (real_BASS_Free) return real_BASS_Free();
     return 1;
 }
 typedef int  (__stdcall *BASS_Start_t)(void);
 static BASS_Start_t real_BASS_Start = NULL;
 __declspec(dllexport) int __stdcall BASS_Start(void) {
+    if (!real_BASS_Start) load_real_bass();
     if (real_BASS_Start) return real_BASS_Start();
     return 1;
 }
 typedef int  (__stdcall *BASS_Stop_t)(void);
 static BASS_Stop_t real_BASS_Stop = NULL;
 __declspec(dllexport) int __stdcall BASS_Stop(void) {
+    if (!real_BASS_Stop) load_real_bass();
     if (real_BASS_Stop) return real_BASS_Stop();
     return 1;
 }
 typedef int  (__stdcall *BASS_ErrorGetCode_t)(void);
 static BASS_ErrorGetCode_t real_BASS_ErrorGetCode = NULL;
 __declspec(dllexport) int __stdcall BASS_ErrorGetCode(void) {
+    if (!real_BASS_ErrorGetCode) load_real_bass();
     if (real_BASS_ErrorGetCode) return real_BASS_ErrorGetCode();
     return 0;
 }
 typedef DWORD (__stdcall *BASS_MusicLoad_t)(int, void*, DWORD, DWORD, DWORD, DWORD);
 static BASS_MusicLoad_t real_BASS_MusicLoad = NULL;
 __declspec(dllexport) DWORD __stdcall BASS_MusicLoad(int a, void* b, DWORD c, DWORD d, DWORD e, DWORD f) {
+    if (!real_BASS_MusicLoad) load_real_bass();
     if (real_BASS_MusicLoad) return real_BASS_MusicLoad(a, b, c, d, e, f);
     return 0;
 }
 typedef int  (__stdcall *BASS_ChannelStop_t)(DWORD);
 static BASS_ChannelStop_t real_BASS_ChannelStop = NULL;
 __declspec(dllexport) int __stdcall BASS_ChannelStop(DWORD a) {
+    if (!real_BASS_ChannelStop) load_real_bass();
     if (real_BASS_ChannelStop) return real_BASS_ChannelStop(a);
     return 1;
 }
 typedef int  (__stdcall *BASS_ChannelSetAttribute_t)(DWORD, DWORD, float);
 static BASS_ChannelSetAttribute_t real_BASS_ChannelSetAttribute = NULL;
 __declspec(dllexport) int __stdcall BASS_ChannelSetAttribute(DWORD a, DWORD b, float c) {
+    if (!real_BASS_ChannelSetAttribute) load_real_bass();
     if (real_BASS_ChannelSetAttribute) return real_BASS_ChannelSetAttribute(a, b, c);
     return 1;
 }
@@ -117,6 +130,7 @@ __declspec(dllexport) DWORD __stdcall BASS_SampleCreate(DWORD a, DWORD b, DWORD 
 __declspec(dllexport) DWORD __stdcall BASS_SampleGetChannel(DWORD a, BOOL b) { return 0; }
 
 static void load_real_bass(void) {
+    if (g_hRealBass) return;
     g_hRealBass = LoadLibraryA("bass_real.dll");
     if (!g_hRealBass) {
         char path[MAX_PATH]; HMODULE hSelf = NULL;
