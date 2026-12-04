@@ -1,4 +1,4 @@
-/* hub_banner v02 — RodentRacer hub testing: custom banner text + strip color.
+/* hub_banner v03 — RodentRacer hub testing: custom banner text + strip color.
  *
  * BASS proxy v3 lazy loader, tick host 0x46C1F1 5B JMP sig 5E 83 C4 08 C3
  * (verify-or-skip), board resolve App 0x5341E0 +0x220 profile +0x0C board,
@@ -24,6 +24,10 @@
  *       (~160 ticks ~3s, fades natively).
  * Gates: only when paused == 0, quit == 0, board valid.
  * Throttle: edge only — holding X never retriggers.
+ * v03 cooldown: board+0x29B8 read BEFORE firing; if > -800 (0xFFFFFCE0,
+ *   banner still sweeping/fading) the press is ignored entirely (no txt
+ *   re-read, no writes) with one COOLDOWN log line. If <= -800 fire
+ *   normally. Cooldown == animation length, zero timers.
  * Log: hub_banner.log in the game dir (INIT line, per-press BANNER line
  *   with text + color source, per-board native pointer save line).
  *
@@ -89,6 +93,7 @@ typedef DWORD HFX;
 #define BOARD_BANNER_LIFE    0x29B8   /* int banner life 800 -> -800 */
 
 #define BANNER_LIFE_RESTART  800
+#define BANNER_LIFE_DONE     (-800)  /* v03 cooldown: life > DONE = still sweeping */
 #define BANNER_BUF_SIZE      256
 
 /* Tick host: epilogue sig 5E 83 C4 08 C3 (pop esi / add esp,8 / ret) */
@@ -390,8 +395,20 @@ static int g_prevXDown = 0;   /* X key state last tick (edge detect) */
 
 static void fire_banner(DWORD board) {
     DWORD oldProt;
+    int life;
     if (IsBadReadPtr((void*)(board + BOARD_BANNER_TEXT), 8))
         return;
+    /* v03 cooldown: banner life > -800 (0xFFFFFCE0) means the sweep/fade
+     * is still running. Ignore the press entirely: no txt re-read, no
+     * writes — just one COOLDOWN line. Edge-triggered, so one log per
+     * ignored press is fine. Cooldown length == animation length, zero
+     * timers. */
+    life = *(int*)(board + BOARD_BANNER_LIFE);
+    if (life > BANNER_LIFE_DONE) {
+        diag_logf("COOLDOWN board=%08X life=%d ignored (banner active)",
+                  board, life);
+        return;
+    }
     /* Save the native pointer once per board. */
     if (board != g_savedBoard) {
         g_nativePtr = *(DWORD*)(board + BOARD_BANNER_TEXT);
@@ -547,7 +564,7 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         if (s) *s = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== HUB_BANNER v02 LOADED ===");
+    diag_logf("=== HUB_BANNER v03 LOADED ===");
     build_tick_hook();
     build_color_hook();
     return 0;

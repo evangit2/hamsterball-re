@@ -1,4 +1,4 @@
-# hub_banner v02 — RodentRacer hub-testing banner mod (bass.dll proxy)
+# hub_banner v03 — RodentRacer hub-testing banner mod (bass.dll proxy)
 
 Shows custom banner text **and strip color** on demand: press **X** and the
 level-name banner sweeps again with your text and color. For hub testing:
@@ -45,16 +45,21 @@ Color: #FFFF00
   (`App+0x159`) is 0, with a valid board.
 - X key (`VK 0x58`) edge-triggered poll in the tick hook (main thread, no
   background thread): one fresh press = one banner; holding X never
-  retriggers.
+  retriggers. Cooldown: a press while the banner is still sweeping
+  (`board+0x29B8 > -800`) is ignored and logged (`COOLDOWN ... ignored
+  (banner active)`), so X can't stack or break anything — the cooldown
+  ends exactly when the animation ends.
 - On each press: native `board+0x29B4` pointer saved once per board, then
   pointed at the mod-owned 256B buffer (VirtualProtect writes), and
   `board+0x29B8 = 800` re-runs the full banner sweep natively.
 
 ## Log — `hub_banner.log` (game folder)
 
-- `=== HUB_BANNER v02 LOADED ===` on init, plus `HOOK:` lines.
+- `=== HUB_BANNER v03 LOADED ===` on init, plus `HOOK:` lines.
 - `SAVE board=... native_ptr=...` once per board (first X press).
 - `BANNER board=... text="..." color=...` on every X press.
+- `COOLDOWN board=... life=... ignored (banner active)` on presses
+  during an active sweep.
 
 ## Build
 
