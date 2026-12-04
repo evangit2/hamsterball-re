@@ -2,8 +2,9 @@
  * 8ball_touch_spawn.c — BASS.dll proxy: touch-to-store size, 8-key to spawn.
  *
  * SPEC (RodentRacer):
- *   1. Touching an 8-ball sets a variable to the size (radius) of the
- *      8-ball you touched. Variable defaults to 0 every new race.
+ *   1. Touching an 8-ball sets a variable to the 8-ball's size DIVIDED BY
+ *      the current player size (a ratio). Variable defaults to 0 every
+ *      new race.
  *   2. Pressing 8 (normal 0x38 or numpad 0x68) spawns an 8-ball 60 units
  *      in front of the hamster, facing direction from ball+0x194/0x198.
  *      The spawn ANGLE is frozen at press time: while 8 is held, the ball
@@ -12,7 +13,8 @@
  *      Fused walls: if game collision holds the ball off its spot, the
  *      player is pushed back too, so walls block both. Letting GO of 8
  *      wakes the native chase AI (ball+0xC74 = 1).
- *      Spawned ball radius = variable. If variable == 0, no spawn.
+ *      Spawned radius = round(var * current player size), min 1.
+ *      If variable == 0, no spawn.
  *      Pressing 8 while the ball is live instantly despawns it
  *      (holding after that does nothing).
  *
@@ -216,7 +218,9 @@ static const BYTE HOOK_ORIG[] = { 0xD9, 0x87, 0x84, 0x02, 0x00, 0x00 };
  * Shared state
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-static volatile float g_stored_size = 0.0f;   /* touch-stored 8-ball radius */
+static volatile float g_stored_size = 0.0f;   /* touch-stored RATIO (8ball/player) */
+static volatile DWORD g_touch_8r_bits = 0;    /* raw 8-ball radius bits from cave */
+static volatile DWORD g_touch_pr_bits = 0;    /* raw player radius bits from cave */
 static volatile DWORD g_touch_count = 0;
 static volatile DWORD g_spawn_count = 0;
 static volatile DWORD g_despawn_count = 0;
@@ -351,21 +355,32 @@ static void install_hook(void)
     cave[p++] = 0x74; cave[p++] = 0x00; int je_done2 = p - 1;
 
     int hit = p;
-    /* ECX = 8-ball ptr: if EAX==-1 then ESI else EDI */
+    /* ECX = 8-ball ptr, EDX = player ptr: if EAX==-1 (ESI is 8-ball)
+       then ECX=ESI, EDX=EDI, else ECX=EDI, EDX=ESI */
     /* CMP EAX,-1 ; JNE edi_is_8ball */
     cave[p++] = 0x3D; *(DWORD*)(cave + p) = 0xFFFFFFFF; p += 4;
-    cave[p++] = 0x75; cave[p++] = 0x02;  /* JNE +2 -> MOV ECX,EDI */
+    cave[p++] = 0x75; cave[p++] = 0x06;  /* JNE +6 -> EDX=ESI / ECX=EDI */
     /* MOV ECX,ESI */
     cave[p++] = 0x8B; cave[p++] = 0xCE;  /* MOV ECX,ESI */
-    cave[p++] = 0xEB; cave[p++] = 0x02;  /* JMP +2 over next */
+    /* MOV EDX,EDI */
+    cave[p++] = 0x8B; cave[p++] = 0xD7;  /* MOV EDX,EDI */
+    cave[p++] = 0xEB; cave[p++] = 0x04;  /* JMP +4 over next pair */
     /* MOV ECX,EDI */
     cave[p++] = 0x8B; cave[p++] = 0xCF;  /* MOV ECX,EDI */
-    /* MOV ECX,[ECX+0x284] — radius bits */
+    /* MOV EDX,ESI */
+    cave[p++] = 0x8B; cave[p++] = 0xD6;  /* MOV EDX,ESI */
+    /* MOV ECX,[ECX+0x284] — 8-ball radius bits */
     cave[p++] = 0x8B; cave[p++] = 0x89;
     *(DWORD*)(cave + p) = BALL_RADIUS; p += 4;
-    /* MOV [g_stored_size],ECX */
+    /* MOV [g_touch_8r_bits],ECX */
     cave[p++] = 0x89; cave[p++] = 0x0D;
-    *(DWORD*)(cave + p) = (DWORD)&g_stored_size; p += 4;
+    *(DWORD*)(cave + p) = (DWORD)&g_touch_8r_bits; p += 4;
+    /* MOV EDX,[EDX+0x284] — player radius bits */
+    cave[p++] = 0x8B; cave[p++] = 0x92;
+    *(DWORD*)(cave + p) = BALL_RADIUS; p += 4;
+    /* MOV [g_touch_pr_bits],EDX */
+    cave[p++] = 0x89; cave[p++] = 0x15;
+    *(DWORD*)(cave + p) = (DWORD)&g_touch_pr_bits; p += 4;
     /* INC [g_touch_count] */
     cave[p++] = 0xFF; cave[p++] = 0x05;
     *(DWORD*)(cave + p) = (DWORD)&g_touch_count; p += 4;
@@ -505,7 +520,7 @@ static void hold_follow_drive(void* player_ball)
 
     if (++g_hold_log_tick % 120 == 0) {
         char buf[128];
-        int n = wsprintfA(buf, "[HOLD] err=(%.0f,%.0f,%.0f)\r\n", ex, ey, ez);
+        int n = wsprintfA(buf, "[HOLD] err=(%d,%d,%d)\r\n", (int)ex, (int)ey, (int)ez);
         write_log_line(buf, n);
     }
 }
@@ -559,6 +574,11 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     float spawn_y = py + 20.0f;
     float spawn_z = pz + dirz * SPAWN_DISTANCE;
 
+    /* ratio -> actual: round(var * current player size). min 1.0. */
+    float prad = *(float*)(src + BALL_RADIUS);
+    float actual = floorf(size * prad + 0.5f);
+    if (actual < 1.0f) actual = 1.0f;
+
     /* ── Reuse path: toggled ball still valid but hidden → reposition it ── */
     if (is_spawned_valid() && !g_ball_alive) {
         BYTE *b = (BYTE*)g_spawned_ball;
@@ -572,7 +592,7 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
         *(BYTE*)(b + BALL_IS_ACTIVE) = 1;
         *(float*)(b + BALL_ALPHA) = 1.0f;
         *(float*)(b + BALL_FALL_TIMER) = 1.0f;
-        *(float*)(b + BALL_RADIUS) = size;
+        *(float*)(b + BALL_RADIUS) = actual;
         *(DWORD*)(b + BALL_AI_FLAG) = 0;
         g_ball_alive = 1;
         g_held = 1;
@@ -582,11 +602,11 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
         g_spawn_count++;
 
         {
-            char buf[160];
+            char buf[192];
             int n = wsprintfA(buf,
-                "[SPAWN %lu] re-show size=%.2f at (%.0f,%.0f,%.0f) dir=(%.2f,%.2f) fcos=%.3f fsin=%.3f\r\n",
-                (unsigned long)g_spawn_count, size, spawn_x, spawn_y, spawn_z,
-                dirx, dirz, fcos, fsin);
+                "[SPAWN %lu] re-show ratiox1000=%d psize=%d actual=%d at (%d,%d,%d)\r\n",
+                (unsigned long)g_spawn_count, (int)(size * 1000.0f), (int)prad, (int)actual,
+                (int)spawn_x, (int)spawn_y, (int)spawn_z);
             write_log_line(buf, n);
         }
         return;
@@ -618,8 +638,8 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     *(float*)(b + BALL_ALPHA) = 1.0f;
     *(float*)(b + BALL_FALL_TIMER) = 1.0f;
 
-    /* radius = stored size (the whole point of the mod) */
-    *(float*)(b + BALL_RADIUS) = size;
+    /* radius = round(var * current player size) */
+    *(float*)(b + BALL_RADIUS) = actual;
 
     /* AI stays OFF until key release */
     *(DWORD*)(b + BALL_AI_FLAG) = 0;
@@ -640,11 +660,12 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     g_spawn_count++;
 
     {
-        char buf[160];
+        char buf[192];
         int n = wsprintfA(buf,
-            "[SPAWN %lu] size=%.2f at (%.0f,%.0f,%.0f) dir=(%.2f,%.2f) fcos=%.3f fsin=%.3f\r\n",
-            (unsigned long)g_spawn_count, size, spawn_x, spawn_y, spawn_z,
-            dirx, dirz, fcos, fsin);
+            "[SPAWN %lu] ratiox1000=%d psize=%d actual=%d at (%d,%d,%d) dirx1000=%d dirz1000=%d\r\n",
+            (unsigned long)g_spawn_count, (int)(size * 1000.0f), (int)prad, (int)actual,
+            (int)spawn_x, (int)spawn_y, (int)spawn_z,
+            (int)(dirx * 1000.0f), (int)(dirz * 1000.0f));
         write_log_line(buf, n);
     }
 }
@@ -683,10 +704,14 @@ static DWORD WINAPI mod_thread(LPVOID param)
         if (g_log_pending) {
             InterlockedExchange(&g_log_pending, 0);
             {
-                float sz = g_stored_size;
-                char buf[96];
-                int n = wsprintfA(buf, "[TOUCH %lu] stored size=%.2f\r\n",
-                    (unsigned long)g_touch_count, sz);
+                float r8, rp, ratio;
+                memcpy(&r8, (const void*)&g_touch_8r_bits, 4);
+                memcpy(&rp, (const void*)&g_touch_pr_bits, 4);
+                ratio = (rp != 0.0f) ? (r8 / rp) : 0.0f;
+                g_stored_size = ratio;
+                char buf[128];
+                int n = wsprintfA(buf, "[TOUCH %lu] 8ball=%d player=%d ratiox1000=%d\r\n",
+                    (unsigned long)g_touch_count, (int)r8, (int)rp, (int)(ratio * 1000.0f));
                 write_log_line(buf, n);
             }
         }
