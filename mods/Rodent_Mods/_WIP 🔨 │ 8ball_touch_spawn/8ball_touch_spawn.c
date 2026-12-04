@@ -210,8 +210,19 @@ static const BYTE HOOK_ORIG[] = { 0xD9, 0x87, 0x84, 0x02, 0x00, 0x00 };
 static volatile float g_stored_size = 0.0f;   /* touch-stored 8-ball radius */
 static volatile DWORD g_touch_count = 0;
 static volatile DWORD g_spawn_count = 0;
+static volatile DWORD g_despawn_count = 0;
 static volatile DWORD g_log_pending = 0;      /* 1 = touch needs log line */
 static void* g_last_board = NULL;
+static void* g_spawned_ball = NULL;   /* toggled ball, NULL = none yet */
+static volatile int g_ball_alive = 0; /* 1 = spawned ball currently live */
+#define BALL_VTABLE_ADDR 0x004CF3A0
+
+static int is_spawned_valid(void)
+{
+    void *b = g_spawned_ball;
+    if (!b || IsBadReadPtr(b, 0x20)) return 0;
+    return *(DWORD*)b == BALL_VTABLE_ADDR;
+}
 
 static void write_log_line(const char *msg, int len)
 {
@@ -383,6 +394,28 @@ static void install_hook(void)
  * Spawn
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+static void despawn_stored_8ball(void)
+{
+    BYTE *b = (BYTE*)g_spawned_ball;
+    *(BYTE*)(b + BALL_DEAD) = 1;
+    *(BYTE*)(b + BALL_IS_ACTIVE) = 0;
+    *(float*)(b + BALL_ALPHA) = 0.0f;
+    *(float*)(b + BALL_VEL_X) = 0.0f;
+    *(float*)(b + BALL_VEL_Y) = 0.0f;
+    *(float*)(b + BALL_VEL_Z) = 0.0f;
+    /* park far underground so a lingering list entry can't collide */
+    *(float*)(b + BALL_DISPLAY_Y) = -5000.0f;
+    g_ball_alive = 0;
+    g_despawn_count++;
+
+    {
+        char buf[64];
+        int n = wsprintfA(buf, "[DESPAWN %lu] ball hidden\r\n",
+            (unsigned long)g_despawn_count);
+        write_log_line(buf, n);
+    }
+}
+
 static void spawn_stored_8ball(void* scene, void* player_ball, float size)
 {
     BYTE *src = (BYTE*)player_ball;
@@ -432,6 +465,34 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     float spawn_y = py + 20.0f;
     float spawn_z = pz + dirz * SPAWN_DISTANCE;
 
+    /* ── Reuse path: toggled ball still valid but hidden → reposition it ── */
+    if (is_spawned_valid() && !g_ball_alive) {
+        BYTE *b = (BYTE*)g_spawned_ball;
+        *(float*)(b + BALL_DISPLAY_X) = spawn_x;
+        *(float*)(b + BALL_DISPLAY_Y) = spawn_y;
+        *(float*)(b + BALL_DISPLAY_Z) = spawn_z;
+        *(float*)(b + BALL_VEL_X) = 0.0f;
+        *(float*)(b + BALL_VEL_Y) = 0.0f;
+        *(float*)(b + BALL_VEL_Z) = 0.0f;
+        *(BYTE*)(b + BALL_DEAD) = 0;
+        *(BYTE*)(b + BALL_IS_ACTIVE) = 1;
+        *(float*)(b + BALL_ALPHA) = 1.0f;
+        *(float*)(b + BALL_FALL_TIMER) = 1.0f;
+        *(float*)(b + BALL_RADIUS) = size;
+        g_ball_alive = 1;
+        g_spawn_count++;
+
+        {
+            char buf[160];
+            int n = wsprintfA(buf,
+                "[SPAWN %lu] re-show size=%.2f at (%.0f,%.0f,%.0f) dir=(%.2f,%.2f) fcos=%.3f fsin=%.3f\r\n",
+                (unsigned long)g_spawn_count, size, spawn_x, spawn_y, spawn_z,
+                dirx, dirz, fcos, fsin);
+            write_log_line(buf, n);
+        }
+        return;
+    }
+
     void *mem = pfn_operator_new(BALL_ALLOC_SIZE);
     if (!mem) return;
     void *ball = pfn_ball_ctor(mem, scene);
@@ -468,6 +529,8 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     pfn_athena_list_append(s + SCENE_BAD_BALLS, (int)ball);
     pfn_athena_list_append(s + SCENE_ALL_BALLS, (int)ball);
 
+    g_spawned_ball = ball;
+    g_ball_alive = 1;
     g_spawn_count++;
 
     {
@@ -503,6 +566,8 @@ static DWORD WINAPI mod_thread(LPVOID param)
         if (scene != g_last_board) {
             g_last_board = scene;
             g_stored_size = 0.0f;
+            g_spawned_ball = NULL;
+            g_ball_alive = 0;
             if (scene) write_log_line("[RESET] new race: stored size = 0\r\n", 37);
             prev_down = 0;
         }
@@ -524,11 +589,17 @@ static DWORD WINAPI mod_thread(LPVOID param)
         int down = ((k8 & 0x8000) != 0) || ((kNum8 & 0x8000) != 0);
 
         if (down && !prev_down) {
-            float sz = g_stored_size;
-            if (sz != 0.0f) {
-                void *pb = find_player_ball(scene);
-                if (pb && !IsBadReadPtr(pb, 0x20) && pfn_operator_new && pfn_ball_ctor) {
-                    spawn_stored_8ball(scene, pb, sz);
+            /* Toggle: live ball → despawn even if size is 0.
+               No ball → spawn only if size != 0. */
+            if (is_spawned_valid() && g_ball_alive) {
+                despawn_stored_8ball();
+            } else {
+                float sz = g_stored_size;
+                if (sz != 0.0f) {
+                    void *pb = find_player_ball(scene);
+                    if (pb && !IsBadReadPtr(pb, 0x20) && pfn_operator_new && pfn_ball_ctor) {
+                        spawn_stored_8ball(scene, pb, sz);
+                    }
                 }
             }
         }
