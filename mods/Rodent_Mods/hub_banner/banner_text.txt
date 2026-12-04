@@ -1,1 +1,2 @@
 Text: HUB TEST
+Color: #FFFF00

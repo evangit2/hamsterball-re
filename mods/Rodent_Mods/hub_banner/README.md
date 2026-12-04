@@ -1,25 +1,45 @@
-# hub_banner v01 — RodentRacer hub-testing banner mod (bass.dll proxy)
+# hub_banner v02 — RodentRacer hub-testing banner mod (bass.dll proxy)
 
-Shows custom banner text on demand: press **X** and the level-name banner
-sweeps again with your text. For hub testing: edit the text, press X in a
-race, and the banner replays natively (~3s, fades on its own).
+Shows custom banner text **and strip color** on demand: press **X** and the
+level-name banner sweeps again with your text and color. For hub testing:
+edit the text/color, press X in a race, and the banner replays natively
+(~3s, fades on its own).
 
 ## Config — `banner_text.txt` (next to the DLL, in the game folder)
 
 ```
 Text: HUB TEST
+Color: #FFFF00
 ```
 
 - Re-read fresh on **every X press** (edit mid-session: the next press
   picks it up).
-- Tolerant parse: single line, `Text:` prefix stripped case-insensitively,
-  newline trimmed, surrounding whitespace trimmed, truncated to 255 chars.
-- Missing file: auto-created with `Text: HUB TEST` and used.
+- Tolerant parse: `Text:` / `Color:` prefixes matched case-insensitively,
+  any line order; `Text:` value newline/whitespace trimmed, truncated to
+  255 chars; `Color:` value tolerant (`#` optional, case-insensitive,
+  exactly 6 hex digits).
+- Missing/invalid `Color:` line → native gold strip, logged
+  (e.g. `color=native gold (no Color line)`); the `BANNER` log line always
+  records which color was applied.
+- Missing file: auto-created with the defaults above and used.
 
 ## Behavior
 
 - Tick hook at `0x46C1F1` (5-byte `5E 83 C4 08 C3` epilogue sig, verified
   before patching; safe skip on mismatch).
+- Banner-only strip-color detour at `0x41B75A` (8-byte
+  `83 EC 14 8B CC 89 64 24 30` sig + shape guards, verified before
+  patching; safe skip on mismatch): replays the stack setup, pushes live
+  mod-owned RGBA (alpha fixed at native 0.75), calls the shared `0x453150`
+  Color4f ctor, returns to `0x41B771`. `0x453150` has 764 call sites and
+  the `0x409AF0` strip renderer 46 — the per-site detour leaves all other
+  HUD (timer ovals, menus) untouched.
+- Strip color source (RE): banner block `0x41B72D-0x41B81C` in board render
+  `0x41B710`; strip quad via `0x409AF0` (site `0x41B7AE`), RGBA param
+  blocks via `0x453150` (vtable `0x4CF300`, `[this+4/8/C/10]` = R/G/B/A),
+  text via `0x4013a0` (string + y = life + `0x190`, color `-1` = white).
+  Native gold = inline pushes at `0x41B763-0x41B76B`
+  (`A=0.75, B=0, G=1, R=1` → `0xBFFFFF00`).
 - Board resolve: `App(0x5341E0)+0x220` profile `+0x0C` board.
 - Gates: fires only when pause flag (`board+0x874`) is 0 and quit flag
   (`App+0x159`) is 0, with a valid board.
@@ -32,9 +52,9 @@ Text: HUB TEST
 
 ## Log — `hub_banner.log` (game folder)
 
-- `=== HUB_BANNER v01 LOADED ===` on init, plus `HOOK:` line.
+- `=== HUB_BANNER v02 LOADED ===` on init, plus `HOOK:` lines.
 - `SAVE board=... native_ptr=...` once per board (first X press).
-- `BANNER board=... text="..."` on every X press.
+- `BANNER board=... text="..." color=...` on every X press.
 
 ## Build
 
