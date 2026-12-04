@@ -1,4 +1,4 @@
-/* hub_banner v04 — RodentRacer hub testing: custom banner text + strip color.
+/* hub_banner v05 — RodentRacer hub testing: custom banner text + strip color.
  *
  * BASS proxy v3 lazy loader, tick host 0x46C1F1 5B JMP sig 5E 83 C4 08 C3
  * (verify-or-skip), board resolve App 0x5341E0 +0x220 profile +0x0C board,
@@ -28,11 +28,13 @@
  *   banner still sweeping/fading) the press is ignored entirely (no txt
  *   re-read, no writes) with one COOLDOWN log line. If <= -800 fire
  *   normally. Cooldown == animation length, zero timers.
- * v04 center hold: after the sweep reaches center (29B8<=0, still >-800),
- *   arm hold_until=now+2000ms (GetTickCount) and clamp 29B8=0 each tick
- *   until expiry; then disarm and native decay resumes (slide-out+fade).
- *   Fire clears hold; board change resets hold. Cooldown gate unchanged
- *   and covers the hold (0 > -800, so X during hold is ignored).
+ * v05 center hold (tick-counted, native-style): after the sweep reaches
+ *   center (29B8<=0, still >-800), arm hold_ticks=120 and clamp 29B8=0
+ *   each tick while hold_ticks>0 (decrement per tick); when it reaches 0
+ *   disarm and native decay resumes (slide-out+fade). Scales with game
+ *   speed and stretches under lag exactly like the native banner — no
+ *   wall clock. Fire clears hold; board change resets hold. Cooldown gate
+ *   unchanged and covers the hold (0 > -800, so X during hold is ignored).
  * Log: hub_banner.log in the game dir (INIT line, per-press BANNER line
  *   with text + color source, per-board native pointer save line).
  *
@@ -398,17 +400,19 @@ static void read_banner_config(void) {
 
 static int g_prevXDown = 0;   /* X key state last tick (edge detect) */
 
-/* v04 center hold: mod-side state, DWORD ms timestamps via GetTickCount.
- * One hold per sweep: g_holdSeenHigh latches once life has been > 0 since
- * the last fire/board-change; the hold arms only on the falling edge
- * (life<=0 while still active). On expiry g_holdDone latches so the
- * 0 -> DONE tail can't re-arm; a fresh sweep (life back > 0) clears it. */
+/* v05 center hold: mod-side tick counter, native-style. One hold per
+ * sweep: g_holdSeenHigh latches once life has been > 0 since the last
+ * fire/board-change; the hold arms only on the falling edge (life<=0
+ * while still active). Each tick while armed clamps 29B8=0 and decrements
+ * g_holdTicks; at 0 the hold disarms and native decay resumes. On expiry
+ * g_holdDone latches so the 0 -> DONE tail can't re-arm; a fresh sweep
+ * (life back > 0) clears it. */
 static DWORD g_holdBoard = 0;   /* board the hold state belongs to */
 static int g_holdArmed = 0;     /* 1 while pinning 29B8=0 at center */
 static int g_holdDone = 0;      /* 1 after expiry until the next sweep */
 static int g_holdSeenHigh = 0;  /* 1 once life > 0 seen (sweep in flight) */
-static DWORD g_holdUntil = 0;   /* GetTickCount() expiry (armed + 2000ms) */
-#define HOLD_MS 2000
+static int g_holdTicks = 0;     /* remaining center-hold game ticks */
+#define HOLD_TICKS 120
 
 static void fire_banner(DWORD board) {
     DWORD oldProt;
@@ -441,12 +445,12 @@ static void fire_banner(DWORD board) {
     *(int*)(board + BOARD_BANNER_LIFE) = BANNER_LIFE_RESTART;
     VirtualProtect((void*)(board + BOARD_BANNER_TEXT), 8,
                    oldProt, &oldProt);
-    /* v04: fresh fire clears hold state (re-arm happens at center). */
+    /* v05: fresh fire clears hold state (re-arm happens at center). */
     g_holdBoard = board;
     g_holdArmed = 0;
     g_holdDone = 0;
     g_holdSeenHigh = 0;
-    g_holdUntil = 0;
+    g_holdTicks = 0;
     diag_logf("BANNER board=%08X text=\"%s\" color=%s", board, g_banner, g_colorSrc);
 }
 
@@ -470,14 +474,14 @@ static void tick_handler(void) {
         fire_banner(board);
     g_prevXDown = xDown;
 
-    /* v04 center hold: same board only; board change resets. Cooldown
+    /* v05 center hold: same board only; board change resets. Cooldown
      * gate above is unchanged and covers the hold (0 > -800). */
     if (board != g_holdBoard) {
         g_holdBoard = board;
         g_holdArmed = 0;
         g_holdDone = 0;
         g_holdSeenHigh = 0;
-        g_holdUntil = 0;
+        g_holdTicks = 0;
     } else if (!IsBadReadPtr((void*)(board + BOARD_BANNER_LIFE), 4)) {
         int life = *(int*)(board + BOARD_BANNER_LIFE);
         if (life > BANNER_LIFE_DONE && life > 0) {
@@ -489,15 +493,14 @@ static void tick_handler(void) {
         } else if (!g_holdArmed) {
             if (!g_holdDone && g_holdSeenHigh &&
                 life <= 0 && life > BANNER_LIFE_DONE) {
-                g_holdUntil = GetTickCount() + HOLD_MS;
+                g_holdTicks = HOLD_TICKS;
                 g_holdArmed = 1;
                 g_holdSeenHigh = 0;
-                diag_logf("HOLD board=%08X armed until=%u life=%d",
-                          board, g_holdUntil, life);
+                diag_logf("HOLD board=%08X armed ticks=%d life=%d",
+                          board, g_holdTicks, life);
             }
         } else {
-            DWORD now = GetTickCount();
-            if (now < g_holdUntil) {
+            if (g_holdTicks > 0) {
                 if (life != 0 &&
                     !IsBadWritePtr((void*)(board + BOARD_BANNER_LIFE), 4)) {
                     DWORD oldProt;
@@ -507,12 +510,18 @@ static void tick_handler(void) {
                     VirtualProtect((void*)(board + BOARD_BANNER_LIFE), 4,
                                    oldProt, &oldProt);
                 }
+                g_holdTicks--;
+                if (g_holdTicks == 0) {
+                    g_holdArmed = 0;
+                    g_holdDone = 1;
+                    diag_logf("HOLD board=%08X expired after %d ticks, decay resumes",
+                              board, HOLD_TICKS);
+                }
             } else {
                 g_holdArmed = 0;
                 g_holdDone = 1;
-                g_holdUntil = 0;
-                diag_logf("HOLD board=%08X expired, decay resumes",
-                          board);
+                diag_logf("HOLD board=%08X expired after %d ticks, decay resumes",
+                          board, HOLD_TICKS);
             }
         }
     }
@@ -634,7 +643,7 @@ static DWORD WINAPI init_thread(LPVOID unused) {
         if (s) *s = 0;
         strncpy(g_modDir, path, MAX_PATH - 1);
     }
-    diag_logf("=== HUB_BANNER v04 LOADED ===");
+    diag_logf("=== HUB_BANNER v05 LOADED ===");
     build_tick_hook();
     build_color_hook();
     return 0;
