@@ -13,7 +13,9 @@
  *      Fused walls: if game collision holds the ball off its spot, the
  *      player is pushed back too, so walls block both. Letting GO of 8
  *      wakes the native chase AI (ball+0xC74 = 1).
- *      Spawned radius = round(var * current player size), min 1.
+ *      Spawned radius = round(var * current player size).
+ *      actual > 300 = no spawn, harmless crash (null write).
+ *      actual < 4 = no spawn, [SMALL] log with would-be spawn pos.
  *      If variable == 0, no spawn.
  *      Pressing 8 while the ball is live instantly despawns it
  *      (holding after that does nothing).
@@ -578,6 +580,27 @@ static void spawn_stored_8ball(void* scene, void* player_ball, float size)
     float prad = *(float*)(src + BALL_RADIUS);
     float actual = floorf(size * prad + 0.5f);
     if (actual < 1.0f) actual = 1.0f;
+
+    /* Size gates: >300 = harmless crash, <4 = log would-be spot only. */
+    if (actual > 300.0f) {
+        char buf[192];
+        int n = wsprintfA(buf,
+            "[HUGE] ratiox1000=%d psize=%d actual=%d would-be=(%d,%d,%d) crashing\r\n",
+            (int)(size * 1000.0f), (int)prad, (int)actual,
+            (int)spawn_x, (int)spawn_y, (int)spawn_z);
+        write_log_line(buf, n);
+        *(volatile int*)0 = 1;  /* harmless AV: game crash dialog, no side effects */
+        return;
+    }
+    if (actual < 4.0f) {
+        char buf[192];
+        int n = wsprintfA(buf,
+            "[SMALL] ratiox1000=%d psize=%d actual=%d would-be=(%d,%d,%d) no spawn\r\n",
+            (int)(size * 1000.0f), (int)prad, (int)actual,
+            (int)spawn_x, (int)spawn_y, (int)spawn_z);
+        write_log_line(buf, n);
+        return;
+    }
 
     /* ── Reuse path: toggled ball still valid but hidden → reposition it ── */
     if (is_spawned_valid() && !g_ball_alive) {
