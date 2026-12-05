@@ -1,5 +1,5 @@
 /*
- * bus_bumper.cpp — HamsterBus bumper as a standalone HB+ mod (MinGW).
+ * bump_detector.cpp — HamsterBus bumper as a standalone HB+ mod (MinGW).
  *
  * Listens for YOUR ball bumping any other ball (onBallBump, either side a
  * player ball idx 0-3) and publishes the OTHER ball's card:
@@ -12,7 +12,7 @@
  * AI flag = ball+0xC74 nonzero (the same byte the native chase gate reads):
  * a normal 8-ball has it set, a chrome ball does not.
  *
- * Log: bus_bumper.log (throttled: first bump + one line per 2s while busy).
+ * Log: bump_detector.log (throttled: first bump + one line per 2s while busy).
  */
 #include "nocrt.h"
 #include "HamsterballAPI.h"
@@ -26,7 +26,7 @@ static DWORD g_last_log_tick = 0;
 
 static void blog(const char *msg, int len)
 {
-    HANDLE h = CreateFileA("bus_bumper.log", FILE_APPEND_DATA,
+    HANDLE h = CreateFileA("bump_detector.log", FILE_APPEND_DATA,
         FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -87,7 +87,7 @@ static void* __thiscall sc_dtor(void* thisptr, int flags) {
     if (flags & 1) nc_free(thisptr);
     return thisptr;
 }
-static const char* __thiscall get_mod_name(void*) { return "Bus Bumper"; }
+static const char* __thiscall get_mod_name(void*) { return "Bump Detector"; }
 static const char* __thiscall get_author(void*) { return "RodentRacer"; }
 static int __thiscall get_version(void*) { return HAMSTERBALL_API_VERSION; }
 static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
@@ -96,7 +96,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    blog("[BUS] log=bus_bumper.log bumper v1\r\n", 39);
+    blog("[BUS] log=bump_detector.log bumper v1\r\n", 39);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);

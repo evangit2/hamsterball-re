@@ -1,5 +1,5 @@
 /*
- * bus_helper.cpp — HamsterBus v1 broker as a standalone HB+ mod (MinGW).
+ * signal_mapper.cpp — HamsterBus v1 broker as a standalone HB+ mod (MinGW).
  *
  * Depends on NOTHING but the game + loader: creates (or opens) the shared
  * block, forwards wiring.txt routes (LEVEL copy + PULSE edge-forward),
@@ -9,7 +9,7 @@
  * creates the block); without the helper there is simply no route
  * forwarding and no sys.race_reset announcements.
  *
- * Log: bus_helper.log in the game dir. INIT line first, then routes.
+ * Log: signal_mapper.log in the game dir. INIT line first, then routes.
  */
 #include "nocrt.h"
 #include "HamsterballAPI.h"
@@ -34,7 +34,7 @@ static void* g_last_scene = NULL;
 
 static void hlog(const char *msg, int len)
 {
-    HANDLE h = CreateFileA("bus_helper.log", FILE_APPEND_DATA,
+    HANDLE h = CreateFileA("signal_mapper.log", FILE_APPEND_DATA,
         FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -240,7 +240,7 @@ static void* __thiscall sc_dtor(void* thisptr, int flags) {
     if (flags & 1) nc_free(thisptr);
     return thisptr;
 }
-static const char* __thiscall get_mod_name(void*) { return "Bus Helper"; }
+static const char* __thiscall get_mod_name(void*) { return "Signal Mapper"; }
 static const char* __thiscall get_author(void*) { return "RodentRacer"; }
 static int __thiscall get_version(void*) { return HAMSTERBALL_API_VERSION; }
 static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
@@ -249,7 +249,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    hlog("[BUS] log=bus_helper.log helper v1\r\n", 37);
+    hlog("[BUS] log=signal_mapper.log helper v1\r\n", 37);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);

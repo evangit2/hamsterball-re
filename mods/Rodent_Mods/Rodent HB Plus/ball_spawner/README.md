@@ -1,4 +1,4 @@
-# bus_maker (HamsterBus maker, HB+)
+# ball_spawner (HamsterBus maker, HB+)
 
 Standalone HB+ mod. Private memorized size + hardcoded 8 key.
 
@@ -20,8 +20,8 @@ Standalone HB+ mod. Private memorized size + hardcoded 8 key.
 - Key is hardcoded (DIK 0x09 / 0x48); no key-sensor mod involved.
 
 ## Install
-Copy bus_maker.dll into the loader's Mods folder.
-Log: bus_maker.log (game dir).
+Copy ball_spawner.dll into the loader's Mods folder.
+Log: ball_spawner.log (game dir).
 
 ## Build
 ./build.sh (MinGW 17-entry vtable, nocrt, canonical v2.1 header).

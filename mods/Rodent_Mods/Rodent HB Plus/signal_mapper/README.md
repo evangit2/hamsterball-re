@@ -1,4 +1,4 @@
-# bus_helper (HamsterBus v1 broker, HB+)
+# signal_mapper (HamsterBus v1 broker, HB+)
 
 Standalone HB+ mod. Depends on nothing but the game + loader.
 
@@ -15,8 +15,8 @@ Standalone HB+ mod. Depends on nothing but the game + loader.
 - Publishes: sys.race_reset (PULSE, broadcast — no route needed).
 
 ## Install
-Copy bus_helper.dll into the loader's Mods folder. Optional wiring.txt
-next to Hamsterball.exe. Log: bus_helper.log (game dir).
+Copy signal_mapper.dll into the loader's Mods folder. Optional wiring.txt
+next to Hamsterball.exe. Log: signal_mapper.log (game dir).
 
 ## Build
 ./build.sh (MinGW 17-entry vtable, nocrt, canonical v2.1 header).

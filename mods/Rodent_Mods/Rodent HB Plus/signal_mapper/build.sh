@@ -1,9 +1,9 @@
 #!/bin/bash
-# Build bus_maker (HB+ v3, MinGW 17-entry vtable, nocrt)
+# Build signal_mapper (HB+ v3, MinGW 17-entry vtable, nocrt)
 cd "$(dirname "$0")"
 cp HamsterballAPI.h HamsterballAPI.h.bak
 sed -i 's/static_assert(/\/\/ static_assert(/g' HamsterballAPI.h
-i686-w64-mingw32-g++ -shared -o bus_maker.dll bus_maker.cpp nocrt.cpp \
+i686-w64-mingw32-g++ -shared -o signal_mapper.dll signal_mapper.cpp nocrt.cpp \
   -I. -O2 -msse2 -mfpmath=sse -mwindows \
   -fno-exceptions -fno-rtti -fno-threadsafe-statics \
   -fno-asynchronous-unwind-tables -fno-unwind-tables \

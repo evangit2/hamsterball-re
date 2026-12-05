@@ -1,4 +1,4 @@
-# bus wiring (bus_helper reads this from the game dir, reloads every race)
+# bus wiring (signal_mapper reads this from the game dir, reloads every race)
 # one route per line:  source -> dst, dst, ...   (# = comment, blank = skip)
 # broadcast sys.* needs NO lines: any mod may poll sys.* bells directly.
 #

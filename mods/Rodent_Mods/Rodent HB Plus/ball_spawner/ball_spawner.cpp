@@ -1,5 +1,5 @@
 /*
- * bus_maker.cpp — HamsterBus maker as a standalone HB+ mod (MinGW).
+ * ball_spawner.cpp — HamsterBus maker as a standalone HB+ mod (MinGW).
  *
  * PRIVATE note (mine, not on the board): g_priv, the memorized size.
  *   - Set: whenever the bump.hit doorbell rings and the card reads
@@ -16,7 +16,7 @@
  * Gates (same as ever): actual > 300 -> log + harmless crash; actual < 4 ->
  * log + the small doorbell; private note 0 -> silence.
  *
- * Log: bus_maker.log. INIT line first.
+ * Log: ball_spawner.log. INIT line first.
  */
 #include "nocrt.h"
 #include "HamsterballAPI.h"
@@ -57,7 +57,7 @@ static DWORD g_hold_ticks = 0;
 
 static void mlog(const char *msg, int len)
 {
-    HANDLE h = CreateFileA("bus_maker.log", FILE_APPEND_DATA,
+    HANDLE h = CreateFileA("ball_spawner.log", FILE_APPEND_DATA,
         FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -351,7 +351,7 @@ static void* __thiscall sc_dtor(void* thisptr, int flags) {
     if (flags & 1) nc_free(thisptr);
     return thisptr;
 }
-static const char* __thiscall get_mod_name(void*) { return "Bus Maker"; }
+static const char* __thiscall get_mod_name(void*) { return "Ball Spawner"; }
 static const char* __thiscall get_author(void*) { return "RodentRacer"; }
 static int __thiscall get_version(void*) { return HAMSTERBALL_API_VERSION; }
 static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
@@ -360,7 +360,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    mlog("[BUS] log=bus_maker.log maker v1\r\n", 36);
+    mlog("[BUS] log=ball_spawner.log maker v1\r\n", 36);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);

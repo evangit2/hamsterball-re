@@ -1,4 +1,4 @@
-# bus_bumper (HamsterBus bumper, HB+)
+# bump_detector (HamsterBus bumper, HB+)
 
 Standalone HB+ mod. Reports YOUR ball bumping anything else.
 
@@ -14,8 +14,8 @@ Standalone HB+ mod. Reports YOUR ball bumping anything else.
 - Listens to: nothing.
 
 ## Install
-Copy bus_bumper.dll into the loader's Mods folder.
-Log: bus_bumper.log, throttled (first bump + one line per 2s).
+Copy bump_detector.dll into the loader's Mods folder.
+Log: bump_detector.log, throttled (first bump + one line per 2s).
 
 ## Build
 ./build.sh (MinGW 17-entry vtable, nocrt, canonical v2.1 header).

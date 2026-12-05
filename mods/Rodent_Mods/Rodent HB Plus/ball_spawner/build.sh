@@ -1,9 +1,9 @@
 #!/bin/bash
-# Build bus_bumper (HB+ v3, MinGW 17-entry vtable, nocrt)
+# Build ball_spawner (HB+ v3, MinGW 17-entry vtable, nocrt)
 cd "$(dirname "$0")"
 cp HamsterballAPI.h HamsterballAPI.h.bak
 sed -i 's/static_assert(/\/\/ static_assert(/g' HamsterballAPI.h
-i686-w64-mingw32-g++ -shared -o bus_bumper.dll bus_bumper.cpp nocrt.cpp \
+i686-w64-mingw32-g++ -shared -o ball_spawner.dll ball_spawner.cpp nocrt.cpp \
   -I. -O2 -msse2 -mfpmath=sse -mwindows \
   -fno-exceptions -fno-rtti -fno-threadsafe-statics \
   -fno-asynchronous-unwind-tables -fno-unwind-tables \
