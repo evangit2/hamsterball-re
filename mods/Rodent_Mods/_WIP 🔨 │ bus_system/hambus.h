@@ -69,9 +69,20 @@ static hbus_t* hbus_init(void)
     return b;
 }
 
+static int hbus_ncmp(const char *a, const char *b, unsigned n)
+{
+    unsigned i;
+    for (i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca != cb) return (int)ca - (int)cb;
+        if (!ca) return 0;
+    }
+    return 0;
+}
+
 static int hbus_name_eq(const char *a, const char *b)
 {
-    return strncmp(a, b, HBUS_NAMELEN) == 0;
+    return hbus_ncmp(a, b, HBUS_NAMELEN) == 0;
 }
 
 /* LEVEL: write (claims a free slot on first use). */

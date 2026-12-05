@@ -1,0 +1,11 @@
+# bus wiring (bus_helper reads this from the game dir, reloads every race)
+# one route per line:  source -> dst, dst, ...   (# = comment, blank = skip)
+# broadcast sys.* needs NO lines: any mod may poll sys.* bells directly.
+#
+# The bumper publishes bump.hit + bump.index/size/ai notes; the maker polls
+# those well-known names directly, so this file can stay empty until a
+# future mod needs differently-named ports connected.
+#
+# examples (uncomment to use):
+# spawn.summoned -> fx.log
+# touch.ratio -> spawn.size

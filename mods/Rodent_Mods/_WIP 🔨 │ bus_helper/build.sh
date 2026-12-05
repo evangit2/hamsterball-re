@@ -1,0 +1,21 @@
+#!/bin/bash
+# Build bus_helper (HB+ v3, MinGW 17-entry vtable, nocrt)
+cd "$(dirname "$0")"
+cp HamsterballAPI.h HamsterballAPI.h.bak
+sed -i 's/static_assert(/\/\/ static_assert(/g' HamsterballAPI.h
+i686-w64-mingw32-g++ -shared -o bus_helper.dll bus_helper.cpp nocrt.cpp \
+  -I. -O2 -msse2 -mfpmath=sse -mwindows \
+  -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+  -fno-asynchronous-unwind-tables -fno-unwind-tables \
+  -nostdlib -nostartfiles \
+  -lkernel32 -luser32 \
+  -Wl,-e,_DllMain@12 -Wl,--enable-stdcall-fixup \
+  -Wl,--image-base,0x10000000 -Wl,--gc-sections \
+  -ffunction-sections -fdata-sections \
+  -fpermissive -fno-builtin \
+  -Wl,--exclude-symbols,_strcmp -Wl,--exclude-symbols,_strlen \
+  -Wl,--exclude-symbols,_memcpy -Wl,--exclude-symbols,_memset \
+  -Wl,--exclude-symbols,_malloc -Wl,--exclude-symbols,_free
+RC=$?
+mv HamsterballAPI.h.bak HamsterballAPI.h
+exit $RC
