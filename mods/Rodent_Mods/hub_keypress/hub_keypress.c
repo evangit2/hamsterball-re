@@ -1,145 +1,46 @@
-/* hub_keypress v01 — RodentRacer hub testing: hold-key mesh recolor.
+/* hub_keypress v05 — v04 verbatim summon + timing-heal + E-power recolor.
  *
- * BASS proxy v3 (hub_banner v05 skeleton): lazy loader, board resolve
- * App 0x5341E0 +0x220 profile +0x0C board, pause gate board+0x874,
- * quit gate App+0x159, game-folder logs only. No code hooks: a 16ms
- * background worker polls (GetAsyncKeyState is thread-safe) — the
- * 0x46C1F1 tick host was verified patched+executable yet never fires
- * in-race on this build (see note below), so v01 does not use it.
+ * Killer-experiment result (runs A/B/C, same killer Level1, S1=31 with
+ * MEDALRING(0,0)+KEYPRESS(E) at identical xyz (173,40,-13)):
+ *  - genuine medalring draws 6/6 incl. ring(0,0) at that xyz (baseline proof).
+ *  - v04 logs key(E)=4 spawned at (173,40,-13) obj=... mats=1 yet draws 0/1.
+ * => placement, axis mapping (identical floats), mesh (same MetalRing file)
+ *    and tint-validity (white draws in baseline) all ruled out.
+ * Remaining divergence: one-shot scan+spawn races level init. Runs A/B show
+ * the early stage ("scan: no level" — board seen before level ready, never
+ * retried). Run C shows the late stage (spawn logged but appends orphaned
+ * by list rebuild / pre-snapshot, never re-registered).
  *
- * Behavior, per board:
- *  (1) Scan S1 (hub_spawn pattern: level=*(board+0x8AC), section=*(level+0x480),
- *      count=*(section+0x898), array=*(section+0xCA0), entry name=*(entry+0),
- *      pos xyz=entry+0x04/0x08/0x0C) for KEYPRESS(*) refs (case-insensitive
- *      prefix, single char between parens; letters via toupper A-Z=0x41-0x5A,
- *      digits 0-9=0x30-0x39, other chars logged + skipped). N refs (16 max).
- *  (2) For each ref, find the level file on disk that contains the same
- *      KEYPRESS name at the same position (Levels\*.MESHWORLD scan), parse
- *      its S6 (universal-parser format), compute per-geom centroids from the
- *      S5 vertex buffer, and take the nearest centroid to the ref xyz within
- *      RADIUS units (log geom ordinal + name + distance; MISS + skip if none
- *      within radius). Runtime mesh = the ordinal-th MeshBuffer in the
- *      board's MeshWorld walk (level+0x08 plus each child Level in the
- *      level+0x18 sub-level list, in list order — matches file load order);
- *      name cross-checked, ordinal mismatch falls back to name search.
- *      Material index = MB+0x04 (RenderFull 0x4701FB cursor:
- *      mat = *(*(renderobj+8)+0x28) + idx*0x50); material array at MW+0x28
- *      (count MW+0x24), MB list = MW+0x2C AthenaList (count MW+0x30,
- *      data MW+0x438). Full native 0x50 bytes saved once per board per row.
- *  (3) keypress.txt next to DLL (auto-created default if missing): full
- *      powered material DiffuseR/G/B/A, AmbientR/G/B, SpecularR/G/B,
- *      SpecularPower, EmissiveR/G/B (plain floats, one shared powered set).
- *      Hot re-read ~1/sec so RodentRacer can tune live.
- *  (4) Each poll (pause/quit gated): for each ref, if its key held
- *      (GetAsyncKeyState high bit) write powered material to that row, else
- *      restore saved native. Row desired-state = OR over refs sharing it.
- *      Writes clamped to the 0x50 material (dif+0x04 amb+0x14 spec+0x24
- *      emi+0x34 power+0x44; vtable+0x00/tex+0x48/flags+0x4C untouched).
- *      Log: INIT, per-board FOUND lines (ref/key/geom/dist/row), per-board
- *      MISS lines, per-transition POWER ON/OFF lines (edge only).
- *
- * MESH-MAPPING SOLUTION (verified against test_env/Hamsterball.exe):
- *  Scene_LoadMeshWorld 0x461890 decompilation shows the MeshWorld material
- *  array is built as operator_new(count*0x50+4) at MW+0x28 (count MW+0x24),
- *  filled per geom with the FILE order (ambient,diffuse,specular,emissive,
- *  power) SWIZZLED into D3DMATERIAL8+vtable order: diffuse+0x04,
- *  ambient+0x14, specular+0x24, emissive+0x34, power+0x44 (float),
- *  texptr+0x48. MeshBuffer+0x04 = loop counter = material index
- *  (puVar4[1] = local_14c), name ptr MB+0x864 (puVar4[0x219]).
- *  RenderFull 0x4701FB: mat = *(this+8)+0x28 base + MB+4*0x50. NOTE: power
- *  is at +0x44, NOT +0x40 (+0x40 = emissive alpha; writing power there
- *  would clobber it — verified in the 0x461890 decomp).
- *  BLOCKER DOCUMENTED (why not EntityTransform position matching): for
- *  static S6 geoms the +0x28 rows hold MATERIAL COLORS, not positions
- *  (file set 1 = ambient lands at +0x14). There is no runtime per-geom
- *  position — S6 geoms carry no transform in-file (name+material+strips
- *  only) and MeshBuffer verts live in D3D buffers. So centroid matching
- *  runs against a FILE parse (S5 verts + S6 strips), and file order ==
- *  runtime MB order (sequential AthenaList_Append at load) gives the row.
+ * v05 = v04 summon sequence EXACTLY (operator_new 0x10D0, MeshWorldCtor
+ * "Levels\\MetalRing" 0x461510, Fallout_ctor 0x43BBC0, 4x AthenaList_Append
+ * 0x453810, native grey at summon) PLUS:
+ *  (1) S1 scan RETRIED until level+S1 ready (no one-shot "no level" miss);
+ *  (2) per-tick membership verify + guarded re-append of the same 4 regs
+ *      until all present (heals orphans; converges whether spawn landed
+ *      before list rebuild or after snapshot);
+ *  (3) hold-E recolor: keypress.txt powered cyan (hot re-read ~1s) written
+ *      to saved mesh+col rows, release restores natives, edge POWER ON/OFF.
  *
  * Build:
- *   i686-w64-mingw32-gcc -shared -o bass.dll hub_keypress.c -lwinmm \
+ *   i686-w64-mingw32-gcc -shared -o bass.dll hub_keypress_v05.c -lwinmm \
  *     -Wl,--enable-stdcall-fixup -Wl,--kill-at -O2 -static -static-libgcc \
  *     -Wl,--add-stdcall-alias -msse2 -mfpmath=sse
- *   verify: i686-w64-mingw32-objdump -p bass.dll | grep BASS_ (15 plain
- *   BASS_* exports, no @ suffix)
  */
 
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdarg.h>
 
-/* ---- BASS types ---- */
+/* ---- BASS proxy: 15 exports, lazy v3 pattern (hub v01/v03 precedent) ---- */
 typedef unsigned long long QWORD;
 typedef DWORD HSTREAM;
 typedef DWORD HMUSIC;
 typedef DWORD HFX;
 
-/* ---- Game addresses ---- */
-#define APP_PTR              0x005341E0
-#define APP_PROFILE_PTR      0x220
-#define APP_QUIT_FLAG        0x159
-
-#define PROFILE_BOARD_PTR    0x0C
-
-#define BOARD_PAUSED_FLAG    0x874
-#define BOARD_LEVEL_PTR      0x8AC
-
-#define LEVEL_MW_PTR         0x08
-#define LEVEL_CHILDREN       0x18   /* embedded AthenaList of child Levels */
-#define LEVEL_SCENEOBJ       0x480
-
-/* S1 ref-point table (section object +0x894 embedded AthenaList) */
-#define MW_SECTION3_PTR      0x480
-#define MW_NODELIST_COUNT    0x898
-#define MW_NODELIST_DATA     0xCA0
-#define REF_NAME             0x00
-#define REF_X                0x04
-#define REF_Y                0x08
-#define REF_Z                0x0C
-
-/* Render MeshWorld + MeshBuffer */
-#define MW_MAT_COUNT         0x24
-#define MW_MAT_ARRAY         0x28
-#define MW_MB_LIST           0x2C   /* embedded AthenaList */
-#define MW_MB_COUNT          0x30
-#define MW_MB_DATA           0x438
-#define MB_MATIDX            0x04
-#define MB_NAME              0x864
-
-/* RenderContext/D3DMATERIAL8+vtable material row (0x50 bytes) */
-#define MAT_DIF              0x04
-#define MAT_AMB              0x14
-#define MAT_SPEC             0x24
-#define MAT_EMI              0x34
-#define MAT_POWER            0x44
-#define MAT_ROW              0x50
-
-/* Tick host 0x46C1F1 (hub_banner v05 pattern) was verified patched and
- * executable in live memory (E9 JMP + intact cave + correct handler bytes),
- * yet the handler produced zero effects in-race (no BOARD/FOUND/MISS after
- * 30s+ of live race with a valid 31-entry S1 incl. KEYPRESS(E)): the host
- * does not execute on the in-race path of this build. v01 therefore polls
- * from a 16ms background worker (the skill-endorsed non-invasive pattern;
- * GetAsyncKeyState is thread-safe) instead of patching game code. All game
- * writes stay IsBadReadPtr/IsBadWritePtr-guarded; file I/O runs only in
- * the worker, never in DllMain. */
-/* (No code hooks in v01.) */
-
-/* Nearest-centroid sane radius (world units; Level1 spans ~3400) */
-#define GEOM_RADIUS          400.0f
-#define GEOM_RADIUS_SQ       (400.0f * 400.0f)
-/* File<->live S1 position identity tolerance (same file => ~exact) */
-#define FILEPOS_TOL_SQ       4.0f
-
-#define MAXREFS              16
-#define MAXGEOMS             2048
-#define MAXMBS               2048
-
-/* ================================================================ */
-/* BASS PROXY (v3 lazy loader, hub_banner v05 pattern)               */
-/* ================================================================ */
+static void load_real_bass(void);
 
 static HMODULE g_hRealBass = NULL;
 
@@ -149,8 +50,8 @@ static HSTREAM (__stdcall *real_BASS_StreamCreateFile)(BOOL, const void*, QWORD,
 static BOOL (__stdcall *real_BASS_StreamFree)(HSTREAM);
 static HMUSIC (__stdcall *real_BASS_MusicLoad)(BOOL, const void*, DWORD, DWORD, DWORD, DWORD);
 static BOOL (__stdcall *real_BASS_MusicFree)(HMUSIC);
-static BOOL (__stdcall *real_BASS_ChannelSetAttributes)(DWORD, int, float, int);
-static HMUSIC (__stdcall *real_BASS_MusicPlayEx)(DWORD, DWORD, int, DWORD);
+static BOOL (__stdcall *real_BASS_ChannelSetAttributes)(DWORD, float, int, int);
+static BOOL (__stdcall *real_BASS_MusicPlayEx)(DWORD, DWORD, BOOL);
 static DWORD (__stdcall *real_BASS_ChannelGetData)(DWORD, void*, DWORD);
 static HFX (__stdcall *real_BASS_ChannelSetFX)(DWORD, DWORD, int);
 static void (__stdcall *real_BASS_Start)(void);
@@ -160,59 +61,74 @@ static int  (__stdcall *real_BASS_ErrorGetCode)(void);
 static int  (__stdcall *real_BASS_ChannelStop)(DWORD);
 
 BOOL __stdcall BASS_Init(int device, int freq, DWORD flags, HWND win, const void *dsguid) {
+    if (!real_BASS_Init) load_real_bass();
     if (real_BASS_Init) return real_BASS_Init(device, freq, flags, win, dsguid);
     return FALSE;
 }
 void __stdcall BASS_Free(void) {
+    if (!real_BASS_Free) load_real_bass();
     if (real_BASS_Free) real_BASS_Free();
 }
 HSTREAM __stdcall BASS_StreamCreateFile(BOOL mem, const void *file, QWORD offset, QWORD length, DWORD flags) {
+    if (!real_BASS_StreamCreateFile) load_real_bass();
     if (real_BASS_StreamCreateFile) return real_BASS_StreamCreateFile(mem, file, offset, length, flags);
     return 0;
 }
 BOOL __stdcall BASS_StreamFree(HSTREAM handle) {
+    if (!real_BASS_StreamFree) load_real_bass();
     if (real_BASS_StreamFree) return real_BASS_StreamFree(handle);
     return FALSE;
 }
 HMUSIC __stdcall BASS_MusicLoad(BOOL mem, const void *file, DWORD offset, DWORD length, DWORD flags, DWORD freq) {
+    if (!real_BASS_MusicLoad) load_real_bass();
     if (real_BASS_MusicLoad) return real_BASS_MusicLoad(mem, file, offset, length, flags, freq);
     return (HMUSIC)1;
 }
 BOOL __stdcall BASS_MusicFree(HMUSIC handle) {
+    if (!real_BASS_MusicFree) load_real_bass();
     if (real_BASS_MusicFree) return real_BASS_MusicFree(handle);
     return FALSE;
 }
-BOOL __stdcall BASS_ChannelSetAttributes(DWORD handle, int freq, float volume, int pan) {
-    if (real_BASS_ChannelSetAttributes) return real_BASS_ChannelSetAttributes(handle, freq, volume, pan);
+BOOL __stdcall BASS_ChannelSetAttributes(DWORD a, float b, int c, int d) {
+    if (!real_BASS_ChannelSetAttributes) load_real_bass();
+    if (real_BASS_ChannelSetAttributes) return real_BASS_ChannelSetAttributes(a, b, c, d);
     return FALSE;
 }
-BOOL __stdcall BASS_MusicPlayEx(DWORD handle, DWORD flags, DWORD freq, BOOL ramp) {
-    if (real_BASS_MusicPlayEx) return real_BASS_MusicPlayEx(handle, flags, (int)freq, ramp);
+BOOL __stdcall BASS_MusicPlayEx(DWORD a, DWORD b, BOOL c) {
+    if (!real_BASS_MusicPlayEx) load_real_bass();
+    if (real_BASS_MusicPlayEx) return real_BASS_MusicPlayEx(a, b, c);
     return TRUE;
 }
 DWORD __stdcall BASS_ChannelGetData(DWORD handle, void *buffer, DWORD length) {
+    if (!real_BASS_ChannelGetData) load_real_bass();
     if (real_BASS_ChannelGetData) return real_BASS_ChannelGetData(handle, buffer, length);
     return 0;
 }
 HFX __stdcall BASS_ChannelSetFX(DWORD handle, DWORD type, int priority) {
+    if (!real_BASS_ChannelSetFX) load_real_bass();
     if (real_BASS_ChannelSetFX) return real_BASS_ChannelSetFX(handle, type, priority);
     return 0;
 }
 void __stdcall BASS_Start(void) {
+    if (!real_BASS_Start) load_real_bass();
     if (real_BASS_Start) real_BASS_Start();
 }
 void __stdcall BASS_Stop(void) {
+    if (!real_BASS_Stop) load_real_bass();
     if (real_BASS_Stop) real_BASS_Stop();
 }
 int __stdcall BASS_SetConfig(DWORD a, DWORD b) {
+    if (!real_BASS_SetConfig) load_real_bass();
     if (real_BASS_SetConfig) return real_BASS_SetConfig(a, b);
     return 1;
 }
 int __stdcall BASS_ErrorGetCode(void) {
+    if (!real_BASS_ErrorGetCode) load_real_bass();
     if (real_BASS_ErrorGetCode) return real_BASS_ErrorGetCode();
     return 0;
 }
 int __stdcall BASS_ChannelStop(DWORD handle) {
+    if (!real_BASS_ChannelStop) load_real_bass();
     if (real_BASS_ChannelStop) return real_BASS_ChannelStop(handle);
     return 1;
 }
@@ -242,820 +158,501 @@ static void load_real_bass(void) {
     real_BASS_SetConfig       = (void*)GetProcAddress(g_hRealBass, "BASS_SetConfig");
     real_BASS_ErrorGetCode    = (void*)GetProcAddress(g_hRealBass, "BASS_ErrorGetCode");
     real_BASS_ChannelStop     = (void*)GetProcAddress(g_hRealBass, "BASS_ChannelStop");
-    if (!real_BASS_ChannelSetAttributes) {
-        real_BASS_ChannelSetAttributes = (void*)GetProcAddress(g_hRealBass, "BASS_ChannelSetAttribute");
-    }
 }
 
-/* ================================================================ */
-/* LOGGING (game folder only)                                        */
-/* ================================================================ */
+/* ============ game bindings (v04-verbatim addresses) ============ */
+#define APP_PTR       0x005341E0
+#define APP_PROFILE   0x220
+#define PROFILE_BOARD 0x0C
+#define APP_GFX       0x174
+#define APP_QUIT_FLAG 0x159
+#define BOARD_PAUSED  0x874
+#define BOARD_8AC     0x8AC
+#define BOARD_8B0     0x8B0
+#define BOARD_CD4     0xCD4
+#define BOARD_2578    0x2578
+#define MW_S1_COUNT   0x898
+#define MW_S1_ARRAY   0xCA0
 
-static char g_modDir[MAX_PATH] = { 0 };
+typedef void* (__cdecl *operator_new_t)(size_t);
+typedef void* (__thiscall *meshworld_ctor_t)(void* mem, void* gfx, const char* path);
+typedef void* (__thiscall *fallout_ctor_t)(void* mem, void* board, float x, float y, float z, void* mesh);
+typedef void  (__thiscall *athena_append_t)(void* list, int item);
+typedef void  (__thiscall *obj_dtor_t)(void* obj);
 
-static void log_path(char *out, const char *leaf) {
-    if (g_modDir[0]) {
-        strncpy(out, g_modDir, MAX_PATH - 1);
-        strncat(out, "\\", MAX_PATH - strlen(out) - 1);
-        strncat(out, leaf, MAX_PATH - strlen(out) - 1);
-    } else {
-        strncpy(out, leaf, MAX_PATH - 1);
-    }
+static operator_new_t   pfn_new     = (operator_new_t)0x004BA57B;
+static meshworld_ctor_t pfn_mesh    = (meshworld_ctor_t)0x00461510;
+static fallout_ctor_t   pfn_fallout = (fallout_ctor_t)0x0043BBC0;
+static athena_append_t  pfn_append  = (athena_append_t)0x00453810;
+
+/* ============ log (v04 path: medalring.log next to DLL) ============ */
+static char g_log[MAX_PATH] = {0};
+static char g_pcfg[MAX_PATH] = {0};
+
+static void log_line(const char *fmt, ...) {
+    char buf[512]; va_list ap; va_start(ap, fmt);
+    _vsnprintf(buf, sizeof(buf)-1, fmt, ap); va_end(ap); buf[sizeof(buf)-1]=0;
+    FILE *f = fopen(g_log, "a");
+    if (f) { fputs(buf, f); fputc('\n', f); fclose(f); }
 }
 
-static void diag_logf(const char *fmt, ...) {
-    char path[MAX_PATH], line[768];
-    va_list ap;
-    FILE *f;
-    va_start(ap, fmt);
-    vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    log_path(path, "hub_keypress.log");
-    f = fopen(path, "a");
-    if (f) { fprintf(f, "%s\n", line); fclose(f); }
-}
-
-/* ================================================================ */
-/* CONFIG: keypress.txt (full powered material)                      */
-/* ================================================================ */
-
+/* ============ powered material (keypress.txt, v01 format) ============ */
 typedef struct {
-    float difR, difG, difB, difA;
-    float ambR, ambG, ambB;
-    float specR, specG, specB;
-    float power;
-    float emiR, emiG, emiB;
-} PoweredMat;
+    float difR,difG,difB,difA, ambR,ambG,ambB,
+          specR,specG,specB, power, emiR,emiG,emiB;
+} PowerMat;
+static PowerMat g_powered;
+static DWORD g_lastCfgRead = 0;
 
-static PoweredMat g_powered = {
-    0.0f, 1.0f, 1.0f, 1.0f,   /* diffuse cyan, opaque */
-    0.0f, 0.4f, 0.4f,         /* ambient */
-    1.0f, 1.0f, 1.0f,         /* specular */
-    60.0f,                    /* power */
-    0.0f, 0.5f, 0.5f          /* emissive */
-};
-static DWORD g_cfgLastRead = 0;
-
-static void write_default_config(const char *path) {
-    FILE *f = fopen(path, "w");
-    if (f) {
-        fprintf(f, "# hub_keypress powered material (while key held)\n");
-        fprintf(f, "DiffuseR: 0.0\nDiffuseG: 1.0\nDiffuseB: 1.0\nDiffuseA: 1.0\n");
-        fprintf(f, "AmbientR: 0.0\nAmbientG: 0.4\nAmbientB: 0.4\n");
-        fprintf(f, "SpecularR: 1.0\nSpecularG: 1.0\nSpecularB: 1.0\n");
-        fprintf(f, "SpecularPower: 60.0\n");
-        fprintf(f, "EmissiveR: 0.0\nEmissiveG: 0.5\nEmissiveB: 0.5\n");
-        fclose(f);
-    }
+static void set_power_defaults(void) {
+    g_powered.difR=0; g_powered.difG=1; g_powered.difB=1; g_powered.difA=1;
+    g_powered.ambR=0; g_powered.ambG=0.4f; g_powered.ambB=0.4f;
+    g_powered.specR=1; g_powered.specG=1; g_powered.specB=1;
+    g_powered.power=60;
+    g_powered.emiR=0; g_powered.emiG=0.5f; g_powered.emiB=0.5f;
 }
 
-static void read_power_config(int force) {
-    char path[MAX_PATH], line[256];
-    FILE *f;
+static char *trim(char *s) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    { char *e = s + strlen(s); while (e > s && isspace((unsigned char)e[-1])) *--e = 0; }
+    return s;
+}
+
+static void write_default_power_cfg(void) {
+    FILE *f = fopen(g_pcfg, "w");
+    if (!f) return;
+    fputs("# hub_keypress powered material (while key held)\r\n", f);
+    fprintf(f, "DiffuseR: %.1f\r\nDiffuseG: %.1f\r\nDiffuseB: %.1f\r\nDiffuseA: %.1f\r\n",
+        g_powered.difR, g_powered.difG, g_powered.difB, g_powered.difA);
+    fprintf(f, "AmbientR: %.1f\r\nAmbientG: %.1f\r\nAmbientB: %.1f\r\n",
+        g_powered.ambR, g_powered.ambG, g_powered.ambB);
+    fprintf(f, "SpecularR: %.1f\r\nSpecularG: %.1f\r\nSpecularB: %.1f\r\n",
+        g_powered.specR, g_powered.specG, g_powered.specB);
+    fprintf(f, "SpecularPower: %.1f\r\n", g_powered.power);
+    fprintf(f, "EmissiveR: %.1f\r\nEmissiveG: %.1f\r\nEmissiveB: %.1f\r\n",
+        g_powered.emiR, g_powered.emiG, g_powered.emiB);
+    fclose(f);
+}
+
+/* hot re-read ~1s; force!=0 reads immediately (called from slow paths too) */
+static void read_power_cfg(int force) {
     DWORD now = GetTickCount();
-    if (!force && (now - g_cfgLastRead) < 1000) return;  /* ~1/sec hot re-read */
-    g_cfgLastRead = now;
-    log_path(path, "keypress.txt");
-    f = fopen(path, "r");
-    if (!f) { write_default_config(path); return; }
-    while (fgets(line, sizeof(line), f)) {
-        char *t = line, *v;
-        float fv;
-        while (*t == ' ' || *t == '\t') t++;
-        if (*t == '#' || *t == ';' || *t == '\r' || *t == '\n' || *t == 0) continue;
-        v = strchr(t, ':');
-        if (!v) continue;
-        *v = 0; v++;
-        while (*v == ' ' || *v == '\t') v++;
-        fv = (float)atof(v);
-#define SETKEY(n, field) if (_stricmp(t, n) == 0) { g_powered.field = fv; continue; }
-        SETKEY("DiffuseR", difR) SETKEY("DiffuseG", difG)
-        SETKEY("DiffuseB", difB) SETKEY("DiffuseA", difA)
-        SETKEY("AmbientR", ambR) SETKEY("AmbientG", ambG)
-        SETKEY("AmbientB", ambB)
-        SETKEY("SpecularR", specR) SETKEY("SpecularG", specG)
-        SETKEY("SpecularB", specB)
-        SETKEY("SpecularPower", power)
-        SETKEY("EmissiveR", emiR) SETKEY("EmissiveG", emiG)
-        SETKEY("EmissiveB", emiB)
+    if (!force && now - g_lastCfgRead < 1000) return;
+    g_lastCfgRead = now;
+    FILE *f = fopen(g_pcfg, "r");
+    if (!f) { write_default_power_cfg(); return; }
+    {
+        float v;
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            char *s = trim(line);
+            char *c;
+            if (!*s || *s=='#' || *s==';') continue;
+            c = strchr(s, ':'); if (!c) c = strchr(s, '=');
+            if (!c) continue;
+            *c = 0;
+            { char *k = trim(s), *vv = trim(c+1); if (sscanf(vv, "%f", &v) != 1) continue;
+            if (!_strnicmp(k,"DiffuseR",8)) g_powered.difR=v;
+            else if (!_strnicmp(k,"DiffuseG",8)) g_powered.difG=v;
+            else if (!_strnicmp(k,"DiffuseB",8)) g_powered.difB=v;
+            else if (!_strnicmp(k,"DiffuseA",8)) g_powered.difA=v;
+            else if (!_strnicmp(k,"AmbientR",8)) g_powered.ambR=v;
+            else if (!_strnicmp(k,"AmbientG",8)) g_powered.ambG=v;
+            else if (!_strnicmp(k,"AmbientB",8)) g_powered.ambB=v;
+            else if (!_strnicmp(k,"SpecularR",9)) g_powered.specR=v;
+            else if (!_strnicmp(k,"SpecularG",9)) g_powered.specG=v;
+            else if (!_strnicmp(k,"SpecularB",9)) g_powered.specB=v;
+            else if (!_strnicmp(k,"SpecularPower",13)) g_powered.power=v;
+            else if (!_strnicmp(k,"EmissiveR",9)) g_powered.emiR=v;
+            else if (!_strnicmp(k,"EmissiveG",9)) g_powered.emiG=v;
+            else if (!_strnicmp(k,"EmissiveB",9)) g_powered.emiB=v;
+            }
+        }
     }
     fclose(f);
 }
 
-/* Integer-free float square root (Newton, no libm dependency). */
-static float fsqrtf(float x) {
-    float r;
-    int i;
-    if (x <= 0.0f) return 0.0f;
-    r = x > 1.0f ? x * 0.5f : 1.0f;
-    for (i = 0; i < 12; i++) r = 0.5f * (r + x / r);
-    return r;
-}
-
-/* ================================================================ */
-/* LEVEL FILE PARSE (S1 match + S5/S6 centroid, universal format)    */
-/* Bounds-checked cursor parser over a heap buffer.                   */
-/* ================================================================ */
+/* ============ ref slots ============ */
+#define MAXKEYS 8
+#define MAXROWS 4
+#define MAT_ROW 0x50
+#define OBJ_OWNER 0x10D0
+#define OBJ_COL   0x10D4
 
 typedef struct {
-    char name[48];
-    float cx, cy, cz;
-} FileGeom;
+    int used; char refName[32]; char kc; int vk;
+    float x,y,z;
+    DWORD obj; DWORD col; DWORD meshLevel;
+    DWORD meshMW; DWORD meshRow[MAXROWS]; BYTE meshNat[MAXROWS][MAT_ROW]; int meshN;
+    DWORD colMW;  DWORD colRow[MAXROWS];  BYTE colNat[MAXROWS][MAT_ROW];  int colN;
+    int summoned; int healed; int tries; DWORD lastTry; int reappends;
+    int heldPrev; int powered;
+} KeySlot;
 
-static BYTE *g_fileBuf = NULL;
-static DWORD g_fileLen = 0;
-static DWORD g_fileCap = 0;
+static KeySlot g_keys[MAXKEYS];
+static int g_nkeys = 0;
+static DWORD g_lastBoard = 0;
+static int g_scanDone = 0;
+static DWORD g_waitLogged = 0;
+static volatile LONG g_shutdown = 0;
 
-static int need(DWORD off, DWORD n) {
-    return (off <= g_fileLen && n <= g_fileLen - off);
-}
-/* Read length-prefixed NUL-terminated string; returns new offset (0=bad). */
-static DWORD rd_string(DWORD off, char *out, int outSz, int *ok) {
-    DWORD ln;
-    if (!need(off, 4)) { *ok = 0; return 0; }
-    memcpy(&ln, g_fileBuf + off, 4);
-    off += 4;
-    if (ln == 0 || ln > 256 || !need(off, ln)) { *ok = 0; return 0; }
+static DWORD get_board(void) {
+    DWORD app = *(DWORD*)APP_PTR;
+    if (!app || IsBadReadPtr((void*)app, 0x300)) return 0;
     {
-        DWORD cp = (ln - 1 < (DWORD)(outSz - 1)) ? (ln - 1) : (DWORD)(outSz - 1);
-        memcpy(out, g_fileBuf + off, cp);
-        out[cp] = 0;
+        DWORD prof = *(DWORD*)(app + APP_PROFILE);
+        if (!prof || IsBadReadPtr((void*)prof, 0x20)) return 0;
+        {
+            DWORD board = *(DWORD*)(prof + PROFILE_BOARD);
+            if (!board || IsBadReadPtr((void*)board, 0x4000)) return 0;
+            return board;
+        }
     }
-    return off + ln;
-}
-static DWORD skip_material_block(DWORD off, int *ok) {
-    /* 64B colors + power + has_reflection + has_texture [+ tex string] */
-    DWORD ht, tl;
-    if (!need(off, 64 + 4 + 4 + 4)) { *ok = 0; return 0; }
-    off += 64 + 4 + 4;
-    memcpy(&ht, g_fileBuf + off, 4); off += 4;
-    if (ht == 1) {
-        if (!need(off, 4)) { *ok = 0; return 0; }
-        memcpy(&tl, g_fileBuf + off, 4); off += 4;
-        if (tl == 0 || tl > 256 || !need(off, tl)) { *ok = 0; return 0; }
-        off += tl;
-    }
-    return off;
 }
 
-/* S1 entry match: full "KEYPRESS(X)" name (case-insens) + pos within tol.
- * outSwap=1 if the (x,z,y) orientation matched instead of (x,y,z). */
-static int s1_find_keypress(float lx, float ly, float lz, const char *want,
-                            float *fx, float *fy, float *fz, int *outSwap) {
-    DWORD off = 0, i, rpc;
-    int ok = 1;
-    if (!need(0, 4)) return 0;
-    memcpy(&rpc, g_fileBuf, 4); off = 4;
-    if (rpc > 5000) return 0;
-    for (i = 0; i < rpc && ok; i++) {
-        char nm[64];
-        float p[6];
-        int k;
-        BYTE hmb;
-        off = rd_string(off, nm, sizeof(nm), &ok);
-        if (!ok) break;
-        if (!need(off, 24)) { ok = 0; break; }
-        for (k = 0; k < 6; k++) { memcpy(&p[k], g_fileBuf + off, 4); off += 4; }
-        if (!need(off, 4)) { ok = 0; break; }
-        hmb = g_fileBuf[off]; off += 4;
-        if (hmb != 0) {
-            /* S1 inline material: 64B + power + has_refl + has_tex [+ tex] */
-            if (!need(off, 4)) { ok = 0; break; }
-            {
-                DWORD ht2, tl2;
-                if (!need(off, 64 + 4 + 4 + 4)) { ok = 0; break; }
-                off += 64 + 4 + 4;
-                memcpy(&ht2, g_fileBuf + off, 4); off += 4;
-                if (ht2 == 1) {
-                    if (!need(off, 4)) { ok = 0; break; }
-                    memcpy(&tl2, g_fileBuf + off, 4); off += 4;
-                    if (tl2 == 0 || tl2 > 256 || !need(off, tl2)) { ok = 0; break; }
-                    off += tl2;
-                }
-            }
-        }
-        if (_stricmp(nm, want) == 0) {
-            float dx = p[0] - lx, dy = p[1] - ly, dz = p[2] - lz;
-            float d2 = dx*dx + dy*dy + dz*dz;
-            float ex = p[0] - lx, ey = p[2] - ly, ez = p[1] - lz;
-            float e2 = ex*ex + ey*ey + ez*ez;
-            if (d2 <= FILEPOS_TOL_SQ || e2 <= FILEPOS_TOL_SQ) {
-                *fx = p[0]; *fy = p[1]; *fz = p[2];
-                *outSwap = (e2 < d2 && e2 <= FILEPOS_TOL_SQ) ? 1 : 0;
-                return 1;
-            }
-        }
+static void reset_slots(void) {
+    memset(g_keys, 0, sizeof(g_keys));
+    g_nkeys = 0; g_scanDone = 0; g_waitLogged = 0;
+}
+
+static void cleanup_spawns(DWORD oldBoard) {
+    int i;
+    for (i = 0; i < MAXKEYS; i++) {
+        KeySlot *k = &g_keys[i];
+        void *o;
+        DWORD vt;
+        obj_dtor_t d;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!k->used || !k->obj) continue;
+        o = (void*)k->obj;
+        if (IsBadReadPtr(o, OBJ_OWNER + 4)) { k->obj = 0; continue; }
+        if (*(DWORD*)((char*)o + OBJ_OWNER) != oldBoard) continue;
+        vt = *(DWORD*)o;
+        if (!vt || IsBadReadPtr((void*)vt, 0xC0)) continue;
+        d = *(obj_dtor_t*)(vt + 0x2C*4);
+        if (!d) continue;
+        if (!VirtualQuery((void*)d, &mbi, sizeof(mbi))) continue;
+        if (!(mbi.Protect & (PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY)))
+            continue;
+        d(o);
     }
+    reset_slots();
+}
+
+/* AthenaList membership: 1 present, 0 absent, -1 unknown (guards failed). */
+static int list_contains(DWORD list, DWORD item) {
+    int cnt;
+    DWORD arr;
+    int i;
+    if (!list || IsBadReadPtr((void*)list, 0x410)) return -1;
+    cnt = *(int*)(list + 4);
+    if (cnt < 0 || cnt > 20000) return -1;
+    arr = *(DWORD*)(list + 0x40C);
+    if (cnt == 0) return 0;
+    if (!arr || IsBadReadPtr((void*)arr, 4)) return -1;
+    if (IsBadReadPtr((void*)arr, (UINT)cnt * 4)) return -1;
+    for (i = 0; i < cnt; i++)
+        if (((DWORD*)arr)[i] == item) return 1;
     return 0;
 }
 
-/* Parse S2..S5, return S5 vert base + count and S6 offset (0=bad). */
-static DWORD parse_to_s6(DWORD *vbase, DWORD *vcount) {
-    DWORD off = 0, i, rpc, sc, lc, dl, pc, lt;
-    int ok = 1;
-    if (!need(0, 4)) return 0;
-    memcpy(&rpc, g_fileBuf, 4); off = 4;
-    if (rpc > 5000) return 0;
-    for (i = 0; i < rpc && ok; i++) {
-        char nm[64];
-        int k;
-        BYTE hmb;
-        off = rd_string(off, nm, sizeof(nm), &ok);
-        if (!ok) return 0;
-        if (!need(off, 28)) return 0;
-        off += 24;
-        hmb = g_fileBuf[off]; off += 4;
-        if (hmb != 0) {
-            DWORD ht2, tl2;
-            if (!need(off, 64 + 4 + 4 + 4)) return 0;
-            off += 64 + 4 + 4;
-            memcpy(&ht2, g_fileBuf + off, 4); off += 4;
-            if (ht2 == 1) {
-                if (!need(off, 4)) return 0;
-                memcpy(&tl2, g_fileBuf + off, 4); off += 4;
-                if (tl2 == 0 || tl2 > 256 || !need(off, tl2)) return 0;
-                off += tl2;
-            }
-        }
-        (void)k;
+/* Save up to MAXROWS material rows of a MeshWorld (MW+0x24 count,
+ * MW+0x28 array, 0x50 stride). Returns rows saved. */
+static int save_mw_rows(DWORD mw, DWORD *rows, BYTE (*nats)[MAT_ROW]) {
+    int cnt, i, n = 0;
+    DWORD arr;
+    if (!mw || IsBadReadPtr((void*)mw, 0x30)) return 0;
+    cnt = *(int*)(mw + 0x24);
+    arr = *(DWORD*)(mw + 0x28);
+    if (cnt <= 0 || cnt > 256 || !arr) return 0;
+    if (IsBadReadPtr((void*)arr, MAT_ROW)) return 0;
+    for (i = 0; i < cnt && n < MAXROWS; i++) {
+        DWORD m = arr + (DWORD)i * MAT_ROW;
+        if (IsBadReadPtr((void*)m, MAT_ROW)) break;
+        rows[n] = m;
+        memcpy(nats[n], (void*)m, MAT_ROW);
+        n++;
     }
-    if (!ok) return 0;
-    /* S2 splines */
-    if (!need(off, 4)) return 0;
-    memcpy(&sc, g_fileBuf + off, 4); off += 4;
-    if (sc > 10000) return 0;
-    for (i = 0; i < sc; i++) {
-        if (!need(off, 4)) return 0;
-        memcpy(&dl, g_fileBuf + off, 4); off += 4;
-        if (!need(off, dl + 4)) return 0;
-        off += dl;
-        memcpy(&pc, g_fileBuf + off, 4); off += 4;
-        if (pc > 100000) return 0;
-        if (!need(off, pc * 12)) return 0;
-        off += pc * 12;
-    }
-    /* S3 lights */
-    if (!need(off, 4)) return 0;
-    memcpy(&lc, g_fileBuf + off, 4); off += 4;
-    if (lc > 10000) return 0;
-    for (i = 0; i < lc; i++) {
-        if (!need(off, 4)) return 0;
-        memcpy(&lt, g_fileBuf + off, 4); off += 4;
-        if (lt == 0) {
-            if (!need(off, 36)) return 0;
-            off += 36;
-        }
-    }
-    /* S4 */
-    if (!need(off, 24)) return 0;
-    off += 24;
-    /* S5 */
-    if (!need(off, 4)) return 0;
-    memcpy(vcount, g_fileBuf + off, 4); off += 4;
-    if (*vcount > 2000000) return 0;
-    if (!need(off, (*vcount) * 32)) return 0;
-    *vbase = off;
-    return off + (*vcount) * 32;
-}
-
-static DWORD g_s6vbase = 0, g_s6vcount = 0;
-static FileGeom g_fgeoms[MAXGEOMS];
-static int g_fgeomCount = 0;
-
-/* Recursive S6 walk; fills g_fgeoms. Returns new offset (0=bad). */
-static DWORD parse_octree(DWORD off) {
-    DWORD sub, i;
-    int ok = 1;
-    if (!need(off, 28)) return 0;
-    off += 24;
-    memcpy(&sub, g_fileBuf + off, 4); off += 4;
-    if ((int)sub < 1) {
-        DWORD mbc;
-        if (!need(off, 4)) return 0;
-        memcpy(&mbc, g_fileBuf + off, 4); off += 4;
-        if (mbc > 10000) return 0;
-        for (i = 0; i < mbc; i++) {
-            char nm[48];
-            DWORD scnt, s;
-            double sx = 0, sy = 0, sz = 0;
-            DWORD nv = 0;
-            off = rd_string(off, nm, sizeof(nm), &ok);
-            if (!ok) return 0;
-            off = skip_material_block(off, &ok);
-            if (!ok) return 0;
-            if (!need(off, 4)) return 0;
-            memcpy(&scnt, g_fileBuf + off, 4); off += 4;
-            if (scnt > 100000) return 0;
-            for (s = 0; s < scnt; s++) {
-                DWORD tri, vref, k;
-                if (!need(off, 8)) return 0;
-                memcpy(&tri, g_fileBuf + off, 4);
-                memcpy(&vref, g_fileBuf + off + 4, 4);
-                off += 8;
-                if ((int)tri < 0 || tri > 100000) return 0;
-                if ((int)vref < 0) continue;
-                for (k = 0; k < (DWORD)(tri + 2); k++) {
-                    DWORD vi = vref + k;
-                    float vx, vy, vz;
-                    if (vi >= g_s6vcount) continue;
-                    if (!need(g_s6vbase + vi * 32, 12)) continue;
-                    memcpy(&vx, g_fileBuf + g_s6vbase + vi * 32, 4);
-                    memcpy(&vy, g_fileBuf + g_s6vbase + vi * 32 + 4, 4);
-                    memcpy(&vz, g_fileBuf + g_s6vbase + vi * 32 + 8, 4);
-                    sx += vx; sy += vy; sz += vz; nv++;
-                }
-            }
-            if (g_fgeomCount < MAXGEOMS && nv > 0) {
-                FileGeom *g = &g_fgeoms[g_fgeomCount++];
-                strncpy(g->name, nm, sizeof(g->name) - 1);
-                g->name[sizeof(g->name) - 1] = 0;
-                g->cx = (float)(sx / nv);
-                g->cy = (float)(sy / nv);
-                g->cz = (float)(sz / nv);
-            }
-        }
-    } else {
-        if (sub > 1000) return 0;
-        for (i = 0; i < sub; i++) {
-            off = parse_octree(off);
-            if (!off) return 0;
-        }
-    }
-    return off;
-}
-
-/* Load a level file into g_fileBuf. Returns 1 ok. */
-static int load_level_file(const char *dir, const char *fname) {
-    char path[MAX_PATH];
-    HANDLE h;
-    DWORD rd = 0, sz = 0;
-    snprintf(path, sizeof(path), "%s\\Levels\\%s", dir, fname);
-    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    sz = GetFileSize(h, NULL);
-    if (sz == 0 || sz == 0xFFFFFFFF || sz > 8 * 1024 * 1024) {
-        CloseHandle(h);
-        return 0;
-    }
-    if (sz > g_fileCap) {
-        if (g_fileBuf) HeapFree(GetProcessHeap(), 0, g_fileBuf);
-        g_fileBuf = (BYTE*)HeapAlloc(GetProcessHeap(), 0, sz);
-        if (!g_fileBuf) { CloseHandle(h); g_fileCap = 0; return 0; }
-        g_fileCap = sz;
-    }
-    if (!ReadFile(h, g_fileBuf, sz, &rd, NULL) || rd != sz) {
-        CloseHandle(h);
-        return 0;
-    }
-    CloseHandle(h);
-    g_fileLen = sz;
-    return 1;
-}
-
-/* ================================================================ */
-/* REF SLOTS                                                        */
-/* ================================================================ */
-
-typedef struct {
-    int used;                 /* S1 KEYPRESS ref parsed */
-    char refName[32];         /* e.g. KEYPRESS(E) */
-    char keyChar;             /* char between parens (upper for letters) */
-    int vk;                   /* virtual-key code */
-    float rx, ry, rz;         /* live S1 position */
-    int fileSwap;             /* file matched with (x,z,y) orientation */
-    int fgeomOrd;             /* winning file geom ordinal */
-    char geomName[48];        /* winning file geom name */
-    float dist;               /* centroid distance */
-    DWORD matPtr;             /* runtime material row pointer */
-    int matRow;               /* material index (MB+0x04) */
-    int resolved;             /* runtime row + native saved */
-    int heldPrev;             /* last tick held state (edge detect) */
-    BYTE native[MAT_ROW];     /* saved native 0x50 row */
-} RefSlot;
-
-static RefSlot g_refs[MAXREFS];
-static int g_nrefs = 0;
-static DWORD g_lastBoard = 0;
-static int g_boardLogged = 0;   /* NO-REFS terminal line emitted */
-static int g_fileDone = 0;      /* file-side resolve done for this board */
-static int g_mbLogged = 0;      /* MB table census logged for this board */
-
-typedef struct {
-    DWORD mb;
-    DWORD mw;
-    DWORD idx;
-    DWORD mat;
-} MbEntry;
-static MbEntry g_mbs[MAXMBS];
-static int g_nmbs = 0;
-
-/* Build runtime MB table: depth-first walk of the Level tree.
- * Branch levels (root = 8 children, 117 leaves on Level1) hold no geoms
- * themselves — populated MeshWorlds live in LEAF levels at arbitrary depth
- * (level+0x08 MW with matCount>0, matArr set, mbCount>0). Parent MWs are
- * visited first (empty, contribute nothing), children in list order, which
- * matches file load order (recursive Scene_LoadMeshWorld appends), so the
- * collected ordinal == file S6 geom ordinal. Verified live: 179 MBs. */
-static void walk_level_mbs(DWORD level, int depth) {
-    DWORD mw, cnt, data, i;
-    if (depth > 8 || g_nmbs >= MAXMBS) return;
-    if (IsBadReadPtr((void*)level, 16)) return;
-    mw = *(DWORD*)(level + LEVEL_MW_PTR);
-    if (mw >= 0x10000 && !IsBadReadPtr((void*)(mw + MW_MB_DATA), 4)) {
-        cnt = *(DWORD*)(mw + MW_MB_COUNT);
-        data = *(DWORD*)(mw + MW_MB_DATA);
-        if (cnt > 0 && cnt < 100000 && data >= 0x10000 &&
-            !IsBadReadPtr((void*)data, 4)) {
-            DWORD *arr = (DWORD*)data;
-            DWORD n = (cnt > 100000) ? 100000 : cnt;
-            for (i = 0; i < n && g_nmbs < MAXMBS; i++) {
-                DWORD mb = 0;
-                if (IsBadReadPtr((void*)(arr + i), 4)) break;
-                mb = arr[i];
-                if (mb < 0x10000 || IsBadReadPtr((void*)(mb + MB_NAME), 4))
-                    continue;
-                g_mbs[g_nmbs].mb = mb;
-                g_mbs[g_nmbs].mw = mw;
-                g_mbs[g_nmbs].idx = *(DWORD*)(mb + MB_MATIDX);
-                g_mbs[g_nmbs].mat = 0;
-                g_nmbs++;
-            }
-        }
-    }
-    /* Recurse into child Levels in list order. */
-    if (!IsBadReadPtr((void*)(level + LEVEL_CHILDREN + 0x40C), 4)) {
-        DWORD ccnt, cdata;
-        ccnt = *(DWORD*)(level + LEVEL_CHILDREN + 0x04);
-        cdata = *(DWORD*)(level + LEVEL_CHILDREN + 0x40C);
-        if (ccnt > 0 && ccnt < 1000 && cdata >= 0x10000 &&
-            !IsBadReadPtr((void*)cdata, 4)) {
-            DWORD *arr = (DWORD*)cdata;
-            DWORD c;
-            for (c = 0; c < ccnt && g_nmbs < MAXMBS; c++) {
-                DWORD child = 0;
-                if (IsBadReadPtr((void*)(arr + c), 4)) break;
-                child = arr[c];
-                if (child < 0x10000) continue;
-                walk_level_mbs(child, depth + 1);
-            }
-        }
-    }
-}
-
-/* Build runtime MB table for the board's level tree. */
-static void build_mb_table(DWORD level) {
-    g_nmbs = 0;
-    walk_level_mbs(level, 0);
-    /* Fill material pointers: mat = *(mw+0x28) + idx*0x50 (idx < count). */
-    {
-        int k;
-        for (k = 0; k < g_nmbs; k++) {
-            DWORD mw2 = g_mbs[k].mw, arr2, mcnt;
-            if (IsBadReadPtr((void*)(mw2 + MW_MAT_ARRAY), 4)) continue;
-            mcnt = *(DWORD*)(mw2 + MW_MAT_COUNT);
-            arr2 = *(DWORD*)(mw2 + MW_MAT_ARRAY);
-            if (arr2 < 0x10000 || mcnt == 0 || mcnt > 100000) continue;
-            if (g_mbs[k].idx >= mcnt) continue;
-            if (IsBadReadPtr((void*)(arr2 + g_mbs[k].idx * MAT_ROW), MAT_ROW))
-                continue;
-            g_mbs[k].mat = arr2 + g_mbs[k].idx * MAT_ROW;
-        }
-    }
-}
-
-/* S1 scan for KEYPRESS(c) refs. Returns -1 when S1 not ready (transient,
- * retry next tick), else count stored in g_refs (0 = valid scan, no refs). */
-static int scan_keypress_refs(DWORD board) {
-    DWORD level, section, count, arrayBase, entry;
-    DWORD *entries;
-    int i;
-    g_nrefs = 0;
-    if (IsBadReadPtr((void*)(board + BOARD_LEVEL_PTR), 4)) return -1;
-    level = *(DWORD*)(board + BOARD_LEVEL_PTR);
-    if (level < 0x10000) return -1;
-    if (IsBadReadPtr((void*)(level + MW_SECTION3_PTR), 4)) return -1;
-    section = *(DWORD*)(level + MW_SECTION3_PTR);
-    if (section < 0x10000) return -1;
-    if (IsBadReadPtr((void*)(section + MW_NODELIST_COUNT), 4)) return -1;
-    count = *(DWORD*)(section + MW_NODELIST_COUNT);
-    if (count == 0 || count > 5000) return -1;
-    if (IsBadReadPtr((void*)(section + MW_NODELIST_DATA), 4)) return -1;
-    arrayBase = *(DWORD*)(section + MW_NODELIST_DATA);
-    if (arrayBase < 0x10000) return -1;
-    entries = (DWORD*)arrayBase;
-    if (IsBadReadPtr(entries, count * 4)) return -1;
-    for (i = 0; i < (int)count && g_nrefs < MAXREFS; i++) {
-        char *entryName;
-        entry = entries[i];
-        if (entry < 0x10000) continue;
-        if (IsBadReadPtr((void*)entry, 16)) continue;
-        entryName = *(char**)(entry + REF_NAME);
-        if (!entryName || IsBadReadPtr(entryName, 12)) continue;
-        if (_strnicmp(entryName, "KEYPRESS(", 9) != 0) continue;
-        /* Single char between parens: KEYPRESS(X) => [9]=X [10]=')' */
-        if (entryName[9] == 0 || entryName[10] != ')') {
-            diag_logf("SKIP board=%08X ref=\"%.24s\" reason=bad-parens",
-                      board, entryName);
-            continue;
-        }
-        {
-            RefSlot *r = &g_refs[g_nrefs];
-            char kc = entryName[9];
-            int vk = 0;
-            if (kc >= 'a' && kc <= 'z') kc -= 32;
-            if (kc >= 'A' && kc <= 'Z') vk = 0x41 + (kc - 'A');
-            else if (kc >= '0' && kc <= '9') vk = 0x30 + (kc - '0');
-            else {
-                diag_logf("SKIP board=%08X ref=\"%.24s\" reason=unsupported-char",
-                          board, entryName);
-                continue;
-            }
-            memset(r, 0, sizeof(*r));
-            r->used = 1;
-            strncpy(r->refName, entryName, sizeof(r->refName) - 1);
-            r->keyChar = kc;
-            r->vk = vk;
-            r->rx = *(float*)(entry + REF_X);
-            r->ry = *(float*)(entry + REF_Y);
-            r->rz = *(float*)(entry + REF_Z);
-            r->fgeomOrd = -1;
-            g_nrefs++;
-        }
-    }
-    return g_nrefs;
-}
-
-/* File-side resolve for one ref: find level file by S1 name+pos, nearest
- * geom centroid. Returns 1 with r->fgeomOrd/geomName/dist set, else 0. */
-static int resolve_file_side(DWORD board, RefSlot *r) {
-    WIN32_FIND_DATAA fd;
-    HANDLE fh;
-    char pat[MAX_PATH];
-    float fx, fy, fz;
-    int fswap = 0, found = 0;
-    log_path(pat, "Levels\\*.MESHWORLD");
-    fh = FindFirstFileA(pat, &fd);
-    if (fh == INVALID_HANDLE_VALUE) {
-        diag_logf("MISS board=%08X ref=%s reason=no-levels-dir", board, r->refName);
-        return 0;
-    }
-    do {
-        int swap = 0;
-        if (!load_level_file(g_modDir, fd.cFileName)) continue;
-        if (!s1_find_keypress(r->rx, r->ry, r->rz, r->refName,
-                              &fx, &fy, &fz, &swap))
-            continue;
-        found = 1;
-        fswap = swap;
-        break;
-    } while (FindNextFileA(fh, &fd));
-    FindClose(fh);
-    if (!found) {
-        diag_logf("MISS board=%08X ref=%s reason=no-file", board, r->refName);
-        return 0;
-    }
-    /* Parse S5/S6 of the matched file (still in g_fileBuf). */
-    {
-        DWORD vbase = 0, vcount = 0, s6off, i;
-        float best = GEOM_RADIUS_SQ;
-        int bestOrd = -1;
-        float ux = r->rx, uy = r->ry, uz = r->rz;
-        /* Live S1 triple may be (x,z,y): use the orientation that matched. */
-        if (fswap) { float t = uy; uy = uz; uz = t; }
-        s6off = parse_to_s6(&vbase, &vcount);
-        if (!s6off) {
-            diag_logf("MISS board=%08X ref=%s reason=parse-fail", board, r->refName);
-            return 0;
-        }
-        g_s6vbase = vbase; g_s6vcount = vcount;
-        g_fgeomCount = 0;
-        if (!parse_octree(s6off)) {
-            diag_logf("MISS board=%08X ref=%s reason=parse-fail", board, r->refName);
-            return 0;
-        }
-        for (i = 0; i < (DWORD)g_fgeomCount; i++) {
-            float dx = g_fgeoms[i].cx - ux;
-            float dy = g_fgeoms[i].cy - uy;
-            float dz = g_fgeoms[i].cz - uz;
-            float d2 = dx*dx + dy*dy + dz*dz;
-            if (d2 < best) { best = d2; bestOrd = (int)i; }
-        }
-        if (bestOrd < 0) {
-            diag_logf("MISS board=%08X ref=%s reason=no-geom-in-radius",
-                      board, r->refName);
-            return 0;
-        }
-        r->fileSwap = fswap;
-        r->fgeomOrd = bestOrd;
-        strncpy(r->geomName, g_fgeoms[bestOrd].name, sizeof(r->geomName) - 1);
-        r->dist = fsqrtf(best);
-    }
-    return 1;
-}
-
-/* Runtime-side resolve: ordinal-th MB (+name check/fallback), save native. */
-static int resolve_runtime_side(DWORD board, RefSlot *r) {
-    int k, namematch = -1;
-    if (g_nmbs <= 0) return 0;
-    if (r->fgeomOrd >= 0 && r->fgeomOrd < g_nmbs && g_mbs[r->fgeomOrd].mat) {
-        char *mbname = *(char**)(g_mbs[r->fgeomOrd].mb + MB_NAME);
-        if (mbname && !IsBadReadPtr(mbname, 4) &&
-            strcmp(mbname, r->geomName) == 0) {
-            r->matPtr = g_mbs[r->fgeomOrd].mat;
-            r->matRow = (int)g_mbs[r->fgeomOrd].idx;
-            goto save;
-        }
-        diag_logf("WARN board=%08X ref=%s ord=%d name-mismatch file=\"%s\"",
-                  board, r->refName, r->fgeomOrd, r->geomName);
-    }
-    /* Fallback: first MB with equal name. */
-    for (k = 0; k < g_nmbs; k++) {
-        char *mbname;
-        if (!g_mbs[k].mat) continue;
-        if (IsBadReadPtr((void*)(g_mbs[k].mb + MB_NAME), 4)) continue;
-        mbname = *(char**)(g_mbs[k].mb + MB_NAME);
-        if (!mbname || IsBadReadPtr(mbname, 4)) continue;
-        if (strcmp(mbname, r->geomName) == 0) { namematch = k; break; }
-    }
-    if (namematch < 0) {
-        diag_logf("MISS board=%08X ref=%s reason=no-meshbuf geom=\"%s\"",
-                  board, r->refName, r->geomName);
-        return -1;
-    }
-    r->matPtr = g_mbs[namematch].mat;
-    r->matRow = (int)g_mbs[namematch].idx;
-save:
-    if (IsBadReadPtr((void*)r->matPtr, MAT_ROW)) return 0;
-    memcpy(r->native, (void*)r->matPtr, MAT_ROW);
-    r->resolved = 1;
-    diag_logf("FOUND board=%08X ref=%s key=%c geom=\"%s\" dist=%.1f row=%d mat=%08X",
-              board, r->refName, r->keyChar, r->geomName, r->dist,
-              r->matRow, r->matPtr);
-    return 1;
+    return n;
 }
 
 static void write_powered(DWORD mat) {
     if (IsBadWritePtr((void*)mat, MAT_ROW)) return;
-    *(float*)(mat + MAT_DIF + 0) = g_powered.difR;
-    *(float*)(mat + MAT_DIF + 4) = g_powered.difG;
-    *(float*)(mat + MAT_DIF + 8) = g_powered.difB;
-    *(float*)(mat + MAT_DIF + 12) = g_powered.difA;
-    *(float*)(mat + MAT_AMB + 0) = g_powered.ambR;
-    *(float*)(mat + MAT_AMB + 4) = g_powered.ambG;
-    *(float*)(mat + MAT_AMB + 8) = g_powered.ambB;
-    *(float*)(mat + MAT_SPEC + 0) = g_powered.specR;
-    *(float*)(mat + MAT_SPEC + 4) = g_powered.specG;
-    *(float*)(mat + MAT_SPEC + 8) = g_powered.specB;
-    *(float*)(mat + MAT_EMI + 0) = g_powered.emiR;
-    *(float*)(mat + MAT_EMI + 4) = g_powered.emiG;
-    *(float*)(mat + MAT_EMI + 8) = g_powered.emiB;
-    *(float*)(mat + MAT_POWER) = g_powered.power;
+    *(float*)(mat+0x04)=g_powered.difR; *(float*)(mat+0x08)=g_powered.difG;
+    *(float*)(mat+0x0C)=g_powered.difB; *(float*)(mat+0x10)=g_powered.difA;
+    *(float*)(mat+0x14)=g_powered.ambR; *(float*)(mat+0x18)=g_powered.ambG;
+    *(float*)(mat+0x1C)=g_powered.ambB;
+    *(float*)(mat+0x24)=g_powered.specR; *(float*)(mat+0x28)=g_powered.specG;
+    *(float*)(mat+0x2C)=g_powered.specB;
+    *(float*)(mat+0x34)=g_powered.emiR; *(float*)(mat+0x38)=g_powered.emiG;
+    *(float*)(mat+0x3C)=g_powered.emiB;
+    *(float*)(mat+0x44)=g_powered.power;
 }
 
-static void restore_native(RefSlot *r) {
-    if (IsBadWritePtr((void*)r->matPtr, MAT_ROW)) return;
-    memcpy((void*)r->matPtr, r->native, MAT_ROW);
+static void power_slot(KeySlot *k) {
+    int i;
+    for (i = 0; i < k->meshN; i++) write_powered(k->meshRow[i]);
+    for (i = 0; i < k->colN; i++) write_powered(k->colRow[i]);
 }
 
-/* ================================================================ */
-/* POLL HANDLER (16ms background worker, no code hooks)              */
-/* ================================================================ */
+static void restore_slot(KeySlot *k) {
+    int i;
+    for (i = 0; i < k->meshN; i++)
+        if (!IsBadWritePtr((void*)k->meshRow[i], MAT_ROW))
+            memcpy((void*)k->meshRow[i], k->meshNat[i], MAT_ROW);
+    for (i = 0; i < k->colN; i++)
+        if (!IsBadWritePtr((void*)k->colRow[i], MAT_ROW))
+            memcpy((void*)k->colRow[i], k->colNat[i], MAT_ROW);
+}
+
+/* Register obj in the 4 v04-verbatim lists. Missing-only when heal!=0. */
+static void register_obj(DWORD board, KeySlot *k, int heal) {
+    DWORD col, mainCol, lvl, mdb;
+    if (!heal || list_contains(board + BOARD_2578, k->obj) == 0)
+        pfn_append((void*)(board + BOARD_2578), (int)k->obj);
+    if (!heal || list_contains(board + BOARD_CD4, k->obj) == 0)
+        pfn_append((void*)(board + BOARD_CD4), (int)k->obj);
+    col = *(DWORD*)((char*)(void*)k->obj + OBJ_COL);
+    k->col = col;
+    if (!IsBadReadPtr((void*)(board + BOARD_8B0), 4)) {
+        mainCol = *(DWORD*)(board + BOARD_8B0);
+        if (mainCol && !IsBadReadPtr((void*)mainCol, 0x30))
+            if (!heal || list_contains(mainCol + 0x18, col) == 0)
+                pfn_append((void*)(mainCol + 0x18), (int)col);
+    }
+    if (!IsBadReadPtr((void*)(board + BOARD_8AC), 4)) {
+        lvl = *(DWORD*)(board + BOARD_8AC);
+        if (lvl && !IsBadReadPtr((void*)lvl, 0x500)) {
+            mdb = *(DWORD*)((char*)lvl + 0x480);
+            if (mdb && !IsBadReadPtr((void*)mdb, 0x30))
+                if (!heal || list_contains(mdb + 0x1C, k->obj) == 0)
+                    pfn_append((void*)(mdb + 0x1C), (int)k->obj);
+        }
+    }
+}
+
+/* S1 scan (retried until level+S1 ready). Fills slots; sets g_scanDone. */
+static void scan_pass(DWORD board) {
+    DWORD level, mwData, s1Array, gfx, app;
+    int s1Count, i;
+    DWORD now = GetTickCount();
+    level = *(DWORD*)(board + BOARD_8AC);
+    if (!level || IsBadReadPtr((void*)level, 0x1000)) goto wait;
+    mwData = *(DWORD*)(level + 0x480);
+    if (!mwData || IsBadReadPtr((void*)mwData, 0x1000)) goto wait;
+    s1Count = *(int*)(mwData + MW_S1_COUNT);
+    s1Array = *(DWORD*)(mwData + MW_S1_ARRAY);
+    if (s1Count <= 0 || s1Count > 2000 || !s1Array) goto wait;
+    if (IsBadReadPtr((void*)s1Array, (UINT)s1Count * 4)) goto wait;
+    app = *(DWORD*)APP_PTR;
+    if (!app || IsBadReadPtr((void*)app, 0x200)) goto wait;
+    gfx = *(DWORD*)(app + APP_GFX);
+    if (!gfx || IsBadReadPtr((void*)gfx, 4)) goto wait;
+    for (i = 0; i < s1Count && g_nkeys < MAXKEYS; i++) {
+        DWORD entry = *(DWORD*)(s1Array + (DWORD)i * 4);
+        char *name;
+        float x, y, z;
+        char kc;
+        int vk, s;
+        KeySlot *k;
+        if (!entry || IsBadReadPtr((void*)entry, 28)) continue;
+        name = *(char**)entry;
+        if (!name || IsBadReadPtr(name, 10)) continue;
+        if (_strnicmp(name, "KEYPRESS(", 9) != 0) continue;
+        if (name[9] == 0 || name[10] != ')') {
+            log_line("SKIP board=0x%X ref=\"%.24s\" reason=bad-parens", board, name);
+            continue;
+        }
+        x = *(float*)(entry+4); y = *(float*)(entry+8); z = *(float*)(entry+12);
+        kc = name[9];
+        if (kc >= 'a' && kc <= 'z') kc -= 32;
+        if (kc >= 'A' && kc <= 'Z') vk = 0x41 + (kc - 'A');
+        else if (kc >= '0' && kc <= '9') vk = 0x30 + (kc - '0');
+        else { log_line("SKIP board=0x%X ref=\"%.24s\" reason=char", board, name); continue; }
+        for (s = 0; s < g_nkeys; s++)
+            if (g_keys[s].used && !strcmp(g_keys[s].refName, name)) break;
+        if (s < g_nkeys) { g_keys[s].x=x; g_keys[s].y=y; g_keys[s].z=z; continue; }
+        k = &g_keys[g_nkeys++];
+        memset(k, 0, sizeof(*k));
+        k->used = 1;
+        strncpy(k->refName, name, sizeof(k->refName)-1);
+        k->kc = kc; k->vk = vk; k->x = x; k->y = y; k->z = z;
+        log_line("FOUND board=0x%X ref=%s key=%c pos=(%.1f,%.1f,%.1f)",
+                 board, k->refName, k->kc, x, y, z);
+    }
+    if (g_nkeys == 0)
+        log_line("BOARD board=0x%X no-KEYPRESS-refs s1=%d", board, s1Count);
+    g_scanDone = 1;
+    return;
+wait:
+    if (now - g_waitLogged > 5000) {
+        g_waitLogged = now;
+        log_line("wait-s1 board=0x%X (level not ready, retry)", board);
+    }
+}
+
+/* Summon pass: v04-verbatim ctor sequence, native at summon + save rows. */
+static void summon_pass(DWORD board) {
+    int s;
+    DWORD now = GetTickCount();
+    DWORD gfx;
+    gfx = *(DWORD*)((*(DWORD*)APP_PTR) + APP_GFX);
+    for (s = 0; s < g_nkeys; s++) {
+        KeySlot *k = &g_keys[s];
+        void *meshMem, *mesh, *objMem, *obj;
+        DWORD meshMW, colLvl, colMW;
+        if (!k->used || k->summoned) continue;
+        if (now - k->lastTry < 500) continue;
+        k->lastTry = now;
+        k->tries++;
+        meshMem = pfn_new(0x10D0);
+        if (!meshMem) continue;
+        mesh = pfn_mesh(meshMem, (void*)gfx, "Levels\\keypress");
+        if (!mesh) {
+            if (k->tries <= 3)
+                log_line("RETRY board=0x%X ref=%s mesh-load-FAIL try=%d",
+                         board, k->refName, k->tries);
+            continue;
+        }
+        k->meshLevel = (DWORD)mesh;
+        if (IsBadReadPtr((void*)((DWORD)mesh + 0x08), 4)) continue;
+        meshMW = *(DWORD*)((DWORD)mesh + 0x08);
+        k->meshMW = meshMW;
+        k->meshN = save_mw_rows(meshMW, k->meshRow, k->meshNat);
+        objMem = pfn_new(0x10E8);
+        if (!objMem) continue;
+        obj = pfn_fallout(objMem, (void*)board, k->x, k->y, k->z, mesh);
+        if (!obj) {
+            if (k->tries <= 3)
+                log_line("RETRY board=0x%X ref=%s fallout-FAIL try=%d",
+                         board, k->refName, k->tries);
+            continue;
+        }
+        k->obj = (DWORD)obj;
+        register_obj(board, k, 0);
+        colLvl = *(DWORD*)((char*)obj + OBJ_COL);
+        k->col = colLvl;
+        if (!IsBadReadPtr((void*)(colLvl + 0x08), 4)) {
+            colMW = *(DWORD*)(colLvl + 0x08);
+            k->colMW = colMW;
+            k->colN = save_mw_rows(colMW, k->colRow, k->colNat);
+        }
+        k->summoned = 1;
+        log_line("SUMMONED board=0x%X ref=%s key=%c pos=(%.1f,%.1f,%.1f) obj=0x%X meshRows=%d colRows=%d",
+                 board, k->refName, k->kc, k->x, k->y, k->z, k->obj, k->meshN, k->colN);
+    }
+}
+
+/* Heal pass: verify the 4 regs; re-append missing until all present. */
+static void heal_pass(DWORD board) {
+    int s;
+    for (s = 0; s < g_nkeys; s++) {
+        KeySlot *k = &g_keys[s];
+        int m1, m2, m3, m4;
+        DWORD mainCol, lvl, mdb;
+        if (!k->used || !k->summoned || k->healed) continue;
+        if (IsBadReadPtr((void*)k->obj, OBJ_COL + 4)) continue;
+        m1 = list_contains(board + BOARD_2578, k->obj);
+        m2 = list_contains(board + BOARD_CD4, k->obj);
+        mainCol = 0; mdb = 0;
+        if (!IsBadReadPtr((void*)(board + BOARD_8B0), 4)) {
+            mainCol = *(DWORD*)(board + BOARD_8B0);
+            if (mainCol && IsBadReadPtr((void*)mainCol, 0x30)) mainCol = 0;
+        }
+        if (!IsBadReadPtr((void*)(board + BOARD_8AC), 4)) {
+            lvl = *(DWORD*)(board + BOARD_8AC);
+            if (lvl && !IsBadReadPtr((void*)lvl, 0x500)) {
+                mdb = *(DWORD*)(lvl + 0x480);
+                if (mdb && IsBadReadPtr((void*)mdb, 0x30)) mdb = 0;
+            }
+        }
+        m3 = mainCol ? list_contains(mainCol + 0x18, k->col) : -1;
+        m4 = mdb ? list_contains(mdb + 0x1C, k->obj) : -1;
+        if (m1 == 1 && m2 == 1 && (m3 != 0) && (m4 != 0)) {
+            k->healed = 1;
+            log_line("HEALED board=0x%X ref=%s obj=0x%X (all regs present)",
+                     board, k->refName, k->obj);
+            continue;
+        }
+        if (m1 == -1 && m2 == -1 && m3 == -1 && m4 == -1) continue;
+        register_obj(board, k, 1);
+        k->reappends++;
+        if (k->reappends <= 3)
+            log_line("REAPPEND board=0x%X ref=%s n=%d m1=%d m2=%d m3=%d m4=%d",
+                     board, k->refName, k->reappends, m1, m2, m3, m4);
+    }
+}
+
+/* Power pass: pause/quit-gated hold=E recolor + edge logs. */
+static void power_pass(DWORD board) {
+    int s;
+    DWORD app = *(DWORD*)APP_PTR;
+    if (!app) return;
+    if (*((BYTE*)app + APP_QUIT_FLAG)) return;
+    if (*((BYTE*)board + BOARD_PAUSED)) return;
+    for (s = 0; s < g_nkeys; s++) {
+        KeySlot *k = &g_keys[s];
+        int held;
+        if (!k->used || !k->summoned) continue;
+        held = (GetAsyncKeyState(k->vk) & 0x8000) != 0;
+        if (held != k->heldPrev) {
+            k->heldPrev = held;
+            log_line("POWER %s board=0x%X ref=%s key=%c",
+                     held ? "ON" : "OFF", board, k->refName, k->kc);
+        }
+        if (held && !k->powered) { power_slot(k); k->powered = 1; }
+        else if (!held && k->powered) { restore_slot(k); k->powered = 0; }
+    }
+}
 
 static void poll_once(void) {
-    DWORD app, profile, board;
-    int i;
-
-    app = *(DWORD*)APP_PTR;
-    if (!app) return;
-    if (*((BYTE*)app + APP_QUIT_FLAG)) return;          /* quit gate */
-
-    profile = *(DWORD*)(app + APP_PROFILE_PTR);
-    board = profile ? *(DWORD*)(profile + PROFILE_BOARD_PTR) : 0;
-    if (board < 0x10000) return;
-    if (IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG + 1), 1)) return;
-    if (*((BYTE*)board + BOARD_PAUSED_FLAG)) return;    /* pause gate */
-
-    if (board != g_lastBoard) {
-        g_lastBoard = board;
-        g_boardLogged = 0;
-        g_fileDone = 0;
-        g_nrefs = 0;
-        g_mbLogged = 0;
-        memset(g_refs, 0, sizeof(g_refs));
+    DWORD b = get_board();
+    if (b != g_lastBoard) {
+        if (g_lastBoard) cleanup_spawns(g_lastBoard);
+        else reset_slots();
+        g_lastBoard = b;
+        if (!b) { log_line("menu/no-board"); return; }
     }
-
-    /* Hot re-read config ~1/sec (values only; mapping untouched). */
-    read_power_config(0);
-
-    /* Per-board S1 scan (once S1 list is non-empty). */
-    if (!g_fileDone) {
-        int sc = scan_keypress_refs(board);
-        if (sc < 0) return;   /* S1 not ready: silent retry next tick */
-        if (sc == 0) {
-            if (!g_boardLogged) {
-                g_boardLogged = 1;
-                diag_logf("BOARD board=%08X no-KEYPRESS-refs", board);
-            }
-            g_fileDone = 1;
-            return;
-        }
-        for (i = 0; i < g_nrefs; i++)
-            resolve_file_side(board, &g_refs[i]);
-        g_fileDone = 1;
-    }
-
-    /* Runtime side: needs live MeshWorld + materials (arrive after ctor).
-     * Retry each tick until every file-resolved ref lands a row. */
-    {
-        int needMb = 0;
-        for (i = 0; i < g_nrefs; i++)
-            if (g_refs[i].used && g_refs[i].fgeomOrd >= 0 && !g_refs[i].resolved)
-                needMb = 1;
-        if (needMb) {
-            DWORD level = *(DWORD*)(board + BOARD_LEVEL_PTR);
-            if (level < 0x10000 ||
-                IsBadReadPtr((void*)(level + LEVEL_MW_PTR), 4))
-                return;
-            build_mb_table(level);
-            if (g_nmbs > 0 && !g_mbLogged) {
-                g_mbLogged = 1;
-                diag_logf("MBTABLE board=%08X mbs=%d", board, g_nmbs);
-            }
-            for (i = 0; i < g_nrefs; i++) {
-                if (g_refs[i].used && g_refs[i].fgeomOrd >= 0 &&
-                    !g_refs[i].resolved) {
-                    int rc = resolve_runtime_side(board, &g_refs[i]);
-                    if (rc == -1) g_refs[i].fgeomOrd = -2; /* terminal MISS */
-                }
-            }
-        }
-    }
-
-    /* Per-tick hold/restore with row OR-claim + per-ref edge logs. */
-    for (i = 0; i < g_nrefs; i++) {
-        RefSlot *r = &g_refs[i];
-        int held, want, k, active = 0;
-        if (!r->used || !r->resolved) continue;
-        held = (GetAsyncKeyState(r->vk) & 0x8000) != 0;
-        if (held != r->heldPrev) {
-            r->heldPrev = held;
-            diag_logf("POWER %s board=%08X ref=%s key=%c geom=\"%s\"",
-                      held ? "ON" : "OFF", board, r->refName,
-                      r->keyChar, r->geomName);
-        }
-        /* Row desired = OR over refs sharing this exact material row. */
-        want = held;
-        if (!want) {
-            for (k = 0; k < g_nrefs; k++) {
-                if (k != i && g_refs[k].used && g_refs[k].resolved &&
-                    g_refs[k].matPtr == r->matPtr && g_refs[k].heldPrev) {
-                    want = 1;
-                    break;
-                }
-            }
-        }
-        active = (memcmp((void*)r->matPtr, r->native, MAT_ROW) != 0);
-        if (want && !active) write_powered(r->matPtr);
-        else if (!want && active) {
-            /* Only restore if no OTHER ref on this row still wants power
-             * but had its row overwritten (shared-row race): re-check by
-             * comparing against powered values is overkill for v01 —
-             * restore native; the other ref's tick will re-power it. */
-            restore_native(r);
-        }
-    }
+    if (!b) return;
+    read_power_cfg(0);
+    if (!g_scanDone) scan_pass(b);
+    else { summon_pass(b); heal_pass(b); }
+    power_pass(b);
 }
 
-/* ================================================================ */
-/* WORKER THREAD + DLLMAIN                                           */
-/* ================================================================ */
-
-static DWORD WINAPI init_thread(LPVOID unused) {
-    (void)unused;
-    Sleep(2000);
-    {
-        char path[MAX_PATH], *s;
-        GetModuleFileNameA(NULL, path, MAX_PATH);
-        s = strrchr(path, '\\');
-        if (s) *s = 0;
-        strncpy(g_modDir, path, MAX_PATH - 1);
-    }
-    diag_logf("=== HUB_KEYPRESS v01 LOADED ===");
-    read_power_config(1);
-    for (;;) {
-        poll_once();
-        Sleep(16);
-    }
+static DWORD WINAPI mod_thread(LPVOID p) {
+    (void)p;
+    Sleep(2500);
+    load_real_bass();
+    log_line("INIT hub_keypress v05 (v04 summon + heal + E-power)");
+    for (;;) { poll_once(); Sleep(50); }
     return 0;
 }
 
-BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res) {
-    (void)res;
+static void init_paths(void) {
+    HMODULE hSelf = NULL;
+    char dir[MAX_PATH] = {0};
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        (LPCSTR)&init_paths, &hSelf);
+    GetModuleFileNameA(hSelf, dir, MAX_PATH);
+    {
+        char *p = strrchr(dir, '\\');
+        if (p) *(p+1) = 0;
+    }
+    strcpy(g_log, dir); strcat(g_log, "medalring.log");
+    strcpy(g_pcfg, dir); strcat(g_pcfg, "keypress.txt");
+}
+
+BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID r) {
+    (void)r;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
-        load_real_bass();
-        CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
+        init_paths();
+        set_power_defaults();
+        CreateThread(NULL, 0, mod_thread, NULL, 0, NULL);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        g_shutdown = 1;
     }
     return TRUE;
 }
