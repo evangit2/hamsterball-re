@@ -1,0 +1,5 @@
+# bus_pilot wiring: routes are src -> dst, dst, ... (fan-out by comma)
+# sys.* bells need no route: any mod may poll them directly (broadcast).
+touch.touched -> spawn.go
+touch.ratio -> spawn.size
+spawn.summoned -> fx.log
