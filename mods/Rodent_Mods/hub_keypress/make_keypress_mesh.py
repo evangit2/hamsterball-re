@@ -39,9 +39,9 @@ for i in range(LAT):
             return (x, y, z, x/n, y/n, z/n)
         a = pt(t0, p0); b = pt(t0, p1); c = pt(t1, p0); d = pt(t1, p1)
         if i > 0:
-            tris.append((a, c, b))
+            tris.append((a, b, c))
         if i < LAT - 1:
-            tris.append((b, c, d))
+            tris.append((b, d, c))
 
 buf = bytearray()
 buf += struct.pack("<i", 0)  # S1
