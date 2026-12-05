@@ -1,0 +1,15 @@
+# hub_keypress powered material (while key held)
+DiffuseR: 0.0
+DiffuseG: 1.0
+DiffuseB: 1.0
+DiffuseA: 1.0
+AmbientR: 0.0
+AmbientG: 0.4
+AmbientB: 0.4
+SpecularR: 1.0
+SpecularG: 1.0
+SpecularB: 1.0
+SpecularPower: 60.0
+EmissiveR: 0.0
+EmissiveG: 0.5
+EmissiveB: 0.5
