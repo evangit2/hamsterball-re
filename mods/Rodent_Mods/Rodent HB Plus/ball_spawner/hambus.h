@@ -29,8 +29,8 @@
 #define HBUS_MAP_NAME "HamsterBus_v1"
 #define HBUS_MAGIC    0x42555348  /* 'HSUB' */
 #define HBUS_VERSION  1
-#define HBUS_NLEVEL   64
-#define HBUS_NPULSE   64
+#define HBUS_NLEVEL 128
+#define HBUS_NPULSE 128
 #define HBUS_NAMELEN  48
 
 typedef struct { char name[HBUS_NAMELEN]; volatile LONG vbits; } hbus_level_t;
