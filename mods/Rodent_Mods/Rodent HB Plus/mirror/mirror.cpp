@@ -248,6 +248,11 @@ static void __thiscall game_update_impl(void*) {
     if (!g_api || !g_bus) return;
     if (hbus_poll(g_bus, "sys.race_reset", &c_reset))
         forget_mirror("sys.race_reset");
+    /* Twin hosted in world B: the host drives it, stand down here. */
+    {
+        float v = 0.0f;
+        if (hbus_get(g_bus, "twin.hosted", &v) && v != 0.0f) return;
+    }
     p = input_source();
     if (!p) return;
     if (g_mirror) drive_mirror(p);
