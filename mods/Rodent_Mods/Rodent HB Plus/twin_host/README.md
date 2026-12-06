@@ -22,7 +22,7 @@ warm-up, neon, glass ... or level1..15). Missing/bad = B never boots.
 - Publishes: twin.hosted (LEVEL 1/0 — mirror mod stands down while 1).
 
 ## Render
-Split-screen bottom-half B plugs in when the render trace lands (entry
+Split-screen bottom-half B is wired (verified trace): SetViewport(gfx,0,1), Z-clear still pending — expect smear until the clear lands.
 layout + Render arity + viewport convention). Logic is fully working
 before that; B runs blind until the draw path is wired.
 

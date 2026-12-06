@@ -452,7 +452,121 @@ static void __thiscall game_update_impl(void*) {
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}
-static void __thiscall render_apply_impl(void*, void*, float*) {}
+#define SETVIEWPORT_FN  0x00454F10   /* __thiscall ECX=gfx, stack (x,y), ret 8 */
+#define SETCAMERA_FN    0x00419FA0   /* __thiscall ECX=board, stack (ball,use), ret 8 */
+#define APP_GFX_PTR     0x174
+
+static BYTE g_vpEntry[64];
+static DWORD g_renders = 0;
+static int g_logged_gfx = 0;
+static DWORD g_fn_sv, g_fn_sc, g_fn_w60, g_fn_w64, g_fn_w68;
+static DWORD g_asm_gfx, g_asm_board, g_asm_ball;
+
+static int get_gfx(int app)
+{
+    int gfx;
+    if (IsBadReadPtr((void*)(app + APP_GFX_PTR), 4)) return 0;
+    gfx = *(int*)((char*)app + APP_GFX_PTR);
+    if (gfx < 0x10000 || IsBadReadPtr((void*)gfx, 0x800)) return 0;
+    return gfx;
+}
+
+static void __thiscall render_apply_impl(void* a, void* b, float* vm)
+{
+    int app, gfx;
+    void* ballB;
+    void** vtable;
+    (void)a; (void)vm;
+    if (!g_api || !g_bus || !g_boardB) return;
+    g_renders++;
+
+    app = get_app_raw();
+    if (!app) return;
+    gfx = get_gfx(app);
+    if (!gfx) {
+        if (g_renders % 300 == 1)
+            tlog("[DRAW] no gfx yet\r\n", 20);
+        return;
+    }
+    if (!g_logged_gfx) {
+        char lbuf[96];
+        int n = wsprintfA(lbuf, "[DRAW] gfx=0x%08X arg2=0x%08X\r\n",
+            (unsigned int)gfx, (unsigned int)b);
+        tlog(lbuf, n);
+        g_logged_gfx = 1;
+    }
+
+    ballB = find_ball_tag(g_boardB, 0, BALLTYPE_MIRROR, -1);
+    if (!ballB) {
+        if (g_renders % 300 == 1)
+            tlog("[DRAW] no twin ball in B\r\n", 26);
+        return;
+    }
+    if (IsBadReadPtr(g_boardB, 0x3A40)) return;
+
+    /* B viewport: count=1, items -> private entry, entry+0x10 = twin. */
+    memset(g_vpEntry, 0, sizeof(g_vpEntry));
+    *(void**)(g_vpEntry + 0x10) = ballB;
+    *(int*)((char*)g_boardB + 0x3630) = 1;
+    *(void**)((char*)g_boardB + 0x3A38) = (void*)g_vpEntry;
+    *(void**)((char*)g_boardB + 0x29D0) = ballB;
+
+    vtable = *(void***)g_boardB;
+    if (!vtable || IsBadReadPtr(vtable, 0x80)) return;
+    {
+        DWORD sv = SETVIEWPORT_FN, sc = SETCAMERA_FN;
+        DWORD w60, w64, w68;
+        if (IsBadReadPtr(vtable + 0x60, 16)) return;
+        w60 = (DWORD)vtable[0x60];
+        w64 = (DWORD)vtable[0x64];
+        w68 = (DWORD)vtable[0x68];
+        if (IsBadReadPtr((void*)w60, 8) || IsBadReadPtr((void*)w64, 8) ||
+            IsBadReadPtr((void*)w68, 8) || IsBadReadPtr((void*)sv, 8) ||
+            IsBadReadPtr((void*)sc, 8))
+            return;
+        g_fn_sv = sv; g_fn_sc = sc;
+        g_fn_w60 = w60; g_fn_w64 = w64; g_fn_w68 = w68;
+        g_asm_gfx = (DWORD)gfx;
+        g_asm_board = (DWORD)g_boardB;
+        g_asm_ball = (DWORD)ballB;
+        __asm__ volatile (
+            /* SetViewport(gfx, 0, 1) — bottom half */
+            "push $1\n\t"
+            "push $0\n\t"
+            "movl %[gfx], %%ecx\n\t"
+            "call *%[sv]\n\t"
+            /* Scene_SetCamera(B, ballB, 1) */
+            "push $1\n\t"
+            "push %[ball]\n\t"
+            "movl %[board], %%ecx\n\t"
+            "call *%[sc]\n\t"
+            /* world draws [0x60][0x64][0x68] */
+            "push %[gfx]\n\t"
+            "movl %[board], %%ecx\n\t"
+            "call *%[w60]\n\t"
+            "push %[gfx]\n\t"
+            "movl %[board], %%ecx\n\t"
+            "call *%[w64]\n\t"
+            "push %[gfx]\n\t"
+            "movl %[board], %%ecx\n\t"
+            "call *%[w68]\n\t"
+            /* SetViewport(gfx, 0, 0) — restore fullscreen */
+            "push $0\n\t"
+            "push $0\n\t"
+            "movl %[gfx], %%ecx\n\t"
+            "call *%[sv]\n\t"
+            :
+            : [gfx] "m" (g_asm_gfx), [sv] "m" (g_fn_sv), [sc] "m" (g_fn_sc),
+              [board] "m" (g_asm_board), [ball] "m" (g_asm_ball),
+              [w60] "m" (g_fn_w60), [w64] "m" (g_fn_w64), [w68] "m" (g_fn_w68)
+            : "eax", "edx", "ecx", "memory",
+              "st", "st(1)", "st(2)", "st(3)",
+              "st(4)", "st(5)", "st(6)", "st(7)"
+        );
+    }
+    if (g_renders == 2)
+        tlog("[DRAW] B draw sequence fired (Z-clear pending if smear)\r\n", 55);
+}
 static void __thiscall button_toggle_impl(void*, const char*, bool) {}
 static void __thiscall slider_change_impl(void*, const char*, float) {}
 static void __thiscall cycle_change_impl(void*, const char*, const char*) {}
