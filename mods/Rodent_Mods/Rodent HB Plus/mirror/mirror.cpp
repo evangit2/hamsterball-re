@@ -3,17 +3,18 @@
  *
  * The mod does not care about any N:REFLECT object. It mirrors across one
  * plane (X or Z, from mirror.txt in the game dir, default X) through the
- * origin: target = player pos with that axis negated.
+ * origin.
  *
- *   - On YOUR ball bumping any NPC ball (onBallBump, either side player
- *     0-3): the other ball becomes THE mirror ball. Stamp BALLTYPE_MIRROR
- *     (+0x2CD = 6) so identity survives any mesh, and publish mirror.set.
- *     A newer touch replaces the old mirror (one mirror at a time).
- *   - Every frame: fly the mirror toward the mirrored spot with steering
- *     forces only (never pos-written — same rule as the maker), AI flag
- *     held at 0 so the native chase never fights the flight.
- *   - sys.race_reset / level / scene: forget the mirror (tag stays on the
- *     dead ball, harmless).
+ *   - On YOUR ball bumping any NPC ball (onBallBump): that ball becomes a
+ *     SECOND PLAYER 1 — its player index is set to 0 alongside the real
+ *     P1, and it is stamped BALLTYPE_MIRROR (+0x2CD = 6) so the twin is
+ *     still identifiable. A newer touch replaces the old twin (re-stamped
+ *     NPC; touching the twin itself does nothing).
+ *   - Every frame: the twin gets player 1's exact force input with the
+ *     plane axis negated (accumulators only, never pos-written). Same
+ *     physics, mirrored drive — it moves as P1 moves, flipped.
+ *   - sys.race_reset / level / scene: forget the twin (index and tag stay
+ *     on the dead ball, harmless).
  *
  * Ports: publishes mirror.set (PULSE) + mirror.size (LEVEL note).
  * Listens to: sys.race_reset (forgets the mirror).
@@ -88,12 +89,36 @@ static void load_plane(void)
     }
 }
 
-static int is_player_ball(Ball* b)
+static int ball_tag(Ball* b)
 {
-    int idx;
-    if (!b || IsBadReadPtr(b, 0x20)) return 0;
-    idx = b->playerID;
-    return idx >= 0 && idx <= 3;
+    char *c = (char*)b;
+    if (!c || IsBadReadPtr(c, 0xD00)) return -1;
+    return (int)(*(c + BALLTAG_OFF));
+}
+
+static Ball* player_ball(void); /* defined below */
+static void* g_real = NULL;    /* real P1 at mark time (GetPlayer may find the twin) */
+
+static int idx_of(Ball* b)
+{
+    if (!b || IsBadReadPtr(b, 0x20)) return -99;
+    return b->playerID;
+}
+
+/* Input source: remembered real P1 if live, else whatever GetPlayer gives. */
+static Ball* input_source(void)
+{
+    char *r = (char*)g_real;
+    if (r && !IsBadReadPtr(r, 0xD00)) {
+        int idx = *(int*)(r + 0x18);
+        if (idx >= 0 && idx <= 3 && *(r + BALLTAG_OFF) != BALLTYPE_MIRROR) {
+            float rad;
+            LONG bits = *(LONG*)(r + 0x284);
+            memcpy(&rad, &bits, 4);
+            if (rad > 1.0f && rad < 500.0f) return (Ball*)r;
+        }
+    }
+    return player_ball();
 }
 
 static Ball* player_ball(void)
@@ -130,57 +155,33 @@ static void forget_mirror(const char *why)
     char lbuf[48];
     int n;
     g_mirror = NULL;
+    g_real = NULL;
     n = wsprintfA(lbuf, "[MIRROR] forget (%s)\r\n", why);
     mlog(lbuf, n);
 }
 
-/* PD flight toward the mirrored player spot (forces only). */
+/* Twin drive: P1's exact input, plane axis negated (forces only). */
 static void drive_mirror(Ball* player)
 {
     char *src = (char*)player;
     char *b = (char*)g_mirror;
-    float px, py, pz, pvx, pvy, pvz;
-    float des_x, des_y, des_z;
-    float bx, by, bz, bvx, bvy, bvz;
-    float ex, ey, ez, fx, fy, fz;
+    float ix, iy, iz;
     if (!mirror_valid()) { g_mirror = NULL; return; }
     if (IsBadReadPtr(src, 0x300) || IsBadReadPtr(b, 0x300)) return;
 
-    px = *(float*)(src + 0x164);
-    py = *(float*)(src + 0x168);
-    pz = *(float*)(src + 0x16C);
-    pvx = *(float*)(src + BALL_VEL_X);
-    pvy = *(float*)(src + BALL_VEL_Y);
-    pvz = *(float*)(src + BALL_VEL_Z);
-
-    des_x = g_plane_x ? -px : px;
-    des_y = py;
-    des_z = g_plane_x ? pz : -pz;
-
-    bx = *(float*)(b + 0x164);
-    by = *(float*)(b + 0x168);
-    bz = *(float*)(b + 0x16C);
-    bvx = *(float*)(b + BALL_VEL_X);
-    bvy = *(float*)(b + BALL_VEL_Y);
-    bvz = *(float*)(b + BALL_VEL_Z);
+    ix = *(float*)(src + BALL_VEL_X);
+    iy = *(float*)(src + BALL_VEL_Y);
+    iz = *(float*)(src + BALL_VEL_Z);
 
     *(DWORD*)(b + BALL_AI_FLAG) = 0;
-
-    ex = des_x - bx; ey = des_y - by; ez = des_z - bz;
-    fx = ex * 1.5f + (pvx - bvx) * 0.5f;
-    fy = ey * 1.5f + (pvy - bvy) * 0.5f;
-    fz = ez * 1.5f + (pvz - bvz) * 0.5f;
-    if (fx > 20.0f) fx = 20.0f; if (fx < -20.0f) fx = -20.0f;
-    if (fy > 20.0f) fy = 20.0f; if (fy < -20.0f) fy = -20.0f;
-    if (fz > 20.0f) fz = 20.0f; if (fz < -20.0f) fz = -20.0f;
-    *(float*)(b + BALL_VEL_X) = fx;
-    *(float*)(b + BALL_VEL_Y) = fy;
-    *(float*)(b + BALL_VEL_Z) = fz;
+    *(float*)(b + BALL_VEL_X) = g_plane_x ? -ix : ix;
+    *(float*)(b + BALL_VEL_Y) = iy;
+    *(float*)(b + BALL_VEL_Z) = g_plane_x ? iz : -iz;
 
     if (++g_drive_ticks % 240 == 0) {
         char lbuf[96];
-        int n = wsprintfA(lbuf, "[MIRROR] err=(%d,%d,%d)\r\n",
-            (int)ex, (int)ey, (int)ez);
+        int n = wsprintfA(lbuf, "[MIRROR] in=(%d,%d,%d)\r\n",
+            (int)ix, (int)iy, (int)iz);
         mlog(lbuf, n);
     }
 }
@@ -189,17 +190,25 @@ static void __thiscall ball_bump_impl(void*, void* p1, void* p2)
 {
     Ball* b1 = (Ball*)p1;
     Ball* b2 = (Ball*)p2;
+    Ball* side = NULL;
     Ball* other = NULL;
     float size;
+    int i1, i2;
     if (!g_bus) return;
-    if (is_player_ball(b1)) other = b2;
-    else if (is_player_ball(b2)) other = b1;
-    else return;
+    /* The twin never marks: touches involving it are just bumps. */
+    if (ball_tag(b1) == BALLTYPE_MIRROR || ball_tag(b2) == BALLTYPE_MIRROR)
+        return;
+    i1 = idx_of(b1); i2 = idx_of(b2);
+    if (i1 >= 0 && i1 <= 3 && !(i2 >= 0 && i2 <= 3)) { side = b1; other = b2; }
+    else if (i2 >= 0 && i2 <= 3 && !(i1 >= 0 && i1 <= 3)) { side = b2; other = b1; }
+    else return; /* player-player or npc-npc */
     if (!other || IsBadReadPtr(other, 0xD00)) return;
-    if (other->playerID >= 0 && other->playerID <= 3) return; /* player-player */
 
-    g_mirror = other;
+    /* Second player 1: index 0 beside the real P1, tag 6 to tell them apart. */
+    other->playerID = 0;
     *((BYTE*)other + BALLTAG_OFF) = BALLTYPE_MIRROR;
+    g_mirror = other;
+    g_real = side;
     {
         LONG bits = *(LONG*)((char*)other + 0x284);
         memcpy(&size, &bits, 4);
@@ -209,7 +218,7 @@ static void __thiscall ball_bump_impl(void*, void* p1, void* p2)
     g_touches++;
     {
         char lbuf[64];
-        int n = wsprintfA(lbuf, "[TOUCH %lu] mirror set, size=%d\r\n",
+        int n = wsprintfA(lbuf, "[TOUCH %lu] twin set, size=%d\r\n",
             (unsigned long)g_touches, (int)size);
         mlog(lbuf, n);
     }
@@ -239,7 +248,7 @@ static void __thiscall game_update_impl(void*) {
     if (!g_api || !g_bus) return;
     if (hbus_poll(g_bus, "sys.race_reset", &c_reset))
         forget_mirror("sys.race_reset");
-    p = player_ball();
+    p = input_source();
     if (!p) return;
     if (g_mirror) drive_mirror(p);
 }

@@ -1,8 +1,11 @@
 # mirror (HB+)
 
-One mirror ball: YOUR ball bumping any NPC ball marks it (stamp
-BALLTYPE_MIRROR = 6, surviving any mesh). Every frame it flies toward
-your position mirrored across one plane, forces only.
+One twin ball: YOUR ball bumping any NPC ball turns it into a SECOND
+PLAYER 1 (index set to 0 beside the real P1, stamped BALLTYPE_MIRROR = 6
+so the two are still telling apart). Every frame the twin receives P1's
+exact force input with one plane axis negated — same physics, mirrored
+drive. A newer touch replaces the old twin; touches involving the twin
+never mark.
 
 ## Plane
 mirror.txt in the game dir: first char X or Z (default X), re-read every
@@ -10,7 +13,7 @@ level. Plane runs through the origin (x -> -x, or z -> -z).
 The mod never looks at any N:REFLECT object.
 
 ## Ports
-- Listens to: sys.race_reset (forgets the mirror).
+- Listens to: sys.race_reset (forgets the twin).
 - Publishes: mirror.size (LEVEL note), mirror.set (PULSE bell).
 
 ## Install
