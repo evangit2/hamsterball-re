@@ -1,9 +1,10 @@
 # hub_keypress (HB+ port of v05)
 
-S1 refs named `KEYPRESS(X)` (X = single keyboard char) summon the keypress
-object at the ref spot. While that key is physically held, the summoned
-object's material switches to the powered set; on release the native
-material is restored. N refs per level, each with its own key.
+S1 refs named `KEYPRESS(N)` (N = button slot 1-6) summon the keypress
+object at the ref spot. While that button is held (bus slots `key.1`-
+`key.6`, rebinds apply), the summoned object's material switches to
+the powered set; on release the native material is restored. N refs
+per level, each with its own button.
 
 Direct port of `mods/Rodent_Mods/hub_keypress/` v05 (bass.dll proxy):
 same summon sequence, same retry-until-ready scan, same heal, same

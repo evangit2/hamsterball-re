@@ -14,9 +14,9 @@
  *   - All polling runs in onGameUpdate (per-frame). The v05 50ms sleeps
  *     become GetTickCount throttles: summon retry 500ms, cfg re-read ~1s,
  *     wait-s1 log 5s.
- *   - Key state via IModAPI::IsKeyDown, which takes DirectInput codes while
- *     S1 refs name Win32 VK chars — a local VK->DIK table bridges them
- *     (letters A-Z, digits 0-9, same set v05 accepts).
+ *   - Keys come from the bus (key_listener slots 1-6, rebinds apply).
+ *     Designers write KEYPRESS(1)..KEYPRESS(6); anything else is skipped
+ *     with a log line. No direct keyboard reads remain.
  *   - Logging via CreateFileA/WriteFile + wsprintfA (USER32 has no %f, so
  *     all floats log as ints). Log: hub_keypress.log (game dir).
  *   - keypress.txt parsed with a local float parser (no sscanf in nocrt).
@@ -28,6 +28,13 @@
 #include "nocrt.h"
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
+#include "hambus.h"
+
+/* Bus button slots: designers write KEYPRESS(1)..KEYPRESS(6) and the
+ * listener's key.1-key.6 notes drive them (rebinds apply seamlessly). */
+static const char* kSlotNotes[7] =
+    {NULL, "key.1", "key.2", "key.3", "key.4", "key.5", "key.6"};
+static hbus_t* g_bus = NULL;
 
 /* ============ v05-verbatim game bindings ============ */
 #define APP_PTR       0x005341E0
@@ -108,20 +115,7 @@ static float kparse_float(const char *s) {
     return neg ? -v : v;
 }
 
-/* Win32 VK (what KEYPRESS(X) names) -> DirectInput (what IsKeyDown takes). */
-static int vk_to_dik(int vk) {
-    static const unsigned char letters[26] = {
-        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, /* A-J */
-        0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, /* K-T */
-        0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C                        /* U-Z */
-    };
-    static const unsigned char digits[10] = {
-        0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A /* 0-9 */
-    };
-    if (vk >= 'A' && vk <= 'Z') return letters[vk - 'A'];
-    if (vk >= '0' && vk <= '9') return digits[vk - '0'];
-    return -1;
-}
+/* (deleted: VK->DIK table retired with direct key reads — slots now) */
 
 /* ============ log (hub_keypress.log, game dir; INIT line first) ============ */
 static void klog(const char *msg, int len) {
@@ -235,7 +229,7 @@ static void read_power_cfg(int force) {
 #define OBJ_COL   0x10D4
 
 typedef struct {
-    int used; char refName[32]; char kc; int vk; int dik;
+    int used; char refName[32]; char kc; int vk; int dik; int slot;
     float x, y, z;
     DWORD obj; DWORD col; DWORD meshLevel;
     DWORD meshMW; DWORD meshRow[MAXROWS]; BYTE meshNat[MAXROWS][MAT_ROW]; int meshN;
@@ -269,7 +263,7 @@ static void reset_slots(void) {
         int f;
         k[i].used = 0; k[i].summoned = 0; k[i].healed = 0;
         k[i].tries = 0; k[i].lastTry = 0; k[i].reappends = 0;
-        k[i].heldPrev = 0; k[i].powered = 0; k[i].dik = -1;
+        k[i].heldPrev = 0; k[i].powered = 0; k[i].dik = -1; k[i].slot = 0;
         k[i].obj = 0; k[i].col = 0; k[i].meshN = 0; k[i].colN = 0;
         for (f = 0; f < 32; f++) k[i].refName[f] = 0;
     }
@@ -417,7 +411,7 @@ static void scan_pass(DWORD board) {
         char *name;
         float x, y, z;
         char kc;
-        int vk, dik, s;
+        int vk, dik, slot, s;
         KeySlot *k;
         char lbuf[160];
         int n;
@@ -435,18 +429,15 @@ static void scan_pass(DWORD board) {
         }
         x = *(float*)(entry + 4); y = *(float*)(entry + 8); z = *(float*)(entry + 12);
         kc = name[9];
-        if (kc >= 'a' && kc <= 'z') kc -= 32;
-        if (kc >= 'A' && kc <= 'Z') vk = 0x41 + (kc - 'A');
-        else if (kc >= '0' && kc <= '9') vk = 0x30 + (kc - '0');
-        else {
+        if (kc < '1' || kc > '6') {
             char rn[32];
             kcopy(rn, name, sizeof(rn));
-            n = wsprintfA(lbuf, "SKIP board=0x%08X ref=%s reason=char\r\n",
+            n = wsprintfA(lbuf, "SKIP board=0x%08X ref=%s reason=not-a-slot (use 1-6)\r\n",
                           (unsigned)board, rn);
             klog(lbuf, n);
             continue;
         }
-        dik = vk_to_dik(vk);
+        slot = kc - '0'; vk = 0; dik = -1;
         for (s = 0; s < g_nkeys; s++) {
             int m;
             if (!g_keys[s].used) continue;
@@ -462,9 +453,10 @@ static void scan_pass(DWORD board) {
         }
         k->used = 1;
         kcopy(k->refName, name, sizeof(k->refName));
-        k->kc = kc; k->vk = vk; k->dik = dik; k->x = x; k->y = y; k->z = z;
-        n = wsprintfA(lbuf, "FOUND board=0x%08X ref=%s key=%c pos=(%d,%d,%d)\r\n",
-                      (unsigned)board, k->refName, k->kc,
+        k->kc = kc; k->vk = vk; k->dik = dik; k->slot = slot;
+        k->x = x; k->y = y; k->z = z;
+        n = wsprintfA(lbuf, "FOUND board=0x%08X ref=%s slot=%d pos=(%d,%d,%d)\r\n",
+                      (unsigned)board, k->refName, k->slot,
                       (int)x, (int)y, (int)z);
         klog(lbuf, n);
     }
@@ -596,22 +588,24 @@ static void heal_pass(DWORD board) {
     }
 }
 
-/* Power pass: pause/quit-gated hold-key recolor + edge logs. */
+/* Power pass: pause/quit-gated slot-key recolor + edge logs. */
 static void power_pass(DWORD board) {
-    HBPlusAPI hb;
     int s;
     DWORD app = *(DWORD*)APP_PTR;
     char lbuf[128];
     int n;
-    if (!g_api || !app) return;
-    hb.ptr = g_api;
+    if (!app || !g_bus) return;
     if (*((BYTE*)app + APP_QUIT_FLAG)) return;
     if (*((BYTE*)board + BOARD_PAUSED)) return;
     for (s = 0; s < g_nkeys; s++) {
         KeySlot *k = &g_keys[s];
-        int held;
-        if (!k->used || !k->summoned || k->dik < 0) continue;
-        held = hb.IsKeyDown(k->dik) ? 1 : 0;
+        int held = 0;
+        if (!k->used || !k->summoned || k->slot < 1 || k->slot > 6) continue;
+        {
+            float v = 0.0f;
+            hbus_get(g_bus, kSlotNotes[k->slot], &v);
+            held = (v != 0.0f) ? 1 : 0;
+        }
         if (held != k->heldPrev) {
             k->heldPrev = held;
             n = wsprintfA(lbuf, "POWER %s board=0x%08X ref=%s key=%c\r\n",
@@ -652,6 +646,7 @@ static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
 static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
+    g_bus = hbus_init();
     set_power_defaults();
     klog("INIT hub_keypress HB+ v1 (v05 summon + heal + key-power)\r\n", 57);
     klog("log=hub_keypress.log (game dir)\r\n", 31);
