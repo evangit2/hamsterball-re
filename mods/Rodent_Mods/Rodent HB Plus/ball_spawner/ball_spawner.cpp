@@ -51,6 +51,8 @@ static float g_dirz = 1.0f;
 
 static LONG c_bump = 0;
 static LONG c_reset = 0;
+static LONG c_key8 = 0;
+static int g_key8prev = 0;
 static DWORD g_spawns = 0;
 static DWORD g_despawns = 0;
 static DWORD g_hold_ticks = 0;
@@ -375,7 +377,6 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
 static void __thiscall game_update_impl(void*) {
     Ball* p;
     HBPlusAPI hb;
-    int down8, rel8;
     if (!g_api || !g_bus) return;
     hb.ptr = g_api;
 
@@ -409,8 +410,8 @@ static void __thiscall game_update_impl(void*) {
     p = player_ball();
     if (!p) return;
 
-    down8 = hb.WasKeyPressed(DIK_8) || hb.WasKeyPressed(DIK_NUMPAD8);
-    if (down8) {
+    /* 8 key via the bus (key_listener owns the keyboard now). */
+    if (hbus_poll(g_bus, "key.8.hit", &c_key8)) {
         float live = 0.0f;
         if (hbus_get(g_bus, "mirror.live", &live) && live != 0.0f) {
             /* Toggle off: dismiss the duplicate (host unlinks + drops B). */
@@ -430,16 +431,17 @@ static void __thiscall game_update_impl(void*) {
         }
         return;
     }
-    rel8 = hb.WasKeyReleased(DIK_8) || hb.WasKeyReleased(DIK_NUMPAD8);
-    if (rel8) {
-        if (g_held && spawned_valid() && g_alive) {
-            release_ball();
+    {
+        float k8 = 0.0f;
+        hbus_get(g_bus, "key.8", &k8);
+        if (!k8 && g_key8prev) {
+            if (g_held && spawned_valid() && g_alive) {
+                release_ball();
+            }
+            g_held = 0;
         }
-        g_held = 0;
-        return;
-    }
-    if (hb.IsKeyDown(DIK_8) || hb.IsKeyDown(DIK_NUMPAD8)) {
-        if (g_held && spawned_valid() && g_alive) {
+        g_key8prev = (k8 != 0.0f) ? 1 : 0;
+        if ((k8 != 0.0f) && g_held && spawned_valid() && g_alive) {
             hold_drive(p);
         }
     }
