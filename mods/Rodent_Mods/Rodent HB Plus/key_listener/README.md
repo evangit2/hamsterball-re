@@ -4,8 +4,8 @@ Owns the keyboard. Every tick, each watched key goes on the bus:
 
 - LEVEL note `key.<name>` = 1 while held, 0 when released.
 - PULSE bell `key.<name>.hit` rung once on the press edge.
-- LEVEL note `key.index` = pressed button (up 1, down 2, left 3, right 4,
-  space 5, 8 is 6), 0 when none held.
+- LEVEL note `key.index` = bitmask of everything held (bit = index-1:
+  up 1, down 2, left 4, right 8, space 16, 8 is 32), 0 when none.
 
 Watched: up, down, left, right, space, 8 (+numpad8).
 

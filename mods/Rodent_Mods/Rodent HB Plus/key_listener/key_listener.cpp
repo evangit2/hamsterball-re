@@ -7,9 +7,9 @@
  * One kind per name (levels stay readable, bells stay countable).
  * Other mods never touch the keyboard directly — they listen here.
  *
- * Button indices (key.index note): up 1, down 2, left 3, right 4,
- * space 5, 8 is 6. Press writes the index, release drops it back
- * (first button still held wins, else 0).
+ * Button indices (key.index note, bitmask, bit = index-1): up 1,
+ * down 2, left 4, right 8, space 16, 8 is 32. All six signals in one
+ * note, recomputed every tick (0 = none held).
  *
  * Bindings come from the save file (savegame.txt, kept by save_keeper):
  * bind.<action>=decimal key code, re-read regularly so edits apply live.
@@ -136,18 +136,19 @@ static void __thiscall game_update_impl(void*) {
             char lbuf[48];
             int n;
             hbus_ring(g_bus, kKeys[i].hit);
-            hbus_set(g_bus, "key.index", (float)kKeys[i].index);
             n = wsprintfA(lbuf, "[KEY] %s down\r\n", kKeys[i].note);
             klog(lbuf, n);
-        } else if (!down && g_prev[i]) {
-            /* Release: index = first button still down, else 0. */
-            int j, held = 0;
-            for (j = 0; j < NKEYS; j++) {
-                if (g_cur[j]) { held = kKeys[j].index; break; }
-            }
-            hbus_set(g_bus, "key.index", (float)held);
         }
         g_prev[i] = down;
+    }
+    /* key.index: bitmask of everything held (bit = index-1, 0 = none).
+     * All six signals in one note, recomputed every tick. */
+    {
+        int j, mask = 0;
+        for (j = 0; j < NKEYS; j++) {
+            if (g_cur[j]) mask |= (1 << (kKeys[j].index - 1));
+        }
+        hbus_set(g_bus, "key.index", (float)mask);
     }
 }
 
