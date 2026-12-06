@@ -54,9 +54,9 @@ static void __thiscall ball_bump_impl(void*, void* p1, void* p2)
 
     if (!g_bus) return;
     int s1 = is_player_ball(b1), s2 = is_player_ball(b2);
-    if (s1 && !s2) other = b2;
-    else if (s2 && !s1) other = b1;
-    else return;  /* npc-npc, or player-player (incl. the mirror twin) */
+    if (s1) other = b2;
+    else if (s2) other = b1;
+    else return;  /* npc-npc: nobody's ball involved */
     if (!other || IsBadReadPtr(other, 0x300)) return;
 
     idx = other->playerID;

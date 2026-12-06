@@ -382,18 +382,23 @@ static void __thiscall game_update_impl(void*) {
         reset_all("sys.race_reset");
     }
 
-    /* bump.hit ring -> read the card, filter, memorize */
+    /* bump.hit ring -> read the card, filter, memorize.
+     * Classic: index -1 with AI on (normal 8-ball). Twin: type 6
+     * (your mirrored self — bumping it re-arms the spawnable to you). */
     if (hbus_poll(g_bus, "bump.hit", &c_bump)) {
-        float idx = 0.0f, size = 0.0f, ai = 0.0f;
+        float idx = 0.0f, size = 0.0f, ai = 0.0f, type = 0.0f;
         int has_idx = hbus_get(g_bus, "bump.index", &idx);
         int has_size = hbus_get(g_bus, "bump.size", &size);
         int has_ai = hbus_get(g_bus, "bump.ai", &ai);
-        if (has_idx && has_size && has_ai && idx == -1.0f && ai != 0.0f) {
+        int has_type = hbus_get(g_bus, "bump.type", &type);
+        int classic = (has_idx && has_size && has_ai && idx == -1.0f && ai != 0.0f);
+        int twin = (has_size && has_type && type == 6.0f);
+        if (classic || twin) {
             g_priv = size;
             {
                 char lbuf[128];
-                int n = wsprintfA(lbuf, "[MEMO] idx=-1 ai=1 size=%d priv=%d\r\n",
-                    (int)size, (int)g_priv);
+                int n = wsprintfA(lbuf, "[MEMO] %s size=%d priv=%d\r\n",
+                    twin ? "twin" : "8ball", (int)size, (int)g_priv);
                 mlog(lbuf, n);
             }
         }
