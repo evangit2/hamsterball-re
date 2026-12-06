@@ -6,6 +6,7 @@
  *   bump.index (LEVEL note: the other ball's player index as a float)
  *   bump.size  (LEVEL note: the other ball's radius)
  *   bump.ai    (LEVEL note: 1 if its AI flag +0xC74 is set, else 0)
+ *   bump.type  (LEVEL note: shared type index 0-6, stamp wins over looks)
  * plus one ring of the bump.hit doorbell. Notes are written BEFORE the
  * ring, so a listener that wakes on the ring always sees a matching set.
  *
@@ -63,6 +64,7 @@ static void __thiscall ball_bump_impl(void*, void* p1, void* p2)
 
     /* Notes first, ring last — one matching set per ring. */
     hbus_set(g_bus, "bump.index", (float)idx);
+    hbus_set(g_bus, "bump.type", (float)hbus_classify_ball(other));
     hbus_set(g_bus, "bump.size", size);
     hbus_set(g_bus, "bump.ai", ai);
     hbus_ring(g_bus, "bump.hit");

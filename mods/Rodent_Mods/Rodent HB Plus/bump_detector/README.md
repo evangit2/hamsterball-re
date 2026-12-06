@@ -10,6 +10,7 @@ Standalone HB+ mod. Reports YOUR ball bumping anything else.
 - Publishes: bump.index (LEVEL note: other ball's index),
   bump.size (LEVEL note: other ball's radius),
   bump.ai (LEVEL note: 1 if ball+0xC74 set, else 0 — normal 8-ball vs chrome),
+  bump.type (LEVEL note: shared type index 0-6, stamp wins over looks),
   bump.hit (PULSE bell, rung after the notes are written).
 - Listens to: nothing.
 

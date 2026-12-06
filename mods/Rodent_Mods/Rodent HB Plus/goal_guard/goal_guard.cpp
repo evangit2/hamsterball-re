@@ -16,9 +16,11 @@
  *
  * Bus behaviour: the skip paths of patches 1+2 record the touching ball
  * ([EBP+0x18] is player_index, so EBP is the ball: size [EBP+0x284],
- * AI flag [EBP+0xC74]). On the next game_update the mod publishes:
+ * AI flag [EBP+0xC74], pointer itself). On the next game_update the mod
+ * publishes:
  *   goal.npc_size   (LEVEL note: the recorded radius)
  *   goal.npc_chrome (LEVEL note: 1 = chrome (AI flag clear), 0 = standard)
+ *   goal.npc_type   (LEVEL note: shared type index 0-6, stamp wins)
  *   goal.npc_first  (PULSE bell, rung after the notes)
  * once per race (latch resets on sys.race_reset / level / scene). Sizes
  * outside 1..500 are logged, not published.
@@ -37,6 +39,7 @@
 static volatile LONG g_npc_pending = 0;
 static volatile LONG g_npc_size_bits = 0;
 static volatile LONG g_npc_chrome = 0;
+static volatile LONG g_npc_ball = 0;
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
@@ -74,8 +77,9 @@ static int verify_bytes(BYTE *addr, const BYTE *exp, int len)
 
 /* Emitter for the shared record block (skip paths of patches 1+2):
  *   MOV [pending],1 | MOV ECX,[EBP+0x284] | MOV [size],ECX |
- *   XOR ECX,ECX | CMP DWORD [EBP+0xC74],0 | SETZ CL | MOV [chrome],ECX
- * (chrome = 1 when the AI flag is clear). Returns bytes emitted (37). */
+ *   XOR ECX,ECX | CMP DWORD [EBP+0xC74],0 | SETZ CL | MOV [chrome],ECX |
+ *   MOV [ball],EBP
+ * (chrome = 1 when the AI flag is clear). Returns bytes emitted (43). */
 static int emit_record(BYTE *p)
 {
     int c = 0;
@@ -93,7 +97,9 @@ static int emit_record(BYTE *p)
     p[c++]=0x0F; p[c++]=0x94; p[c++]=0xC1;
     p[c++]=0x89; p[c++]=0x0D;
     *(DWORD*)(p+c) = (DWORD)&g_npc_chrome; c+=4;
-    return c; /* 37 */
+    p[c++]=0x89; p[c++]=0x2D;
+    *(DWORD*)(p+c) = (DWORD)&g_npc_ball; c+=4;
+    return c; /* 43 */
 }
 
 static void write_jmp(BYTE *at, DWORD target)
@@ -326,13 +332,17 @@ static void __thiscall game_update_impl(void*) {
         if (results_up) {
             glog("[GOAL] npc touch after results, not first\r\n", 44);
         } else if (size >= 1.0f && size <= 500.0f) {
+            int btype = BALLTYPE_UNKNOWN;
+            if (g_npc_ball > 0x10000 && !IsBadReadPtr((void*)g_npc_ball, 0xD00))
+                btype = hbus_classify_ball((void*)g_npc_ball);
             hbus_set(g_bus, "goal.npc_size", size);
             hbus_set(g_bus, "goal.npc_chrome", chrome ? 1.0f : 0.0f);
+            hbus_set(g_bus, "goal.npc_type", (float)btype);
             hbus_ring(g_bus, "goal.npc_first");
             {
                 char lbuf[96];
-                int n = wsprintfA(lbuf, "[GOAL] npc first: size=%d chrome=%d\r\n",
-                    (int)size, chrome ? 1 : 0);
+                int n = wsprintfA(lbuf, "[GOAL] npc first: size=%d chrome=%d type=%d\r\n",
+                    (int)size, chrome ? 1 : 0, btype);
                 glog(lbuf, n);
             }
         } else {

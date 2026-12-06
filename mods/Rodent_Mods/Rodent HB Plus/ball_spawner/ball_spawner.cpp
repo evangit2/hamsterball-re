@@ -327,6 +327,8 @@ static void spawn_from_priv(Ball* player, float ratio)
 
     g_spawned = nb;
     g_alive = 1;
+    /* Stamp the type tag: the look can lie, this byte doesn't. */
+    *((BYTE*)nb + BALLTAG_OFF) = BALLTYPE_8BALL;
     g_held = 1;
     g_was_small = (actual < 4.0f) ? 1 : 0;
     g_dirx = dirx;

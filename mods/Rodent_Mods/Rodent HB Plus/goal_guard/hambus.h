@@ -33,6 +33,38 @@
 #define HBUS_NPULSE 128
 #define HBUS_NAMELEN  48
 
+/* ---- NPC ball type index (shared by all bus citizens) ----
+ * The look can lie (any mesh on any ball), so identity is data: one tag
+ * byte ON the ball at +0x2CD (game-unused, verified zero data refs).
+ * Spawners stamp it at birth; readers trust a nonzero tag over looks.
+ * Unstamped balls (tag 0) fall back to best-effort looks below.
+ */
+#define BALLTAG_OFF 0x2CD
+#define BALLTYPE_UNKNOWN 0
+#define BALLTYPE_8BALL   1
+#define BALLTYPE_CHROME  2
+#define BALLTYPE_FUNBALL 3
+#define BALLTYPE_BREAKER 4
+#define BALLTYPE_PLAYER  5
+#define BALLTYPE_MIRROR  6
+
+/* Classify a live ball. Stamped tag wins; otherwise mesh + AI flag. */
+static int hbus_classify_ball(void *ball)
+{
+    char *b = (char*)ball;
+    BYTE tag, ai;
+    int pid, mesh;
+    if (!b || IsBadReadPtr(b, 0xD00)) return BALLTYPE_UNKNOWN;
+    tag = *(b + BALLTAG_OFF);
+    if (tag >= 1 && tag <= 6) return (int)tag;
+    pid = *(int*)(b + 0x18);
+    if (pid >= 0 && pid <= 3) return BALLTYPE_PLAYER; /* mirror TBD */
+    mesh = *(int*)(b + 0x754);
+    if (mesh == 10) return BALLTYPE_FUNBALL;
+    ai = *(b + 0xC74);
+    return ai ? BALLTYPE_8BALL : BALLTYPE_CHROME;
+}
+
 typedef struct { char name[HBUS_NAMELEN]; volatile LONG vbits; } hbus_level_t;
 typedef struct { char name[HBUS_NAMELEN]; volatile LONG count; } hbus_pulse_t;
 

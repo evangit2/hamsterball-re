@@ -15,6 +15,7 @@ HB+ port of the _WIP 8ball_goal_fix bass proxy. The original stays as is.
 - Listens to: sys.race_reset (resets the once-per-race latch).
 - Publishes: goal.npc_size (LEVEL note: recorded radius),
   goal.npc_chrome (LEVEL note: 1 = chrome (AI flag clear), 0 = standard),
+  goal.npc_type (LEVEL note: shared type index 0-6, stamp wins),
   goal.npc_first (PULSE bell, rung after the notes).
 
 ## Install
