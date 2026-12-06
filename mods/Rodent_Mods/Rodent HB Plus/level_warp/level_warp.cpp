@@ -545,6 +545,22 @@ static void scanWarpNodes(int playerBall)
         if (!parseWarpLevel(name, levelName, sizeof(levelName))) continue;
         raceIndex = findRaceIndex(levelName);
         if (raceIndex > 0) {
+            /* Twin lives? Defer to the host: publish + skip the load. */
+            float live = 0.0f;
+            if (hbus_get(g_bus, "mirror.live", &live) && live != 0.0f) {
+                char tbuf[96];
+                int tn = 0;
+                int tag = 0;
+                if (!IsBadReadPtr((void*)(playerBall + BALLTAG_OFF), 1))
+                    tag = *((char*)playerBall + BALLTAG_OFF);
+                hbus_set(g_bus, "sys.warp_dest", (float)raceIndex);
+                hbus_set(g_bus, "sys.warp_tag", (float)tag);
+                hbus_ring(g_bus, "sys.warp_out");
+                tn = wsprintfA(tbuf, "[WARP] twin lives, deferring -> %d tag=%d\r\n",
+                    raceIndex, tag);
+                wlog(tbuf, tn);
+                return;
+            }
             g_warpLevelIndex = raceIndex - 1;
             g_phase = PHASE_RUMBLE;
             g_rumbleInit = 0;
@@ -978,6 +994,24 @@ static void __thiscall game_update_impl(void*) {
 
     if (g_phase == PHASE_IDLE) {
         scanWarpNodes(ball);
+        /* Twin may walk a WARP node too: scan tag-6 balls as travelers. */
+        if (g_phase == PHASE_IDLE) {
+            size_t m = 0, k;
+            Ball** list = hb.GetEnemies(&m);
+            if (list && m > 0 && m < 500 && !IsBadReadPtr(list, 4)) {
+                for (k = 0; k < m; k++) {
+                    char *b = (char*)list[k];
+                    if (!b || IsBadReadPtr(b, 0xD00)) continue;
+                    if (*(int*)(b + 0x18) != 0) continue;
+                    if (IsBadReadPtr(b + BALLTAG_OFF, 1)) continue;
+                    if (*(b + BALLTAG_OFF) != BALLTYPE_MIRROR) continue;
+                    {
+                        float r = *(float*)(b + 0x284);
+                        if (r > 1.0f && r < 500.0f) { scanWarpNodes((int)b); break; }
+                    }
+                }
+            }
+        }
     }
     updateWarp(app, board, g_warpBall ? g_warpBall : ball);
 }

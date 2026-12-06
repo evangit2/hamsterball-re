@@ -1,34 +1,30 @@
 # twin_host (HB+)
 
-Boots a SECOND live level (board B) beside the native one (board A).
+Moves balls between two live levels (boards A + B).
 
 ## Flow
-- Trigger: mirror.set bell (the twin is marked in A).
-- Handoff: the marked NPC in A is unmarked (tag cleared, index back to
-  -1); B's own spawned player ball is stamped BALLTYPE_MIRROR.
-- Per tick: BTT pair swapped aside, Scene_Update(B), pair restored (B's
-  ghost snapshots are discarded, A's are protected); B's twin gets A's
-  P1 input with the mirror plane axis negated (plane from mirror.txt).
-- Merge: A's race index equals B's (you warped into B's level), or scene
-  / level change: teardown B with exactly one vtable[0x40] call.
-- Ghost: ignored for B by design.
-
-## World
-twinworlds.txt in the game dir: `level=<name>` (same names as WARP:
-warm-up, neon, glass ... or level1..15). Missing/bad = B never boots.
+- Both balls start in A. On sys.warp_out (level_warp defers while the
+  twin lives): the traveler leaves its level, the other ball stays put.
+- No B: SPLIT — boot dest as B, move traveler A->B (B's native vessel
+  reused, else the object is transplanted). Camera A follows the stayer.
+- B live, dest == other's race: JOIN — traveler moves into the other's
+  board (minted via the game API into A, vessel/transplant into B).
+  An emptied B is torn down: single view again.
+- B live, third level: boot new, move traveler, retire old B.
+- Per tick: Scene_Update(B) with the ghost pointers parked aside (ghost
+  ignored for B, A's protected); P1 input published as twin.p1x/y/z;
+  the twin (tag 6, wherever it lives) gets P1's input mirrored.
+- Draw: B bottom-half, fullscreen when A holds no ball. Z-clear still
+  pending: expect smear where the worlds overlap.
+- Finish while split: B is torn down at scene end, native flow continues
+  in A. A finish inside B is logged but not scored (known edge).
 
 ## Ports
-- Listens to: mirror.set (boot B), sys.race_reset (merge/teardown).
-- Publishes: twin.hosted (LEVEL 1/0 — mirror mod stands down while 1).
-
-## Render
-Split-screen bottom-half B is wired (verified trace): SetViewport(gfx,0,1), Z-clear still pending — expect smear until the clear lands.
-layout + Render arity + viewport convention). Logic is fully working
-before that; B runs blind until the draw path is wired.
+- Listens to: sys.warp_out + sys.warp_dest + sys.warp_tag, sys.race_reset.
+- Publishes: twin.hosted (LEVEL 1/0), twin.p1x/y/z (LEVEL notes).
 
 ## Install
-Copy twin_host.dll into the loader's Mods folder + twinworlds.txt.
-Log: twin_host.log (game dir).
+Copy twin_host.dll into the loader's Mods folder. Log: twin_host.log.
 
 ## Build
 ./build.sh (MinGW 17-entry vtable, nocrt, canonical v2.1 header).

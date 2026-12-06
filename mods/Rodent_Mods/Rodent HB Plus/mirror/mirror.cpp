@@ -136,6 +136,33 @@ static Ball* player_ball(void)
     return p;
 }
 
+/* Twin by scan: whoever carries tag 6 in A's lists (survives body moves). */
+static Ball* scan_twin(void)
+{
+    HBPlusAPI hb;
+    Ball* p;
+    size_t m = 0, k;
+    Ball** list;
+    if (!g_api) return NULL;
+    hb.ptr = g_api;
+    p = player_ball();
+    if (p && ball_tag(p) == BALLTYPE_MIRROR) return p;
+    list = hb.GetEnemies(&m);
+    if (list && m > 0 && m < 500 && !IsBadReadPtr(list, 4)) {
+        for (k = 0; k < m; k++) {
+            Ball* b = list[k];
+            if (ball_tag(b) == BALLTYPE_MIRROR) {
+                char *c = (char*)b;
+                float r;
+                LONG bits = *(LONG*)(c + 0x284);
+                memcpy(&r, &bits, 4);
+                if (r > 1.0f && r < 500.0f) return b;
+            }
+        }
+    }
+    return NULL;
+}
+
 static int mirror_valid(void)
 {
     char *b = (char*)g_mirror;
@@ -160,19 +187,11 @@ static void forget_mirror(const char *why)
     mlog(lbuf, n);
 }
 
-/* Twin drive: P1's exact input, plane axis negated (forces only). */
-static void drive_mirror(Ball* player)
+/* Twin drive core: force input in, plane axis negated (never pos-written). */
+static void write_twin_acc(Ball* twin, float ix, float iy, float iz)
 {
-    char *src = (char*)player;
-    char *b = (char*)g_mirror;
-    float ix, iy, iz;
-    if (!mirror_valid()) { g_mirror = NULL; return; }
-    if (IsBadReadPtr(src, 0x300) || IsBadReadPtr(b, 0x300)) return;
-
-    ix = *(float*)(src + BALL_VEL_X);
-    iy = *(float*)(src + BALL_VEL_Y);
-    iz = *(float*)(src + BALL_VEL_Z);
-
+    char *b = (char*)twin;
+    if (!b || IsBadReadPtr(b, 0x300)) return;
     *(DWORD*)(b + BALL_AI_FLAG) = 0;
     *(float*)(b + BALL_VEL_X) = g_plane_x ? -ix : ix;
     *(float*)(b + BALL_VEL_Y) = iy;
@@ -184,6 +203,27 @@ static void drive_mirror(Ball* player)
             (int)ix, (int)iy, (int)iz);
         mlog(lbuf, n);
     }
+}
+
+/* Direct drive: P1 ball's exact input. */
+static void drive_mirror_src(Ball* twin, Ball* player)
+{
+    char *src = (char*)player;
+    if (!src || IsBadReadPtr(src, 0x300)) return;
+    write_twin_acc(twin,
+        *(float*)(src + BALL_VEL_X),
+        *(float*)(src + BALL_VEL_Y),
+        *(float*)(src + BALL_VEL_Z));
+}
+
+/* Hosted drive: P1 lives in world B; the host publishes its input. */
+static void drive_mirror_notes(Ball* twin)
+{
+    float ix = 0.0f, iy = 0.0f, iz = 0.0f;
+    if (!hbus_get(g_bus, "twin.p1x", &ix)) return;
+    if (!hbus_get(g_bus, "twin.p1y", &iy)) return;
+    if (!hbus_get(g_bus, "twin.p1z", &iz)) return;
+    write_twin_acc(twin, ix, iy, iz);
 }
 
 static void __thiscall ball_bump_impl(void*, void* p1, void* p2)
@@ -245,17 +285,26 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
 
 static void __thiscall game_update_impl(void*) {
     Ball* p;
+    Ball* twin;
     if (!g_api || !g_bus) return;
     if (hbus_poll(g_bus, "sys.race_reset", &c_reset))
         forget_mirror("sys.race_reset");
-    /* Twin hosted in world B: the host drives it, stand down here. */
+    /* Whoever carries tag 6 in A's lists is the twin (survives moves). */
+    twin = scan_twin();
+    if (!twin && g_mirror && mirror_valid()) twin = (Ball*)g_mirror;
+    hbus_set(g_bus, "mirror.live", twin ? 1.0f : 0.0f);
+    if (!twin) return;
+    /* Hosted in world B: drive from the host's published P1 input. */
     {
         float v = 0.0f;
-        if (hbus_get(g_bus, "twin.hosted", &v) && v != 0.0f) return;
+        if (hbus_get(g_bus, "twin.hosted", &v) && v != 0.0f) {
+            drive_mirror_notes(twin);
+            return;
+        }
     }
     p = input_source();
     if (!p) return;
-    if (g_mirror) drive_mirror(p);
+    drive_mirror_src(twin, p);
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}

@@ -1,24 +1,26 @@
 /*
  * twin_host.cpp — HamsterBus twin-world host as a standalone HB+ mod (MinGW).
  *
- * Boots a SECOND live level (board B) beside the native one (board A):
- *   - Trigger: mirror.set bell (the twin is marked in A).
- *   - Handoff: the marked NPC in A is unmarked (tag 6 cleared, index back
- *     to -1); B's own spawned player ball is stamped BALLTYPE_MIRROR.
- *   - Per tick: BTT pair swapped aside, Scene_Update(B), pair restored
- *     (B's ghost snapshots are discarded, A's are protected); B's twin
- *     gets A's P1 input with the mirror plane axis negated.
- *   - Merge: when A's race index equals B's (warp brought P1 into B's
- *     level), or on scene/level change: teardown B (exactly one
- *     vtable[0x40] call), single view again, twin.hosted=0.
- *   - Ghost: ignored for B by design (pair swap discards its snapshots).
+ * Two balls start in the same level (A). When one warps (level_warp hears
+ * a WARP node while mirror.live is up, publishes sys.warp_out + dest + tag
+ * and skips its load), the host moves the traveler out of its level while
+ * the other ball stays put:
+ *   - No B live: SPLIT. Boot dest as B, move traveler A -> B (B's native
+ *     vessel reused, else transplanted), camera A follows the stayer.
+ *   - B live, dest == other's race: JOIN. Move traveler into the other's
+ *     board (minted via API into A, vessel/transplant into B). Empty B
+ *     is torn down (merged, single view).
+ *   - B live, third level: boot new, move traveler, retire old B.
+ * Per tick: Scene_Update(B) with BTT pair parked aside (ghost ignored for
+ * B, A's protected); P1 input published as twin.p1x/y/z; the twin (tag 6,
+ * wherever it lives) gets P1's input with the plane axis negated.
+ * Draw: B bottom-half, or fullscreen when A holds no ball.
+ * Teardown: exactly-once vtable[0x40]; scene/level/reset paths.
+ * Ghost ignored for B by design (pair swap discards its snapshots).
  *
- * Render split (bottom-half B) plugs in when the render trace lands:
- * render_apply gathers the pieces and logs them; the actual Render(B)
- * call waits for verified signature/arity (see twinworlds render note).
- *
- * Ports: publishes twin.hosted (LEVEL 1/0 — mirror mod stands down while
- * 1). Listens to: mirror.set (boot B), sys.race_reset (merge/teardown).
+ * Ports: publishes twin.hosted (LEVEL 1/0), twin.p1x/y/z (P1 input for
+ * the mirror mod). Listens to: sys.warp_out + sys.warp_dest + sys.warp_tag
+ * (split/move/merge), sys.race_reset (merge/teardown).
  *
  * Log: twin_host.log. INIT line first.
  */
@@ -44,32 +46,15 @@ static const BoardSpec kBoards[15] = {
     {0x41F930,0x47F8},{0x4206D0,0x6498},{0x424C20,0x4380},
 };
 
-typedef struct { const char* meshName; int raceIndex; } LevelMapping;
-static const LevelMapping levelMap[] = {
-    {"level1",1},{"warmup",1},{"warm-up",1},
-    {"level2",2},{"beginner",2},{"cascade",2},
-    {"level3",3},{"intermediate",3},
-    {"level4",4},{"dizzy",4},
-    {"level5",5},{"tower",5},
-    {"level6",6},{"up",6},
-    {"level7",7},{"neon",7},
-    {"level8",8},{"expert",8},
-    {"level9",9},{"odd",9},
-    {"level10",10},{"toob",10},
-    {"level11",11},{"wobbly",11},
-    {"level12",12},{"glass",12},
-    {"level13",13},{"sky",13},
-    {"level14",14},{"master",14},
-    {"level15",15},{"impossible",15},
-    {NULL,0}
-};
+#define PROFILE_BOARD   0x0C
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
 
 static void* g_boardB = NULL;
 static int g_idxB = 0;          /* 1-based race index of B */
-static LONG c_set = 0;
+static int g_a_empty = 0;       /* A holds no idx-0 ball: draw B fullscreen */
+static LONG c_warp = 0;
 static LONG c_reset = 0;
 static DWORD g_plane_x = 1;
 
@@ -95,20 +80,109 @@ static int wicmp(const char *a, const char *b)
     return (int)(unsigned char)wlower(*a) - (int)(unsigned char)wlower(*b);
 }
 
-static int findRaceIndex(const char *levelName)
+/* Game board A (profile-linked, never torn down) + its 1-based race. */
+static int get_app_raw(void);  /* defined below */
+
+static void* board_A(void)
 {
-    int j;
-    if (levelName[0] >= '1' && levelName[0] <= '9') {
-        int v = 0;
-        const char *s = levelName;
-        while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
-        if (v >= 1 && v <= 15) return v;
+    int app = get_app_raw();
+    int profile;
+    void* b;
+    if (!app || IsBadReadPtr((void*)(app + APP_PROFILE_PTR), 4)) return NULL;
+    profile = *(int*)((char*)app + APP_PROFILE_PTR);
+    if (profile < 0x10000 || IsBadReadPtr((void*)(profile + PROFILE_BOARD), 4))
+        return NULL;
+    b = *(void**)((char*)profile + PROFILE_BOARD);
+    if (!b || (int)b < 0x10000 || IsBadReadPtr(b, 0x3000)) return NULL;
+    return b;
+}
+
+static int race_A(void)
+{
+    int app = get_app_raw();
+    int profile;
+    if (!app || IsBadReadPtr((void*)(app + APP_PROFILE_PTR), 4)) return 0;
+    profile = *(int*)((char*)app + APP_PROFILE_PTR);
+    if (profile < 0x10000 || IsBadReadPtr((void*)(profile + PROFILE_RACE), 4))
+        return 0;
+    return *(int*)((char*)profile + PROFILE_RACE);
+}
+
+/* Raw board list ops (0x29D4 AthenaList: count +0x04, items +0x40C). */
+static int list_count(void* board)
+{
+    int n;
+    if (!board || IsBadReadPtr(board, 0x410)) return -1;
+    n = *(int*)((char*)board + 0x29D4 + 0x04);
+    if (n < 0 || n > 500) return -1;
+    return n;
+}
+
+static void* list_item(void* board, int i)
+{
+    void** items;
+    void* b;
+    if (!board || IsBadReadPtr(board, 0x410)) return NULL;
+    if (IsBadReadPtr((char*)board + 0x29D4 + 0x40C, 4)) return NULL;
+    items = *(void***)((char*)board + 0x29D4 + 0x40C);
+    if (!items || IsBadReadPtr(items + i, 4)) return NULL;
+    b = items[i];
+    if (!b || (int)b < 0x10000 || IsBadReadPtr(b, 0xD00)) return NULL;
+    return b;
+}
+
+/* First idx-0 ball in board: want_tag -1 = any, else exact tag. */
+static void* scan_idx0(void* board, int want_tag)
+{
+    int n = list_count(board), i;
+    if (n < 0) return NULL;
+    for (i = 0; i < n; i++) {
+        char *b = (char*)list_item(board, i);
+        if (!b) continue;
+        if (*(int*)(b + 0x18) != 0) continue;
+        if (want_tag >= 0 && *(b + BALLTAG_OFF) != want_tag) continue;
+        {
+            float r;
+            LONG bits = *(LONG*)(b + 0x284);
+            memcpy(&r, &bits, 4);
+            if (r < 1.0f || r > 500.0f) continue;
+        }
+        return b;
     }
-    for (j = 0; levelMap[j].meshName; j++) {
-        if (wicmp(levelName, levelMap[j].meshName) == 0)
-            return levelMap[j].raceIndex;
+    return NULL;
+}
+
+static int list_remove_ball(void* board, void* ball)
+{
+    int n = list_count(board), i, at = -1;
+    void** items;
+    if (n <= 0 || !ball) return 0;
+    if (IsBadReadPtr((char*)board + 0x29D4 + 0x40C, 4)) return 0;
+    items = *(void***)((char*)board + 0x29D4 + 0x40C);
+    if (!items || IsBadReadPtr(items, n * 4)) return 0;
+    for (i = 0; i < n; i++) {
+        if (items[i] == ball) { at = i; break; }
     }
-    return -1;
+    if (at < 0) return 0;
+    for (i = at; i + 1 < n; i++) items[i] = items[i + 1];
+    items[n - 1] = NULL;
+    *(int*)((char*)board + 0x29D4 + 0x04) = n - 1;
+    return 1;
+}
+
+static int list_append_ball(void* board, void* ball)
+{
+    int n = list_count(board);
+    void** items;
+    if (n < 0 || n >= 64 || !ball) return 0;  /* capacity guard */
+    if (IsBadReadPtr((char*)board + 0x29D4 + 0x40C, 4)) return 0;
+    items = *(void***)((char*)board + 0x29D4 + 0x40C);
+    if (!items || IsBadReadPtr(items, (n + 1) * 4)) return 0;
+    items[n] = ball;
+    *(int*)((char*)board + 0x29D4 + 0x04) = n + 1;
+    if (!IsBadReadPtr((char*)ball + 0x14, 4))
+        *(void**)((char*)ball + 0x14) = board;
+    return 1;
 }
 
 /* mirror.txt: first char X/Z selects the plane (shared with mirror mod). */
@@ -144,53 +218,6 @@ static void load_plane(void)
     }
 }
 
-/* twinworlds.txt: level=<name>. Returns 1-based index or -1. */
-static int read_config(void)
-{
-    char path[MAX_PATH];
-    HANDLE h;
-    int idx = -1;
-    GetModuleFileNameA(NULL, path, MAX_PATH);
-    {
-        char *p = path, *slash = NULL;
-        while (*p) { if (*p == '\\') slash = p; p++; }
-        if (slash) *(slash + 1) = 0; else path[0] = 0;
-        {
-            const char *w = "twinworlds.txt";
-            int i = 0, j = 0;
-            while (path[i]) i++;
-            while (w[j] && i < MAX_PATH - 1) path[i++] = w[j++];
-            path[i] = 0;
-        }
-    }
-    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        char buf[128];
-        DWORD got = 0;
-        if (ReadFile(h, buf, sizeof(buf) - 1, &got, NULL) && got > 0) {
-            char *eq = NULL, *p;
-            buf[got] = 0;
-            for (p = buf; *p; p++) {
-                if (*p == '=') { eq = p; break; }
-            }
-            if (eq) {
-                char name[64];
-                int j = 0;
-                eq++;
-                while (*eq == ' ' || *eq == '\t') eq++;
-                while (*eq && *eq != '\r' && *eq != '\n' && j < 63)
-                    name[j++] = *eq++;
-                name[j] = 0;
-                while (j > 0 && (name[j-1] == ' ' || name[j-1] == '\t'))
-                    name[--j] = 0;
-                idx = findRaceIndex(name);
-            }
-        }
-        CloseHandle(h);
-    }
-    return idx;
-}
 
 static int get_app_raw(void)
 {
@@ -316,6 +343,263 @@ static void teardown_B(const char *why)
     tlog(lbuf, n);
 }
 
+/* First idx-0 ball whose tag is NOT 6 (the P1, as opposed to the twin). */
+static void* scan_p1(void* board)
+{
+    int n = list_count(board), i;
+    if (n < 0) return NULL;
+    for (i = 0; i < n; i++) {
+        char *b = (char*)list_item(board, i);
+        float r;
+        LONG bits;
+        if (!b) continue;
+        if (*(int*)(b + 0x18) != 0) continue;
+        if (*(b + BALLTAG_OFF) == BALLTYPE_MIRROR) continue;
+        bits = *(LONG*)(b + 0x284);
+        memcpy(&r, &bits, 4);
+        if (r < 1.0f || r > 500.0f) continue;
+        return b;
+    }
+    return NULL;
+}
+
+static int list_contains(void* board, void* ball)
+{
+    int n = list_count(board), i;
+    if (n < 0 || !ball) return 0;
+    for (i = 0; i < n; i++) {
+        if (list_item(board, i) == ball) return 1;
+    }
+    return 0;
+}
+
+/* Dtor exactly once (shared by teardown paths). */
+static void dtor_board(void* board)
+{
+    void** vtable;
+    if (!board || IsBadReadPtr(board, 16)) return;
+    vtable = *(void***)board;
+    if (!vtable || IsBadReadPtr(vtable + 0x40, 4)) return;
+    {
+        typedef void (__thiscall *dtor_t)(void*);
+        dtor_t dtor = (dtor_t)vtable[0x40];
+        if (!IsBadReadPtr((void*)dtor, 8))
+            dtor(board);
+    }
+}
+
+/* Move traveler into B2 (explicit board): vessel reuse, else transplant. */
+static void* move_into_B_raw(void* traveler, void* from, void* B2,
+                             void* anchor, int was_twin)
+{
+    void* vessel;
+    if (!traveler || !from || !B2) return NULL;
+    vessel = scan_idx0(B2, -1);
+    if (vessel && vessel != traveler) {
+        char *v = (char*)vessel;
+        float r;
+        LONG bits = *(LONG*)((char*)traveler + 0x284);
+        memcpy(&r, &bits, 4);
+        if (!IsBadReadPtr(v + 0x284, 4))
+            *(float*)(v + 0x284) = r;
+        *(v + BALLTAG_OFF) = was_twin ? BALLTYPE_MIRROR : 0;
+        *(int*)(v + 0x18) = 0;
+        if (!IsBadReadPtr(v + 0x170, 12)) {
+            *(float*)(v + 0x170) = 0.0f;
+            *(float*)(v + 0x174) = 0.0f;
+            *(float*)(v + 0x178) = 0.0f;
+        }
+        list_remove_ball(from, traveler);
+        tlog("[HOST] B vessel reused\r\n", 24);
+        return vessel;
+    }
+    if (!vessel) {
+        /* Transplant the object itself, alongside the anchor if any. */
+        if (list_remove_ball(from, traveler)) {
+            if (list_append_ball(B2, traveler)) {
+                if (anchor && !IsBadReadPtr(anchor, 0x300) &&
+                    !IsBadReadPtr((char*)traveler + 0x164, 12)) {
+                    *(float*)((char*)traveler + 0x164) =
+                        *(float*)((char*)anchor + 0x164);
+                    *(float*)((char*)traveler + 0x168) =
+                        *(float*)((char*)anchor + 0x168) + 40.0f;
+                    *(float*)((char*)traveler + 0x16C) =
+                        *(float*)((char*)anchor + 0x16C);
+                }
+                *(char*)((char*)traveler + BALLTAG_OFF) =
+                    was_twin ? BALLTYPE_MIRROR : 0;
+                *(int*)((char*)traveler + 0x18) = 0;
+                tlog("[HOST] transplanted into B\r\n", 28);
+                return traveler;
+            }
+            list_append_ball(from, traveler);  /* rollback */
+        }
+        tlog("[HOST] transplant into B FAILED\r\n", 34);
+    }
+    return NULL;
+}
+
+/* Move traveler into A via the game API, alongside the other ball. */
+static void* move_into_A_raw(void* traveler, void* from, void* other,
+                             int was_twin, HBPlusAPI* hb)
+{
+    float ox, oy, oz;
+    float r;
+    LONG bits;
+    int n0;
+    void* A;
+    if (!traveler || !from || !other || !hb) return NULL;
+    A = board_A();
+    if (!A) return NULL;
+    bits = *(LONG*)((char*)traveler + 0x284);
+    memcpy(&r, &bits, 4);
+    if (IsBadReadPtr((char*)other + 0x164, 12)) return NULL;
+    ox = *(float*)((char*)other + 0x164);
+    oy = *(float*)((char*)other + 0x168);
+    oz = *(float*)((char*)other + 0x16C);
+    n0 = list_count(A);
+    {
+        Vec3 sp(ox, oy + 40.0f, oz);
+        Vec3 home(ox, oy + 40.0f, oz);
+        hb->CreateBadBall(sp, home, 100000.0f, 100000.0f, r, 0.0f);
+    }
+    /* The game appended the new ball: last list item (verify radius). */
+    {
+        int n1 = list_count(A);
+        Ball* nb = NULL;
+        if (n1 == n0 + 1) {
+            void* cand = list_item(A, n1 - 1);
+            if (cand && !IsBadReadPtr(cand, 0xD00)) {
+                float cr;
+                LONG cb = *(LONG*)((char*)cand + 0x284);
+                memcpy(&cr, &cb, 4);
+                if (cr == r) nb = (Ball*)cand;
+            }
+        }
+        if (!nb) {
+            tlog("[HOST] CreateBadBall ball not found\r\n", 36);
+            return NULL;
+        }
+        nb->playerID = 0;
+        *((char*)nb + BALLTAG_OFF) = was_twin ? BALLTYPE_MIRROR : 0;
+        list_remove_ball(from, traveler);
+        tlog("[HOST] minted into A\r\n", 22);
+        return nb;
+    }
+}
+
+static void fix_camera_A(void* A)
+{
+    void* follow;
+    if (!A || IsBadReadPtr((char*)A + 0x29D0, 4)) return;
+    follow = scan_p1(A);
+    if (!follow) follow = scan_idx0(A, BALLTYPE_MIRROR);
+    if (follow)
+        *(void**)((char*)A + 0x29D0) = follow;
+}
+
+static void handle_warp(int dest, int tag, HBPlusAPI* hb)
+{
+    void* A = board_A();
+    void* traveler = NULL;
+    void* other = NULL;
+    int tInB = 0, oInB = 0;
+    int rA = race_A();
+    int was_twin = (tag == BALLTYPE_MIRROR) ? 1 : 0;
+    char lbuf[96];
+    int n;
+    if (A) traveler = scan_idx0(A, tag);
+    if (!traveler && g_boardB) {
+        traveler = scan_idx0(g_boardB, tag);
+        if (traveler) tInB = 1;
+    }
+    if (!traveler) {
+        tlog("[HOST] warp: traveler not found\r\n", 33);
+        return;
+    }
+    if (A) {
+        int nc = list_count(A), i;
+        for (i = 0; i < nc; i++) {
+            void* b = list_item(A, i);
+            if (b && b != traveler && *(int*)((char*)b + 0x18) == 0) break;
+        }
+        if (i < nc) other = list_item(A, i);
+    }
+    if (!other && g_boardB) {
+        int nc = list_count(g_boardB), i;
+        for (i = 0; i < nc; i++) {
+            void* b = list_item(g_boardB, i);
+            if (b && b != traveler && *(int*)((char*)b + 0x18) == 0) break;
+        }
+        if (i < nc) { other = list_item(g_boardB, i); oInB = 1; }
+    }
+    n = wsprintfA(lbuf, "[HOST] warp dest=%d tag=%d tInB=%d oInB=%d\r\n",
+        dest, tag, tInB, oInB);
+    tlog(lbuf, n);
+
+    if (!g_boardB) {
+        /* SPLIT: boot dest, move traveler A -> B. */
+        void* B;
+        void* nb;
+        if (!other) {
+            tlog("[HOST] warp: single ball, ignoring\r\n", 36);
+            return;
+        }
+        B = boot_board(dest);
+        if (!B) return;
+        g_boardB = B;
+        g_idxB = dest;
+        nb = move_into_B_raw(traveler, A, B, NULL, was_twin);
+        if (!nb) { teardown_B("split move failed"); return; }
+        hbus_set(g_bus, "twin.hosted", 1.0f);
+        fix_camera_A(A);
+        tlog("[HOST] SPLIT done\r\n", 19);
+        return;
+    }
+    {
+        int oRace = oInB ? g_idxB : rA;
+        if (dest == oRace && other) {
+            /* Traveler joins the other's board: no new level. */
+            void* from = tInB ? g_boardB : A;
+            void* nb;
+            if (oInB)
+                nb = move_into_B_raw(traveler, from, g_boardB, other, was_twin);
+            else
+                nb = move_into_A_raw(traveler, from, other, was_twin, hb);
+            if (nb) {
+                if (!scan_idx0(g_boardB, -1))
+                    teardown_B("merged");
+                else {
+                    fix_camera_A(A);
+                    tlog("[HOST] joined other board\r\n", 27);
+                }
+            }
+            return;
+        }
+    }
+    /* Third level: boot new first, move traveler, retire old. */
+    {
+        void* oldB = g_boardB;
+        void* from = tInB ? oldB : A;
+        void* B2 = boot_board(dest);
+        void* nb;
+        if (!B2) return;
+        nb = move_into_B_raw(traveler, from, B2, NULL, was_twin);
+        if (!nb) {
+            dtor_board(B2);
+            tlog("[HOST] switch aborted, split kept\r\n", 35);
+            return;
+        }
+        dtor_board(oldB);
+        g_boardB = B2;
+        g_idxB = dest;
+        hbus_set(g_bus, "twin.hosted", 1.0f);
+        fix_camera_A(A);
+        n = wsprintfA(lbuf, "[HOST] switched B to race %d\r\n", dest);
+        tlog(lbuf, n);
+    }
+}
+
 /* ---- mod vtable ---- */
 
 static void* __thiscall sc_dtor(void* thisptr, int flags) {
@@ -341,7 +625,6 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
 
 static void __thiscall game_update_impl(void*) {
     HBPlusAPI hb;
-    Ball* p;
     int app;
     if (!g_api || !g_bus) return;
     hb.ptr = g_api;
@@ -349,68 +632,31 @@ static void __thiscall game_update_impl(void*) {
     if (hbus_poll(g_bus, "sys.race_reset", &c_reset))
         teardown_B("sys.race_reset");
 
-    /* Trigger: twin marked in A -> boot B (once). */
-    if (!g_boardB && hbus_poll(g_bus, "mirror.set", &c_set)) {
-        int idx;
-        load_plane();
-        idx = read_config();
+    /* Warp-out while the twin lives: split, move, or merge. */
+    if (hbus_poll(g_bus, "sys.warp_out", &c_warp)) {
+        float dest = 0.0f, tagf = 0.0f;
         char lbuf[64];
-        int n = wsprintfA(lbuf, "[HOST] mirror.set heard, world=%d\r\n", idx);
+        int n;
+        load_plane();
+        hbus_get(g_bus, "sys.warp_dest", &dest);
+        hbus_get(g_bus, "sys.warp_tag", &tagf);
+        n = wsprintfA(lbuf, "[HOST] warp_out heard dest=%d tag=%d\r\n",
+            (int)dest, (int)tagf);
         tlog(lbuf, n);
-        if (idx >= 1 && idx <= 15) {
-            void* B = boot_board(idx);
-            if (B) {
-                g_boardB = B;
-                g_idxB = idx;
-                hbus_set(g_bus, "twin.hosted", 1.0f);
-                /* Handoff: unmark A's NPC (back to ordinary), stamp B's P1. */
-                {
-                    Ball** list;
-                    size_t m = 0, k;
-                    list = hb.GetEnemies(&m);
-                    if (list && m > 0 && m < 500 && !IsBadReadPtr(list, 4)) {
-                        for (k = 0; k < m; k++) {
-                            char *b = (char*)list[k];
-                            if (!b || IsBadReadPtr(b, 0xD00)) continue;
-                            if (*(b + BALLTAG_OFF) == BALLTYPE_MIRROR) {
-                                *(b + BALLTAG_OFF) = 0;
-                                *(int*)(b + 0x18) = -1;
-                                tlog("[HOST] A-side handoff unmarked\r\n", 34);
-                                break;
-                            }
-                        }
-                    }
-                }
-                {
-                    void* twinB = find_ball_tag(B, 0, -1, BALLTYPE_MIRROR);
-                    char lbuf2[64];
-                    int n2 = wsprintfA(lbuf2, "[HOST] B twin %s\r\n",
-                        twinB ? "stamped" : "NOT FOUND");
-                    tlog(lbuf2, n2);
-                }
-            }
-        } else {
-            tlog("[HOST] bad world in twinworlds.txt, B not booted\r\n", 50);
-        }
+        if ((int)dest >= 1 && (int)dest <= 15)
+            handle_warp((int)dest, (int)tagf, &hb);
     }
 
     if (!g_boardB) return;
 
-    /* Merge: A warped into B's level -> single world again. */
-    app = get_app_raw();
-    if (app) {
-        int profile = 0, race = 0;
-        if (!IsBadReadPtr((void*)(app + APP_PROFILE_PTR), 4))
-            profile = *(int*)((char*)app + APP_PROFILE_PTR);
-        if (profile > 0x10000 && !IsBadReadPtr((void*)(profile + PROFILE_RACE), 4))
-            race = *(int*)((char*)profile + PROFILE_RACE);
-        if (race == g_idxB) {
-            teardown_B("merged (same level)");
-            return;
-        }
+    /* B emptied (both balls back in A): single view again. */
+    if (!scan_idx0(g_boardB, -1)) {
+        teardown_B("B emptied (merged)");
+        return;
     }
 
     /* Simulate B: BTT pair aside, whole update, pair restored. */
+    app = get_app_raw();
     if (!IsBadReadPtr((void*)SCENE_UPDATE_FN, 8)) {
         typedef void (__thiscall *upd_t)(void*);
         upd_t upd = (upd_t)SCENE_UPDATE_FN;
@@ -428,26 +674,41 @@ static void __thiscall game_update_impl(void*) {
         }
     }
 
-    /* Drive B's twin from A's P1 input, plane axis negated. */
-    p = hb.GetPlayer();
-    if (p && !IsBadReadPtr(p, 0x300)) {
-        void* twinB = find_ball_tag(g_boardB, 0, BALLTYPE_MIRROR, -1);
-        if (twinB && !IsBadReadPtr(twinB, 0x300)) {
-            char *src = (char*)p;
-            char *dst = (char*)twinB;
-            float ix, iy, iz;
-            if (!IsBadReadPtr(src + 0x170, 12)) {
-                ix = *(float*)(src + 0x170);
-                iy = *(float*)(src + 0x174);
-                iz = *(float*)(src + 0x178);
-                if (!IsBadReadPtr(dst + 0x170, 12)) {
-                    *(DWORD*)(dst + 0xC74) = 0;
-                    *(float*)(dst + 0x170) = g_plane_x ? -ix : ix;
-                    *(float*)(dst + 0x174) = iy;
-                    *(float*)(dst + 0x178) = g_plane_x ? iz : -iz;
-                }
+    /* Locate P1 (tag != 6) and twin (tag 6) across both boards. */
+    {
+        void* A = board_A();
+        void* p1 = NULL;
+        void* twin = NULL;
+        if (A) {
+            p1 = scan_p1(A);
+            twin = scan_idx0(A, BALLTYPE_MIRROR);
+        }
+        if (!p1) p1 = scan_p1(g_boardB);
+        if (!twin) twin = scan_idx0(g_boardB, BALLTYPE_MIRROR);
+        /* Publish P1 input for the mirror mod (A-side twin). */
+        if (p1 && !IsBadReadPtr((char*)p1 + 0x170, 12)) {
+            hbus_set(g_bus, "twin.p1x", *(float*)((char*)p1 + 0x170));
+            hbus_set(g_bus, "twin.p1y", *(float*)((char*)p1 + 0x174));
+            hbus_set(g_bus, "twin.p1z", *(float*)((char*)p1 + 0x178));
+        }
+        /* Drive the twin directly when it lives in B. */
+        if (twin && p1 && !IsBadReadPtr(twin, 0x300) &&
+            list_contains(g_boardB, twin) &&
+            !IsBadReadPtr((char*)p1 + 0x170, 12)) {
+            float ix = *(float*)((char*)p1 + 0x170);
+            float iy = *(float*)((char*)p1 + 0x174);
+            float iz = *(float*)((char*)p1 + 0x178);
+            char *dst = (char*)twin;
+            if (!IsBadReadPtr(dst + 0x170, 12)) {
+                *(DWORD*)(dst + 0xC74) = 0;
+                *(float*)(dst + 0x170) = g_plane_x ? -ix : ix;
+                *(float*)(dst + 0x174) = iy;
+                *(float*)(dst + 0x178) = g_plane_x ? iz : -iz;
             }
         }
+        /* Camera A follows its own ball; emptiness flag for the draw. */
+        if (A) fix_camera_A(A);
+        g_a_empty = (A && !scan_idx0(A, -1)) ? 1 : 0;
     }
 }
 
@@ -461,6 +722,7 @@ static DWORD g_renders = 0;
 static int g_logged_gfx = 0;
 static DWORD g_fn_sv, g_fn_sc, g_fn_w60, g_fn_w64, g_fn_w68;
 static DWORD g_asm_gfx, g_asm_board, g_asm_ball;
+static DWORD g_asm_vy = 1;      /* viewport y selector: 1 = bottom half */
 
 static int get_gfx(int app)
 {
@@ -496,10 +758,11 @@ static void __thiscall render_apply_impl(void* a, void* b, float* vm)
         g_logged_gfx = 1;
     }
 
-    ballB = find_ball_tag(g_boardB, 0, BALLTYPE_MIRROR, -1);
+    ballB = scan_p1(g_boardB);
+    if (!ballB) ballB = scan_idx0(g_boardB, BALLTYPE_MIRROR);
     if (!ballB) {
         if (g_renders % 300 == 1)
-            tlog("[DRAW] no twin ball in B\r\n", 26);
+            tlog("[DRAW] no idx-0 ball in B\r\n", 28);
         return;
     }
     if (IsBadReadPtr(g_boardB, 0x3A40)) return;
@@ -529,9 +792,10 @@ static void __thiscall render_apply_impl(void* a, void* b, float* vm)
         g_asm_gfx = (DWORD)gfx;
         g_asm_board = (DWORD)g_boardB;
         g_asm_ball = (DWORD)ballB;
+        g_asm_vy = g_a_empty ? 0 : 1;
         __asm__ volatile (
-            /* SetViewport(gfx, 0, 1) — bottom half */
-            "push $1\n\t"
+            /* SetViewport(gfx, 0, ySel) — bottom half, or full if A empty */
+            "push %[vy]\n\t"
             "push $0\n\t"
             "movl %[gfx], %%ecx\n\t"
             "call *%[sv]\n\t"
@@ -558,6 +822,7 @@ static void __thiscall render_apply_impl(void* a, void* b, float* vm)
             :
             : [gfx] "m" (g_asm_gfx), [sv] "m" (g_fn_sv), [sc] "m" (g_fn_sc),
               [board] "m" (g_asm_board), [ball] "m" (g_asm_ball),
+              [vy] "m" (g_asm_vy),
               [w60] "m" (g_fn_w60), [w64] "m" (g_fn_w64), [w68] "m" (g_fn_w68)
             : "eax", "edx", "ecx", "memory",
               "st", "st(1)", "st(2)", "st(3)",
