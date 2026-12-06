@@ -327,8 +327,10 @@ static void spawn_from_priv(Ball* player, float ratio)
 
     g_spawned = nb;
     g_alive = 1;
-    /* Stamp the type tag: the look can lie, this byte doesn't. */
-    *((BYTE*)nb + BALLTAG_OFF) = BALLTYPE_8BALL;
+    /* The duplicate player: second player 1, tagged twin. */
+    nb->playerID = 0;
+    *((BYTE*)nb + BALLTAG_OFF) = BALLTYPE_MIRROR;
+    if (g_bus) hbus_ring(g_bus, "mirror.set");
     g_held = 1;
     g_was_small = (actual < 4.0f) ? 1 : 0;
     g_dirx = dirx;
@@ -409,7 +411,19 @@ static void __thiscall game_update_impl(void*) {
 
     down8 = hb.WasKeyPressed(DIK_8) || hb.WasKeyPressed(DIK_NUMPAD8);
     if (down8) {
-        if (spawned_valid() && g_alive) {
+        float live = 0.0f;
+        if (hbus_get(g_bus, "mirror.live", &live) && live != 0.0f) {
+            /* Toggle off: dismiss the duplicate (host unlinks + drops B). */
+            if (g_bus) hbus_ring(g_bus, "twin.dismiss");
+            if (g_spawned) {
+                char *b = (char*)g_spawned;
+                if (!IsBadReadPtr(b, 0xD00) && *(b + BALLTAG_OFF) == BALLTYPE_MIRROR)
+                    g_spawned = NULL;  /* host unlinks it */
+            }
+            g_alive = 0;
+            g_held = 0;
+            mlog("[DISMISS] twin dismissed\r\n", 26);
+        } else if (spawned_valid() && g_alive) {
             despawn();
         } else if (g_priv != 0.0f) {
             spawn_from_priv(p, g_priv);

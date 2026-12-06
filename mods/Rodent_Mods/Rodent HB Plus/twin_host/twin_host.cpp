@@ -55,6 +55,7 @@ static void* g_boardB = NULL;
 static int g_idxB = 0;          /* 1-based race index of B */
 static int g_a_empty = 0;       /* A holds no idx-0 ball: draw B fullscreen */
 static LONG c_warp = 0;
+static LONG c_dismiss = 0;
 static LONG c_reset = 0;
 static DWORD g_plane_x = 1;
 
@@ -645,6 +646,25 @@ static void __thiscall game_update_impl(void*) {
         tlog(lbuf, n);
         if ((int)dest >= 1 && (int)dest <= 15)
             handle_warp((int)dest, (int)tagf, &hb);
+    }
+
+    /* Dismiss (8 pressed with the twin live): unlink it wherever it is.
+     * Runs with or without B (single-level twin dies here too). */
+    if (hbus_poll(g_bus, "twin.dismiss", &c_dismiss)) {
+        void* A = board_A();
+        int n = 0;
+        char lbuf[48];
+        int n2;
+        if (A) {
+            void* t = scan_idx0(A, BALLTYPE_MIRROR);
+            if (t && list_remove_ball(A, t)) n++;
+        }
+        if (g_boardB) {
+            void* t = scan_idx0(g_boardB, BALLTYPE_MIRROR);
+            if (t && list_remove_ball(g_boardB, t)) n++;
+        }
+        n2 = wsprintfA(lbuf, "[HOST] dismiss removed %d\r\n", n);
+        tlog(lbuf, n2);
     }
 
     if (!g_boardB) return;
