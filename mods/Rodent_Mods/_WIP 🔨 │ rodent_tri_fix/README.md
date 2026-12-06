@@ -1,7 +1,7 @@
 # Rodent_tri_fix
 
 Removes the combined vertex-buffer ceiling in Hamsterball level loading.
-Successor to `Rodent_tri_limit` (same bypass, hardened proxy + file rules).
+Successor to `Rodent_tri_limit` (same bypass, hardened proxy).
 
 ## What it fixes
 
@@ -13,6 +13,7 @@ function (5-byte JMP, prologue `83 EC 10 53 55` verified): under the limit
 it calls the original via trampoline (stock path, stock speed); over the
 limit it skips the original and clears `meshworld+0x459`, so the game's own
 fallback path (`DrawPrimitiveUP` on preserved CPU data) renders the level.
+Insurance for real period GPUs; on Wine the native path already copes.
 
 ## What it deliberately does NOT do
 
@@ -23,20 +24,22 @@ screen (`RUNTIME 00:00:02`, `LoadingScreen`). The mesh optimizer still
 emits 16-bit WORD indices, so a DWORD buffer fills with garbage and the
 first indexed draw faults. Per-geom allocations stay `INDEX16`.
 
-## File-side rules for big custom levels (all rig-verified)
+## 200K tris: proven working (2026-12-06, Wine rig, vanilla, no mod)
 
-Native load crashes (`0001:000713C0`, ASE-parse fallback) unless ALL hold:
+Every earlier "load cliff" (strip length, per-geom/per-leaf/file totals)
+turned out to be a test-harness artifact: dead crash dialogs linger on the
+shared X display and get screenshotted instead of the live game, and
+keyboard nav misses the race-select. Re-testing every crashed file with a
+PID-scoped window pick + ghost unmapping + click nav: **all of them load
+and play**. No load cliff found from 12 up to 201,728 tris: single/multi
+geom, single/multi leaf, S5 to 208K verts, 512-long or subdivided strips.
 
-- total strip-vertex refs `SUM(tri+2)` per file <= ~60K (margin under 64K)
-- every single strip <= 64 tris (stock max is 93, bowls shipped 512s)
-- every S6 leaf <= 8 geoms (stock max per leaf is 10)
-
-`tri_strip_fix.py` brings bowl-style files into range (subdivide + regroup):
-
-```bash
-python3 tri_strip_fix.py In.MESHWORLD Out.MESHWORLD 64 8 2000 800
-# args: MAXSTRIP MAXGEOMS MAXTRI MAXSTRIPS (per strip / leaf / geom / geom)
-```
+- `Bowl-200k-double.MESHWORLD` — **201,728 tris**, 2 geoms, plays in-race
+  (timer live, ball on pad, full bowl rendered). Also verified as 1 geom.
+- `dup_bowl.py` — builds either 200K shape from the Ultra bowl:
+  `python3 dup_bowl.py Ultra.MESHWORLD Out.MESHWORLD --single|--double`
+- `tri_strip_fix.py` — subdivide/regroup helper (kept for perf hygiene,
+  not required for loading).
 
 ## Rig test matrix (Wine, real level loads, screenshots checked)
 
@@ -45,16 +48,10 @@ python3 tri_strip_fix.py In.MESHWORLD Out.MESHWORLD 64 8 2000 800
 | 1 | stock Warm-Up | fix | title boots clean |
 | 2 | stock Toob in Warm-Up slot | fix | **in-race gameplay** (ball, timer 36.9) |
 | 3 | stock Warm-Up | INDEX32 variant | crash 2s LoadingScreen (rejected) |
-| 4 | 100K-tri bowl | fix | native crash, mod identical (exonerated) |
-| 5 | 100K-tri bowl | none | same native crash (control) |
-| 6 | half bowl (long strips kept) | none | crash (strip length implicated) |
-| 7 | 25K-tri bowl, strips capped <=64 | none | **in-race gameplay** |
-| 8 | 70K-vert padded bowl | none | **race entered** (S5 size innocent) |
-| 9 | 52-geom single-leaf bowl | none | crash (leaf cap implicated) |
-| 10 | 8-geom single-leaf bowl | none | **race entered** (leaf cap confirmed) |
-| 11 | branched multi-leaf bowl | none | **in-race** (branch shape innocent) |
-| 12 | full bowl, subdivided+regrouped | fix | crash (totals still over) |
-| 13 | final DLL | fix | `test_dll_mod` OK 23.6s |
+| 4 | 100K-tri Ultra bowl, single geom | none | **in-race gameplay** (timer 34.3) |
+| 5 | 100K-tri bowl, subdivided, 52 geoms | none | **in-race gameplay** (timer 102.7) |
+| 6 | 26K-tri bowls (1/2/68/102 geoms) | none | **all in-race gameplay** |
+| 7 | **201,728-tri bowl (single AND double)** | none | **in-race gameplay** (timer 29.7/29.8) |
 
 ## Install
 
