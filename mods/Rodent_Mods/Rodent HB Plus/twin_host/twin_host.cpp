@@ -323,6 +323,76 @@ static void* find_ball_tag(void* board, int want_idx, int want_tag, int set_tag)
     return NULL;
 }
 
+#define SETVIEWPORT_FN  0x00454F10   /* __thiscall ECX=gfx, stack (x,y), ret 8 */
+#define SV_WORLD_SITE0  0x0041A304   /* count==0 world (0,0) call */
+#define SV_WORLD_SITE1  0x0041A360   /* count==1 world (0,0) call */
+#define SV_BACK_ADDR    0x00454F18   /* resume after 8 stolen bytes */
+
+/* While split, squeeze A's world render into the left half so the engine
+ * re-centers A's ball there. Only the two world (0,0) sites remap (by
+ * return address); HUD sites stay fullscreen, our own (1,0) calls pass
+ * through (their return address is ours, not the game's). */
+static int g_hooked = 0;
+static int g_split = 0;
+static BYTE g_sv_orig[8];
+static DWORD g_sv_back = SV_BACK_ADDR;
+
+__attribute__((naked)) static void sv_cave(void)
+{
+    __asm__ volatile (
+        "push %%eax\n\t"
+        "push %%ecx\n\t"
+        "push %%edx\n\t"
+        "movl 16(%%esp), %%eax\n\t"   /* xSel */
+        "orl 20(%%esp), %%eax\n\t"    /* x|y: nonzero = already a half */
+        "jnz 1f\n\t"
+        "movl 12(%%esp), %%eax\n\t"   /* return address */
+        "cmpl $0x41A304, %%eax\n\t"
+        "je 2f\n\t"
+        "cmpl $0x41A360, %%eax\n\t"
+        "jne 1f\n\t"
+        "2:\n\t"
+        "movl $0xFFFFFFFF, 16(%%esp)\n\t"  /* xSel = -1 (left) */
+        "movl $0, 20(%%esp)\n\t"            /* ySel = 0 (full height) */
+        "1:\n\t"
+        "pop %%edx\n\t"
+        "pop %%ecx\n\t"
+        "pop %%eax\n\t"
+        "push $0xFFFFFFFF\n\t"       /* stolen: 6a ff */
+        "mov %%fs:0, %%eax\n\t"        /* stolen: 64 a1 00 00 00 00 */
+        "jmp *%[back]\n\t"
+        :
+        : [back] "m" (g_sv_back)
+        : "memory"
+    );
+}
+
+static void ensure_sv_hook(void)
+{
+    DWORD old;
+    if (g_hooked) return;
+    if (IsBadReadPtr((void*)SETVIEWPORT_FN, 8)) return;
+    if (*(BYTE*)SETVIEWPORT_FN != 0x6A) {
+        tlog("[DRAW] SV hook skipped: prologue mismatch\r\n", 43);
+        return;
+    }
+    memcpy(g_sv_orig, (void*)SETVIEWPORT_FN, 8);
+    if (!VirtualProtect((void*)SETVIEWPORT_FN, 8, PAGE_READWRITE, &old)) {
+        tlog("[DRAW] SV hook skipped: protect failed\r\n", 39);
+        return;
+    }
+    {
+        BYTE* p = (BYTE*)SETVIEWPORT_FN;
+        DWORD rel = (DWORD)sv_cave - (DWORD)SETVIEWPORT_FN - 5;
+        p[0] = 0xE9;
+        memcpy(p + 1, &rel, 4);
+        p[5] = 0x90; p[6] = 0x90; p[7] = 0x90;
+    }
+    VirtualProtect((void*)SETVIEWPORT_FN, 8, old, &old);
+    g_hooked = 1;
+    tlog("[DRAW] SV hook installed (A squeezes left while split)\r\n", 55);
+}
+
 static void teardown_B(const char *why)
 {
     char lbuf[48];
@@ -339,6 +409,7 @@ static void teardown_B(const char *why)
     }
     g_boardB = NULL;
     g_idxB = 0;
+    g_split = 0;
     if (g_bus) hbus_set(g_bus, "twin.hosted", 0.0f);
     n = wsprintfA(lbuf, "[HOST] teardown B (%s)\r\n", why);
     tlog(lbuf, n);
@@ -675,6 +746,10 @@ static void __thiscall game_update_impl(void*) {
         return;
     }
 
+    /* Split screen: hook squeezes A's world left; B takes the right. */
+    ensure_sv_hook();
+    g_split = 1;
+
     /* Simulate B: BTT pair aside, whole update, pair restored. */
     app = get_app_raw();
     if (!IsBadReadPtr((void*)SCENE_UPDATE_FN, 8)) {
@@ -733,7 +808,7 @@ static void __thiscall game_update_impl(void*) {
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}
-#define SETVIEWPORT_FN  0x00454F10   /* __thiscall ECX=gfx, stack (x,y), ret 8 */
+
 #define SETCAMERA_FN    0x00419FA0   /* __thiscall ECX=board, stack (ball,use), ret 8 */
 #define APP_GFX_PTR     0x174
 
