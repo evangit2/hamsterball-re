@@ -10,9 +10,9 @@
  *     P1, and it is stamped BALLTYPE_MIRROR (+0x2CD = 6) so the twin is
  *     still identifiable. A newer touch replaces the old twin (re-stamped
  *     NPC; touching the twin itself does nothing).
- *   - Every frame: the twin gets player 1's exact force input with the
- *     plane axis negated (accumulators only, never pos-written). Same
- *     physics, mirrored drive — it moves as P1 moves, flipped.
+ *   - Every frame: the twin gets player 1's exact force input, unchanged
+ *     (accumulators only, never pos-written). Same physics, same drive —
+ *     it moves exactly as P1 moves.
  *   - sys.race_reset / level / scene: forget the twin (index and tag stay
  *     on the dead ball, harmless).
  *
@@ -187,15 +187,15 @@ static void forget_mirror(const char *why)
     mlog(lbuf, n);
 }
 
-/* Twin drive core: force input in, plane axis negated (never pos-written). */
+/* Twin drive core: P1's exact input, unchanged (never pos-written). */
 static void write_twin_acc(Ball* twin, float ix, float iy, float iz)
 {
     char *b = (char*)twin;
     if (!b || IsBadReadPtr(b, 0x300)) return;
     *(DWORD*)(b + BALL_AI_FLAG) = 0;
-    *(float*)(b + BALL_VEL_X) = g_plane_x ? -ix : ix;
+    *(float*)(b + BALL_VEL_X) = ix;
     *(float*)(b + BALL_VEL_Y) = iy;
-    *(float*)(b + BALL_VEL_Z) = g_plane_x ? iz : -iz;
+    *(float*)(b + BALL_VEL_Z) = iz;
 
     if (++g_drive_ticks % 240 == 0) {
         char lbuf[96];

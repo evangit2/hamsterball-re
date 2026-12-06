@@ -3,9 +3,8 @@
 One twin ball: YOUR ball bumping any NPC ball turns it into a SECOND
 PLAYER 1 (index set to 0 beside the real P1, stamped BALLTYPE_MIRROR = 6
 so the two are still telling apart). Every frame the twin gets P1's
-exact force input with one plane axis negated — same physics, mirrored
-drive. A newer touch replaces the old twin; twin touches never mark,
-but twin bumps still file cards (re-arming the maker).
+exact force input — same physics, same drive. A newer touch replaces
+the old twin; twin bumps still file cards (re-arming the maker).
 
 ## Twin by scan
 Whoever carries tag 6 in A's lists is the twin — this survives body

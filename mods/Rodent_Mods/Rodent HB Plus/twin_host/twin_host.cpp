@@ -13,7 +13,7 @@
  *   - B live, third level: boot new, move traveler, retire old B.
  * Per tick: Scene_Update(B) with BTT pair parked aside (ghost ignored for
  * B, A's protected); P1 input published as twin.p1x/y/z; the twin (tag 6,
- * wherever it lives) gets P1's input with the plane axis negated.
+ * wherever it lives) gets P1's exact input, unchanged.
  * Draw: B bottom-half, or fullscreen when A holds no ball.
  * Teardown: exactly-once vtable[0x40]; scene/level/reset paths.
  * Ghost ignored for B by design (pair swap discards its snapshots).
@@ -701,9 +701,9 @@ static void __thiscall game_update_impl(void*) {
             char *dst = (char*)twin;
             if (!IsBadReadPtr(dst + 0x170, 12)) {
                 *(DWORD*)(dst + 0xC74) = 0;
-                *(float*)(dst + 0x170) = g_plane_x ? -ix : ix;
+                *(float*)(dst + 0x170) = ix;
                 *(float*)(dst + 0x174) = iy;
-                *(float*)(dst + 0x178) = g_plane_x ? iz : -iz;
+                *(float*)(dst + 0x178) = iz;
             }
         }
         /* Camera A follows its own ball; emptiness flag for the draw. */
