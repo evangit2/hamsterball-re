@@ -7,6 +7,11 @@
  * One kind per name (levels stay readable, bells stay countable).
  * Other mods never touch the keyboard directly — they listen here.
  *
+ * Bindings come from the save file (savegame.txt, kept by save_keeper):
+ * bind.<action>=decimal key code, re-read regularly so edits apply live.
+ * bind.8 has a second code (bind.82, numpad). Missing = default
+ * published back so it lands in the file. Defaults: arrows + space + 8.
+ *
  * Log: key_listener.log. INIT line first.
  */
 #include "nocrt.h"
@@ -28,26 +33,53 @@
 #define DIK_RIGHT  0xCD
 #define DIK_NUM8   0x48
 
-typedef struct { const char* note; const char* hit; int dik1; int dik2; } KeyDef;
+typedef struct { const char* action; const char* note; const char* hit;
+                 const char* bind; const char* bind2; int def1; int def2; } KeyDef;
 static const KeyDef kKeys[] = {
-    {"key.8",     "key.8.hit",     DIK_8,     DIK_NUM8},
-    {"key.e",     "key.e.hit",     DIK_E,     -1},
-    {"key.space", "key.space.hit", DIK_SPACE, -1},
-    {"key.up",    "key.up.hit",    DIK_UP,    -1},
-    {"key.down",  "key.down.hit",  DIK_DOWN,  -1},
-    {"key.left",  "key.left.hit",  DIK_LEFT,  -1},
-    {"key.right", "key.right.hit", DIK_RIGHT, -1},
-    {"key.w",     "key.w.hit",     DIK_W,     -1},
-    {"key.a",     "key.a.hit",     DIK_A,     -1},
-    {"key.s",     "key.s.hit",     DIK_S,     -1},
-    {"key.d",     "key.d.hit",     DIK_D,     -1},
-    {NULL, NULL, -1, -1}
+    {"up",    "key.up",    "key.up.hit",    "bind.up",    "bind.up2",    200, -1},
+    {"down",  "key.down",  "key.down.hit",  "bind.down",  "bind.down2",  208, -1},
+    {"left",  "key.left",  "key.left.hit",  "bind.left",  "bind.left2",  203, -1},
+    {"right", "key.right", "key.right.hit", "bind.right", "bind.right2", 205, -1},
+    {"space", "key.space", "key.space.hit", "bind.space", "bind.space2", 57,  -1},
+    {"8",     "key.8",     "key.8.hit",     "bind.8",     "bind.82",     9,   72},
+    {NULL, NULL, NULL, NULL, NULL, -1, -1}
 };
-#define NKEYS 11
+#define NKEYS 6
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
+static int g_code1[NKEYS];
+static int g_code2[NKEYS];
 static int g_prev[NKEYS];
+static DWORD g_ticks = 0;
+
+/* Bindings live in savegame.txt as bind.<action>=decimal DIK code
+ * (kept by save_keeper; sys.* never persists so bind.* round-trips).
+ * Missing or 0 -> publish the default so it lands in the file. */
+static void refresh_binds(void)
+{
+    int i;
+    for (i = 0; i < NKEYS; i++) {
+        float v = 0.0f;
+        if (hbus_get(g_bus, kKeys[i].bind, &v) && (int)v > 0) {
+            g_code1[i] = (int)v;
+        } else {
+            g_code1[i] = kKeys[i].def1;
+            hbus_set(g_bus, kKeys[i].bind, (float)kKeys[i].def1);
+        }
+        v = 0.0f;
+        if (kKeys[i].def2 > 0) {
+            if (hbus_get(g_bus, kKeys[i].bind2, &v) && (int)v > 0) {
+                g_code2[i] = (int)v;
+            } else {
+                g_code2[i] = kKeys[i].def2;
+                hbus_set(g_bus, kKeys[i].bind2, (float)kKeys[i].def2);
+            }
+        } else {
+            g_code2[i] = -1;
+        }
+    }
+}
 
 static void klog(const char *msg, int len)
 {
@@ -83,10 +115,12 @@ static void __thiscall game_update_impl(void*) {
     int i;
     if (!g_api || !g_bus) return;
     hb.ptr = g_api;
+    if ((g_ticks % 120) == 0) refresh_binds();  /* picks up edited saves */
+    g_ticks++;
     for (i = 0; i < NKEYS; i++) {
         int down = 0;
-        if (hb.IsKeyDown(kKeys[i].dik1)) down = 1;
-        else if (kKeys[i].dik2 >= 0 && hb.IsKeyDown(kKeys[i].dik2)) down = 1;
+        if (g_code1[i] > 0 && hb.IsKeyDown(g_code1[i])) down = 1;
+        else if (g_code2[i] > 0 && hb.IsKeyDown(g_code2[i])) down = 1;
         hbus_set(g_bus, kKeys[i].note, down ? 1.0f : 0.0f);
         if (down && !g_prev[i]) {
             char lbuf[48];
@@ -111,6 +145,7 @@ static void __thiscall scene_end_impl(void*) {}
 static void __thiscall level_start_impl(void*) {
     int i;
     for (i = 0; i < NKEYS; i++) g_prev[i] = 0;
+    if (g_bus) refresh_binds();
 }
 
 static void* g_vtable[17] = {
