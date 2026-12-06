@@ -7,6 +7,10 @@
  * One kind per name (levels stay readable, bells stay countable).
  * Other mods never touch the keyboard directly — they listen here.
  *
+ * Button indices (key.index note): up 1, down 2, left 3, right 4,
+ * space 5, 8 is 6. Press writes the index, release drops it back
+ * (first button still held wins, else 0).
+ *
  * Bindings come from the save file (savegame.txt, kept by save_keeper):
  * bind.<action>=decimal key code, re-read regularly so edits apply live.
  * bind.8 has a second code (bind.82, numpad). Missing = default
@@ -34,15 +38,16 @@
 #define DIK_NUM8   0x48
 
 typedef struct { const char* action; const char* note; const char* hit;
-                 const char* bind; const char* bind2; int def1; int def2; } KeyDef;
+                 const char* bind; const char* bind2; int def1; int def2;
+                 int index; } KeyDef;
 static const KeyDef kKeys[] = {
-    {"up",    "key.up",    "key.up.hit",    "bind.up",    "bind.up2",    200, -1},
-    {"down",  "key.down",  "key.down.hit",  "bind.down",  "bind.down2",  208, -1},
-    {"left",  "key.left",  "key.left.hit",  "bind.left",  "bind.left2",  203, -1},
-    {"right", "key.right", "key.right.hit", "bind.right", "bind.right2", 205, -1},
-    {"space", "key.space", "key.space.hit", "bind.space", "bind.space2", 57,  -1},
-    {"8",     "key.8",     "key.8.hit",     "bind.8",     "bind.82",     9,   72},
-    {NULL, NULL, NULL, NULL, NULL, -1, -1}
+    {"up",    "key.up",    "key.up.hit",    "bind.up",    "bind.up2",    200, -1, 1},
+    {"down",  "key.down",  "key.down.hit",  "bind.down",  "bind.down2",  208, -1, 2},
+    {"left",  "key.left",  "key.left.hit",  "bind.left",  "bind.left2",  203, -1, 3},
+    {"right", "key.right", "key.right.hit", "bind.right", "bind.right2", 205, -1, 4},
+    {"space", "key.space", "key.space.hit", "bind.space", "bind.space2", 57,  -1, 5},
+    {"8",     "key.8",     "key.8.hit",     "bind.8",     "bind.82",     9,   72, 6},
+    {NULL, NULL, NULL, NULL, NULL, -1, -1, 0}
 };
 #define NKEYS 6
 
@@ -51,6 +56,7 @@ static hbus_t* g_bus = NULL;
 static int g_code1[NKEYS];
 static int g_code2[NKEYS];
 static int g_prev[NKEYS];
+static int g_cur[NKEYS];
 static DWORD g_ticks = 0;
 
 /* Bindings live in savegame.txt as bind.<action>=decimal DIK code
@@ -121,13 +127,25 @@ static void __thiscall game_update_impl(void*) {
         int down = 0;
         if (g_code1[i] > 0 && hb.IsKeyDown(g_code1[i])) down = 1;
         else if (g_code2[i] > 0 && hb.IsKeyDown(g_code2[i])) down = 1;
+        g_cur[i] = down;
+    }
+    for (i = 0; i < NKEYS; i++) {
+        int down = g_cur[i];
         hbus_set(g_bus, kKeys[i].note, down ? 1.0f : 0.0f);
         if (down && !g_prev[i]) {
             char lbuf[48];
             int n;
             hbus_ring(g_bus, kKeys[i].hit);
+            hbus_set(g_bus, "key.index", (float)kKeys[i].index);
             n = wsprintfA(lbuf, "[KEY] %s down\r\n", kKeys[i].note);
             klog(lbuf, n);
+        } else if (!down && g_prev[i]) {
+            /* Release: index = first button still down, else 0. */
+            int j, held = 0;
+            for (j = 0; j < NKEYS; j++) {
+                if (g_cur[j]) { held = kKeys[j].index; break; }
+            }
+            hbus_set(g_bus, "key.index", (float)held);
         }
         g_prev[i] = down;
     }
