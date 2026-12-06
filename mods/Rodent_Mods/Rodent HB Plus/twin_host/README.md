@@ -13,8 +13,8 @@ Moves balls between two live levels (boards A + B).
 - B live, third level: boot new, move traveler, retire old B.
 - Per tick: Scene_Update(B) with the ghost pointers parked aside (ghost
   ignored for B, A's protected); P1 input published as twin.p1x/y/z;
-  the twin (tag 6, wherever it lives) gets P1's input mirrored.
-- Draw: B bottom-half, fullscreen when A holds no ball. Z-clear still
+  the twin (tag 6, wherever it lives) gets P1's exact input, unchanged.
+- Draw: B right-half (A left), fullscreen when A holds no ball. Z-clear still
   pending: expect smear where the worlds overlap.
 - Finish while split: B is torn down at scene end, native flow continues
   in A. A finish inside B is logged but not scored (known edge).

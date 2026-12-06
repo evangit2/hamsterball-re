@@ -14,7 +14,7 @@
  * Per tick: Scene_Update(B) with BTT pair parked aside (ghost ignored for
  * B, A's protected); P1 input published as twin.p1x/y/z; the twin (tag 6,
  * wherever it lives) gets P1's exact input, unchanged.
- * Draw: B bottom-half, or fullscreen when A holds no ball.
+ * Draw: B right-half (A keeps the left), or fullscreen when A holds no ball.
  * Teardown: exactly-once vtable[0x40]; scene/level/reset paths.
  * Ghost ignored for B by design (pair swap discards its snapshots).
  *
@@ -742,7 +742,8 @@ static DWORD g_renders = 0;
 static int g_logged_gfx = 0;
 static DWORD g_fn_sv, g_fn_sc, g_fn_w60, g_fn_w64, g_fn_w68;
 static DWORD g_asm_gfx, g_asm_board, g_asm_ball;
-static DWORD g_asm_vy = 1;      /* viewport y selector: 1 = bottom half */
+static DWORD g_asm_vx = 1;      /* viewport x selector: 1 = right half */
+static DWORD g_asm_vy = 0;
 
 static int get_gfx(int app)
 {
@@ -812,11 +813,12 @@ static void __thiscall render_apply_impl(void* a, void* b, float* vm)
         g_asm_gfx = (DWORD)gfx;
         g_asm_board = (DWORD)g_boardB;
         g_asm_ball = (DWORD)ballB;
-        g_asm_vy = g_a_empty ? 0 : 1;
+        g_asm_vx = g_a_empty ? 0 : 1;
+        g_asm_vy = 0;
         __asm__ volatile (
-            /* SetViewport(gfx, 0, ySel) — bottom half, or full if A empty */
+            /* SetViewport(gfx, xSel, 0) — right half, or full if A empty */
             "push %[vy]\n\t"
-            "push $0\n\t"
+            "push %[vx]\n\t"
             "movl %[gfx], %%ecx\n\t"
             "call *%[sv]\n\t"
             /* Scene_SetCamera(B, ballB, 1) */
@@ -842,7 +844,7 @@ static void __thiscall render_apply_impl(void* a, void* b, float* vm)
             :
             : [gfx] "m" (g_asm_gfx), [sv] "m" (g_fn_sv), [sc] "m" (g_fn_sc),
               [board] "m" (g_asm_board), [ball] "m" (g_asm_ball),
-              [vy] "m" (g_asm_vy),
+              [vx] "m" (g_asm_vx), [vy] "m" (g_asm_vy),
               [w60] "m" (g_fn_w60), [w64] "m" (g_fn_w64), [w68] "m" (g_fn_w68)
             : "eax", "edx", "ecx", "memory",
               "st", "st(1)", "st(2)", "st(3)",
