@@ -190,6 +190,80 @@ static int gm_item_pos(int item, float *x, float *y, float *z)
     return 1;
 }
 
+/* Live-ball resolution for loader reports: the reported pointer can be a
+ * shadow (stale pos, garbage phys). Prefer it only if it is a member of
+ * the board's live list; else first player-indexed ball, else first live. */
+static int gm_report_ball(int board, int reported)
+{
+    int bcnt = 0, *bitems = NULL, bi;
+    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
+        bcnt = *(int *)(board + 0x29D4 + 4);
+        if (bcnt >= 1 && bcnt < 64) {
+            bitems = *(int **)(board + 0x29D4 + 0x40C);
+            if (!bitems || IsBadReadPtr(bitems, bcnt * 4)) { bcnt = 0; bitems = NULL; }
+        } else { bcnt = 0; }
+    }
+    if (reported && gm_valid_ptr(reported) && !IsBadReadPtr((void *)reported, 0x810)) {
+        for (bi = 0; bi < bcnt; bi++)
+            if (bitems[bi] == reported) return reported;
+    }
+    if (bitems) {
+        for (bi = 0; bi < bcnt; bi++) {
+            int bl = bitems[bi];
+            int pid;
+            if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
+            if (IsBadReadPtr((void *)(bl + 0x18), 4)) continue;
+            pid = *(int *)(bl + 0x18);
+            if (pid >= 0 && pid <= 3) return bl;
+        }
+        for (bi = 0; bi < bcnt; bi++) {
+            int bl = bitems[bi];
+            if (gm_valid_ptr(bl) && !IsBadReadPtr((void *)bl, 0x810)) return bl;
+        }
+    }
+    return 0;
+}
+
+static int gm_app_raw(void)
+{
+    int app = 0;
+    if (!IsBadReadPtr((void *)0x005341E0, 4)) {
+        app = *(int *)0x005341E0;
+        if (!gm_valid_ptr(app) || IsBadReadPtr((void *)app, 0x800)) app = 0;
+    }
+    return app;
+}
+
+/* Tournament-mode score award shared by EXTRATIME/BELL/TENBONUS. */
+static void gm_award(int app, int board, int lb, int amount)
+{
+    int gameMode = 0, pidx = -1;
+    void *mem;
+    int so;
+    if (!app || !lb) return;
+    if (!IsBadReadPtr((void *)(app + 0x220), 4)) gameMode = *(int *)(app + 0x220);
+    if (!IsBadReadPtr((void *)(lb + 0x18), 4)) pidx = *(int *)(lb + 0x18);
+    if (!gameMode || pidx < 0 || pidx > 3) return;
+    if (*(char *)(gameMode + 0x10) != 0 || *(char *)(gameMode + 0x11) != 0) return;
+    *(unsigned *)(pidx * 0xA0 + 0x5EC + app) = (unsigned)amount;
+    if (!g_operatorNew || !g_ScoreObjectCtor || !g_TimerDecrement || !g_AthenaListAppend) return;
+    mem = g_operatorNew(0x30);
+    if (!mem) return;
+    so = g_ScoreObjectCtor(mem, board, pidx * 0xA0 + 0x5CC + app, "EXTRA TIME:");
+    g_TimerDecrement(so);
+    g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+}
+
+static void gm_snd3d(int app, int devOff, int lb)
+{
+    unsigned snd = 0;
+    if (!g_SoundPlay3D || !app || !lb) return;
+    if (!IsBadReadPtr((void *)(app + devOff), 4)) snd = *(unsigned *)(app + devOff);
+    if (!snd) return;
+    if (IsBadReadPtr((void *)(lb + 0x164), 12)) return;
+    g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
+}
+
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
     (void)t;
     if (!g_bus) return;
@@ -371,6 +445,699 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
         }
     }
+    /* ── Rewired touch set, batch 2 (same blocks as gm_06, fed by reports).
+     * Names the native dispatcher owns (DCE-16) are deliberately absent. */
+    {
+        int board = 0, app = 0, diff = 0, lb = 0;
+        const char *name = (const char *)b;
+        void *ext = NULL;
+        if (gm_touch_ctx(&board, &ext)) {
+            app = gm_app_raw();
+            if (app && !IsBadReadPtr((void *)(app + APP_DIFFICULTY), 4))
+                diff = *(int *)(app + APP_DIFFICULTY);
+            lb = gm_report_ball(board, (int)a);
+            if (lb) {
+                /* N:BUMPER: bounce velocity + lit + sound (native-silent here). */
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_BUMPER)) && my_strnicmp(name, "N:BUMPER", 8) == 0) {
+                    long bumperNum = gm_atol(name + 8);
+                    if (bumperNum >= 1 && bumperNum <= BUMPER_LIT_MAX) {
+                        float velScale = *(float *)((char *)ext + UNI_BUMPER_VELSCALE);
+                        float maxSpeed = *(float *)((char *)ext + UNI_BUMPER_MAXSPEED);
+                        int phys = *(int *)(lb + 0x69 * 4);
+                        gm_snd3d(app, 0x448, lb);
+                        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                            float vx = *(float *)(phys + 0xCA4) * velScale;
+                            float vz = *(float *)(phys + 0xCAC) * velScale;
+                            float vy = 0.0f, speedSq = vx * vx + vz * vz, s;
+                            if (speedSq < 25.0f && speedSq > 0.0001f) { s = 5.0f / gm_sqrtf(speedSq); vx *= s; vz *= s; }
+                            speedSq = vx * vx + vz * vz;
+                            if (speedSq > maxSpeed * maxSpeed) { s = maxSpeed / gm_sqrtf(speedSq); vx *= s; vz *= s; }
+                            *(float *)(phys + 0xCA4) = vx;
+                            *(float *)(phys + 0xCA8) = vy;
+                            *(float *)(phys + 0xCAC) = vz;
+                        }
+                        if (bumperNum <= BUMPER_NATIVE_COUNT && BoardHasOffset((void *)board, 0x6448 + bumperNum * 4, 4))
+                            *(float *)((char *)board + 0x6448 + bumperNum * 4) = 1.0f;
+                        *(unsigned *)((char *)ext + (bumperNum - 1) * 4 + UNI_BUMPER_LIT) = 0x3F800000;
+                    }
+                }
+                /* Up: inertia helpers. */
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_HELPINERTIA)) && my_stricmp(name, "E:HELPINERTIA") == 0) {
+                    if ((char)*(int *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40200000;
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_UNHELPINERTIA)) && my_stricmp(name, "E:UNHELPINERTIA") == 0) {
+                    if ((char)*(int *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40A00000;
+                }
+                /* Up: vacuum pop-out. */
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_VACPOPOUT)) && my_stricmp(name, "E:VACPOPOUT") == 0) {
+                    *(int *)((char *)lb + 0xA1 * 4) = 0x41D00000;
+                    gm_snd3d(app, 0x468, lb);
+                }
+                /* Neon: zoop. */
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ZOOP)) && my_strnicmp(name, "E:ZOOP", 6) == 0) {
+                    if (*(int *)((char *)lb + 0x7F0) == 0) {
+                        gm_snd3d(app, 0x524, lb);
+                        *(int *)((char *)lb + 0x7F0) = 100;
+                    }
+                }
+            }
+        }
+    }
+    /* --- batch 3: Neon + Expert/Master (same blocks as gm_06) --- */
+    {
+        int board = 0, app = 0, diff = 0, lb = 0;
+        const char *nm = (const char *)b;
+        void *ext = NULL;
+        if (gm_touch_ctx(&board, &ext)) {
+            app = gm_app_raw();
+            if (app && !IsBadReadPtr((void *)(app + APP_DIFFICULTY), 4))
+                diff = *(int *)(app + APP_DIFFICULTY);
+            lb = gm_report_ball(board, (int)a);
+            if (lb) {
+                if (Neon_IsActive((void *)board) && (*(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSOFF)) && my_strnicmp(nm, "E:LIGHTSOFF", 10) == 0) {
+                    if (*(int *)((char *)lb + 0x7B4) == 0) {
+                        unsigned *renderObj = NULL;
+                        int neon_pidx = *(int *)(lb + 0x18);
+                        gm_snd3d(app, 0x528, lb);
+                        if (neon_pidx < 0) neon_pidx = 0;
+                        if (neon_pidx > 1) neon_pidx = 1;
+                        if (BoardHasOffset((void *)board, 0x436C + (unsigned)neon_pidx * 4, 4))
+                            renderObj = *(unsigned **)((char *)board + 0x436C + (unsigned)neon_pidx * 4);
+                        if (renderObj) {
+                            unsigned *vtbl = *(unsigned **)renderObj;
+                            if (vtbl && !IsBadReadPtr(vtbl, 0x40)) {
+                                void (__attribute__((thiscall)) *fn)(unsigned, int) =
+                                    (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
+                                if (fn && (int)fn >= 0x401000 && (int)fn < 0x4D0000) fn((unsigned)renderObj, 0);
+                            }
+                            if (g_SceneRegisterObject && app) {
+                                void *gfx = NULL;
+                                if (!IsBadReadPtr((void *)(app + 0x174), 4)) gfx = *(void **)(app + 0x174);
+                                if (gfx) g_SceneRegisterObject(gfx, neon_pidx, (int *)renderObj);
+                            }
+                        }
+                        if (*(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) == 0 && g_AthenaListAppend && *(int *)((char *)ext + UNI_NEON_DARK_COUNT))
+                            g_AthenaListAppend((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                        *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) += 1;
+                        *(int *)((char *)lb + 0x7B4) = 100;
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[neon] LIGHTSOFF\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if (Neon_IsActive((void *)board) && (*(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSON)) && my_strnicmp(nm, "E:LIGHTSON", 10) == 0) {
+                    if (*(int *)((char *)lb + 0x7B8) == 0) {
+                        unsigned *renderObj = NULL;
+                        int neon_pidx = *(int *)(lb + 0x18);
+                        int n;
+                        gm_snd3d(app, 0x528, lb);
+                        if (neon_pidx < 0) neon_pidx = 0;
+                        if (neon_pidx > 1) neon_pidx = 1;
+                        if (BoardHasOffset((void *)board, 0x436C + (unsigned)neon_pidx * 4, 4))
+                            renderObj = *(unsigned **)((char *)board + 0x436C + (unsigned)neon_pidx * 4);
+                        if (renderObj) {
+                            unsigned *vtbl = *(unsigned **)renderObj;
+                            if (vtbl && !IsBadReadPtr(vtbl, 0x40)) {
+                                void (__attribute__((thiscall)) *fn)(unsigned, int) =
+                                    (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
+                                if (fn && (int)fn >= 0x401000 && (int)fn < 0x4D0000) fn((unsigned)renderObj, 1);
+                            }
+                            if (g_SceneRegisterObject && app) {
+                                void *gfx = NULL;
+                                if (!IsBadReadPtr((void *)(app + 0x174), 4)) gfx = *(void **)(app + 0x174);
+                                if (gfx) g_SceneRegisterObject(gfx, neon_pidx, (int *)renderObj);
+                            }
+                        }
+                        *(int *)((char *)lb + 0x7B8) = 100;
+                        n = *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) - 1;
+                        *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = n;
+                        if (n < 1 && g_AthenaListRemoveByValue) {
+                            *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = 0;
+                            g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                            {
+                                unsigned trapObj = (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT);
+                                if (trapObj) { *(unsigned *)(trapObj + 0x10DC) = 2; *(unsigned *)(trapObj + 0x10E0) = 0; }
+                            }
+                        }
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[neon] LIGHTSON\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_CALLHAMMER)) && my_stricmp(nm, "E:CALLHAMMER") == 0) {
+                    if (diff != 0 && g_CreateBonkPopup && BoardHasOffset((void *)board, 0x540C, 4)) {
+                        int bonkObj = *(int *)((char *)board + 0x540C);
+                        if (bonkObj) { g_CreateBonkPopup((void *)bonkObj); { char lb2[64]; int n2 = wsprintfA(lb2, "[tower] CALLHAMMER\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_HAMMERCHASE)) && my_stricmp(nm, "E:HAMMERCHASE") == 0) {
+                    if (diff != 0 && g_HammerChaseStart && BoardHasOffset((void *)board, 0x540C, 4)) {
+                        int bonkObj2 = *(int *)((char *)board + 0x540C);
+                        if (bonkObj2) { g_HammerChaseStart((void *)bonkObj2); { char lb2[64]; int n2 = wsprintfA(lb2, "[tower] HAMMERCHASE\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if (my_stricmp(nm, "BONKPOPUP") == 0 || my_stricmp(nm, "E:BONKPOPUP") == 0) {
+                    if (diff != 0 && g_BreakBridgeBreak) {
+                        int h1 = *(int *)((char *)ext + UNI_BBRIDGE1_OBJ);
+                        int h2 = *(int *)((char *)ext + UNI_BBRIDGE2_OBJ);
+                        if (h1 && !IsBadReadPtr((void *)h1, 0x1100)) g_BreakBridgeBreak((void *)h1, 0);
+                        if (h2 && !IsBadReadPtr((void *)h2, 0x1100)) g_BreakBridgeBreak((void *)h2, 1);
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[tower] BONKPOPUP\r\n"); wlog(lb2, n2); }
+                    }
+                }
+            }
+        }
+    }
+    /* --- batch 3 end --- */
+    /* --- batch 4: Odd + Toob branch/saw (same blocks as gm_06) --- */
+    {
+        int board = 0, app = 0, diff = 0, lb = 0;
+        const char *nm = (const char *)b;
+        void *ext = NULL;
+        if (gm_touch_ctx(&board, &ext)) {
+            app = gm_app_raw();
+            if (app && !IsBadReadPtr((void *)(app + APP_DIFFICULTY), 4))
+                diff = *(int *)(app + APP_DIFFICULTY);
+            lb = gm_report_ball(board, (int)a);
+            if (lb) {
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_GRAVITY)) && my_strnicmp(nm, "E:GRAVITY", 9) == 0) {
+                    const char *tp = nm;
+                    int gtype = -1, scanned = 0;
+                    while (scanned < 64 && *tp) {
+                        if (tp[0]=='<' && tp[1]=='T' && tp[2]=='Y' && tp[3]=='P' && tp[4]=='E' && tp[5]=='>') {
+                            char c0 = tp[6], c1 = tp[7];
+                            if (c0=='N') gtype = 0;
+                            else if (c0=='X' && c1=='<') gtype = 1;
+                            else if (c0=='Z' && c1=='<') gtype = 2;
+                            break;
+                        }
+                        tp++; scanned++;
+                    }
+                    if (gtype == 0 && g_NormalGravityReset) { g_NormalGravityReset(lb); { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] GRAVITY normal\r\n"); wlog(lb2, n2); } }
+                    else if (gtype == 1 && g_BallSetTiltedGravity) { g_BallSetTiltedGravity(lb); { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] GRAVITY X\r\n"); wlog(lb2, n2); } }
+                    else if (gtype == 2 && g_BallSetFlatGravity) { g_BallSetFlatGravity(lb); { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] GRAVITY Z\r\n"); wlog(lb2, n2); } }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_JUMPFIRST)) && my_stricmp(nm, "N:JUMPFIRST") == 0) {
+                    float pos[3] = {0,0,0};
+                    void *ht = NULL;
+                    int phys;
+                    if (g_AthenaHashTableLookup && !IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+                        ht = *(void **)((char *)board + BOARD_MESHWORLD);
+                        if (ht) g_AthenaHashTableLookup(ht, pos, "JUMPPIPE1", NULL);
+                    }
+                    *(unsigned char *)((char *)lb + 0xC3C) = 1;
+                    *(float *)((char *)lb + 0xC40) = pos[0];
+                    *(float *)((char *)lb + 0xC44) = pos[1];
+                    *(float *)((char *)lb + 0xC48) = pos[2];
+                    phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                        *(float *)(phys + 0xCA4) = 0.0f;
+                        *(unsigned *)(phys + 0xCA8) = 0x41800000;
+                        *(unsigned *)(phys + 0xCAC) = 0;
+                    }
+                    { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] JUMPFIRST\r\n"); wlog(lb2, n2); }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_JUMPSECOND)) && my_stricmp(nm, "N:JUMPSECOND") == 0) {
+                    float pos[3] = {0,0,0};
+                    void *ht = NULL;
+                    int phys;
+                    if (g_AthenaHashTableLookup && !IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+                        ht = *(void **)((char *)board + BOARD_MESHWORLD);
+                        if (ht) g_AthenaHashTableLookup(ht, pos, "JUMPPIPE2", NULL);
+                    }
+                    *(unsigned char *)((char *)lb + 0xC3C) = 1;
+                    *(float *)((char *)lb + 0xC40) = pos[0];
+                    *(float *)((char *)lb + 0xC44) = pos[1];
+                    *(float *)((char *)lb + 0xC48) = pos[2];
+                    phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                        *(float *)(phys + 0xCA4) = 0.0f;
+                        *(unsigned *)(phys + 0xCA8) = 0x41800000;
+                        *(unsigned *)(phys + 0xCAC) = 0;
+                    }
+                    { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] JUMPSECOND\r\n"); wlog(lb2, n2); }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_SHRINK)) && my_stricmp(nm, "E:SHRINK") == 0) {
+                    float pos[3] = {0,0,0};
+                    void *ht = NULL;
+                    int phys;
+                    if (g_BallShrink) g_BallShrink((void *)lb);
+                    if (g_AthenaHashTableLookup && !IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+                        ht = *(void **)((char *)board + BOARD_MESHWORLD);
+                        if (ht) g_AthenaHashTableLookup(ht, pos, "SHRINKCENTER", NULL);
+                    }
+                    *(unsigned char *)((char *)lb + 0xC3C) = 1;
+                    *(float *)((char *)lb + 0xC40) = pos[0];
+                    *(float *)((char *)lb + 0xC44) = pos[1];
+                    *(float *)((char *)lb + 0xC48) = pos[2];
+                    phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                        *(float *)(phys + 0xCA4) = 0.0f;
+                        *(unsigned *)(phys + 0xCA8) = 0xBF800000;
+                        *(unsigned *)(phys + 0xCAC) = 0;
+                    }
+                    { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] SHRINK\r\n"); wlog(lb2, n2); }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_GROWSOUND)) && my_stricmp(nm, "E:GROWSOUND") == 0) {
+                    if (*(int *)((char *)lb + 0x7F8) == 0) {
+                        if (g_SoundPlayChannel && app) {
+                            int ch = 0;
+                            if (!IsBadReadPtr((void *)(app + 0x4D8), 4)) ch = *(int *)(app + 0x4D8);
+                            if (ch) g_SoundPlayChannel(ch, 1.0f);
+                        }
+                    }
+                    *(int *)((char *)lb + 0x7F8) = 100;
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_GROW)) && my_stricmp(nm, "E:GROW") == 0) {
+                    if (g_BallGrow) { g_BallGrow((void *)lb); { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] GROW\r\n"); wlog(lb2, n2); } }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_DROPLIFT)) && my_stricmp(nm, "E:DROPLIFT") == 0) {
+                    int droper = *(int *)((char *)ext + UNI_BONK_STORE);
+                    if (droper && !IsBadReadPtr((void *)droper, 4) && g_DropLiftActivate) {
+                        g_DropLiftActivate((void *)droper);
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] DROPLIFT\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                {
+                    int isPipeRandom = (*(unsigned char *)((char *)ext + COLL_FLAG_PIPERANDOM)) && my_stricmp(nm, "E:PIPERANDOM") == 0;
+                    int isPipeGrow = (*(unsigned char *)((char *)ext + COLL_FLAG_PIPEGROW)) && my_stricmp(nm, "E:PIPEGROW") == 0;
+                    int isPipeChrome = (*(unsigned char *)((char *)ext + COLL_FLAG_PIPECHROME)) && my_stricmp(nm, "E:PIPECHROME") == 0;
+                    int isPipeBranch = (*(unsigned char *)((char *)ext + COLL_FLAG_PIPEBRANCH)) && my_stricmp(nm, "E:PIPEBRANCH") == 0;
+                    if (isPipeRandom || isPipeGrow || isPipeChrome || isPipeBranch) {
+                        if (isPipeRandom || isPipeGrow) {
+                            if (g_BallGrow) g_BallGrow((void *)lb);
+                            if (diff != 0) *(unsigned char *)((char *)ext + UNI_SAW1_OBJ) = 1;
+                            gm_snd3d(app, 0x468, lb);
+                        }
+                        if (isPipeRandom || isPipeChrome) {
+                            if (diff != 0 && (GetBoardFeat((void *)board) & FEAT_BADBALL)) {
+                                *(char *)((char *)ext + BRD_BB_FLAG) = 1;
+                                { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] ODDARM diff=%d\r\n", diff); wlog(lb2, n2); }
+                                if (BoardHasOffset((void *)board, 0x4370, 1)) *(unsigned char *)((char *)board + 0x4370) = 1;
+                            }
+                        }
+                        if (isPipeRandom || isPipeBranch) {
+                            if (g_CPUIDRNG && g_AthenaHashTableLookup) {
+                                char listBuf[0x410];
+                                void *ht = NULL;
+                                int rng;
+                                float pos[3] = {0,0,0};
+                                if (g_AthenaListInit) g_AthenaListInit(listBuf, 0);
+                                if (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4))
+                                    ht = *(void **)((char *)board + BOARD_MESHWORLD);
+                                rng = RNG_call((void *)0x4F7360, 0, 2, 0);
+                                if (rng == 0) {
+                                    if (ht) g_AthenaHashTableLookup(ht, pos, "PIPERANDOM1", NULL);
+                                    *(unsigned char *)((char *)lb + 4) = 1;
+                                } else {
+                                    if (ht) g_AthenaHashTableLookup(ht, pos, "PIPERANDOM2", NULL);
+                                    *(unsigned char *)((char *)lb + 5) = 1;
+                                }
+                                *(unsigned char *)((char *)lb + 0xC3C) = 1;
+                                *(float *)((char *)lb + 0xC40) = pos[0];
+                                *(float *)((char *)lb + 0xC44) = pos[1];
+                                *(float *)((char *)lb + 0xC48) = pos[2];
+                                {
+                                    int phys = *(int *)(lb + 0x69 * 4);
+                                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                                        *(unsigned *)(phys + 0xCA4) = 0;
+                                        *(unsigned *)(phys + 0xCA8) = 0;
+                                        *(unsigned *)(phys + 0xCAC) = 0;
+                                    }
+                                }
+                                if (g_Vec3ListFree) ((void (__attribute__((thiscall)) *)(void *))g_Vec3ListFree)((void *)listBuf);
+                            }
+                        }
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] PIPE\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITX)) && my_stricmp(nm, "E:LIMITX") == 0) {
+                    if (*(int *)((char *)lb + 0x748) == 1) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITZ)) && my_stricmp(nm, "E:LIMITZ") == 0) {
+                    if (*(int *)((char *)lb + 0x748) == 2) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITPIPE1)) && my_stricmp(nm, "E:LIMITPIPE1") == 0) {
+                    if (*(char *)((char *)lb + 4) != 0) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITPIPE2)) && my_stricmp(nm, "E:LIMITPIPE2") == 0) {
+                    if (*(char *)((char *)lb + 5) != 0) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_SWALLOW)) && my_stricmp(nm, "E:SWALLOW") == 0) {
+                    *(unsigned char *)((char *)lb + 0x2E8) = 1;
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_BRANCH)) && (my_stricmp(nm, "E:BRANCH(A)") == 0 || my_stricmp(nm, "E:BRANCH(B)") == 0)) {
+                    if (*(unsigned char *)((char *)lb + 0xC3C) == 0) {
+                        const char *branchName = nm + 2;
+                        int isBranchB = (my_stricmp(nm + 8, "(B)") == 0);
+                        FireBranchTeleport((void *)board, (int *)lb, branchName, isBranchB);
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[toob] BRANCH\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTSAW4)) && my_stricmp(nm, "E:ALERTSAW4") == 0) {
+                    if (diff != 0) {
+                        int sawObj = 0;
+                        if (BoardHasOffset((void *)board, 0x4380, 4)) sawObj = *(int *)((char *)board + 0x4380);
+                        if (!sawObj) sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+                        if (sawObj) *(unsigned char *)(sawObj + 0x110C) = 1;
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[toob] ALERTSAW4\r\n"); wlog(lb2, n2); }
+                    }
+                }
+            }
+        }
+    }
+    /* --- batch 4 end --- */
+    /* --- batch 5: Expert set (same blocks as gm_06) --- */
+    {
+        int board = 0, app = 0, diff = 0, lb = 0;
+        const char *nm = (const char *)b;
+        void *ext = NULL;
+        if (gm_touch_ctx(&board, &ext)) {
+            app = gm_app_raw();
+            if (app && !IsBadReadPtr((void *)(app + APP_DIFFICULTY), 4))
+                diff = *(int *)(app + APP_DIFFICULTY);
+            lb = gm_report_ball(board, (int)a);
+            if (lb) {
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTSAW1)) && my_stricmp(nm, "E:ALERTSAW1") == 0) {
+                    if (diff != 0 && g_SawAlertActivate) {
+                        int saw1 = *(int *)((char *)ext + UNI_SAWBLADE1_OBJ);
+                        if (!saw1) saw1 = *(int *)((char *)ext + UNI_SAW1_OBJ);
+                        if (saw1) { g_SawAlertActivate((void *)saw1); { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] ALERTSAW1\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTSAW2)) && my_stricmp(nm, "E:ALERTSAW2") == 0) {
+                    int toobSaw = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
+                    int expertSaw = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
+                    if (!expertSaw) expertSaw = *(int *)((char *)ext + UNI_SAW2_OBJ);
+                    if (diff != 0 && g_SawAlertActivate && (!toobSaw || expertSaw)) {
+                        if (expertSaw) { g_SawAlertActivate((void *)expertSaw); { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] ALERTSAW2\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTSAW3)) && my_stricmp(nm, "E:ALERTSAW3") == 0) {
+                    if (diff != 0) {
+                        int saw2Obj = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
+                        if (saw2Obj && !IsBadReadPtr((void *)saw2Obj, 0x1110)) *(unsigned char *)(saw2Obj + 0x110C) = 1;
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] ALERTSAW3\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ACTIVATESAW1)) && my_stricmp(nm, "E:ACTIVATESAW1") == 0) {
+                    if (diff != 0 && g_SawActivate) {
+                        int saw1 = *(int *)((char *)ext + UNI_SAWBLADE1_OBJ);
+                        if (!saw1) saw1 = *(int *)((char *)ext + UNI_SAW1_OBJ);
+                        if (saw1) { g_SawActivate((void *)saw1); { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] ACTIVATESAW1\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ACTIVATESAW2)) && my_stricmp(nm, "E:ACTIVATESAW2") == 0) {
+                    int toobSawA = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+                    int expertSawA = *(int *)((char *)ext + UNI_SAWBLADE2_OBJ);
+                    if (!expertSawA) expertSawA = *(int *)((char *)ext + UNI_SAW2_OBJ);
+                    if (diff != 0 && g_SawActivate && (!toobSawA || expertSawA)) {
+                        if (expertSawA) { g_SawActivate((void *)expertSawA); { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] ACTIVATESAW2\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTJUDGES)) && my_stricmp(nm, "E:ALERTJUDGES") == 0) {
+                    int count = *(int *)((char *)ext + UNI_JUDGE_COUNT);
+                    int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_JUDGE_DATA) : NULL;
+                    if (data && !IsBadReadPtr(data, count * 4) && g_JudgeReset) {
+                        int ji;
+                        for (ji = 0; ji < count; ji++) {
+                            int item = data[ji];
+                            if (!item || IsBadReadPtr((void *)item, 4)) continue;
+                            g_JudgeReset((void *)item);
+                        }
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[judge] ALERT\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_SCORE)) && my_strnicmp(nm, "E:SCORE", 7) == 0) {
+                    int count = *(int *)((char *)ext + UNI_JUDGE_COUNT);
+                    int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_JUDGE_DATA) : NULL;
+                    if (data && !IsBadReadPtr(data, count * 4) && g_ScoreDisplaySetTime) {
+                        int ji;
+                        for (ji = 0; ji < count; ji++) {
+                            void *item = (void *)data[ji];
+                            long score;
+                            if (!item || IsBadReadPtr(item, 4)) continue;
+                            score = gm_atol(nm + 7);
+                            g_ScoreDisplaySetTime(item, score);
+                        }
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[judge] SCORE\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_BELL)) && my_strnicmp(nm, "E:BELL", 6) == 0) {
+                    if (g_BellActivate && *(int *)((char *)ext + UNI_BELL_OBJ)) {
+                        g_BellActivate((void *)*(int *)((char *)ext + UNI_BELL_OBJ));
+                        {
+                            int nbl = Gm_DrawerCount(ext, 12);
+                            if (nbl > 1) {
+                                int bi6;
+                                for (bi6 = 1; bi6 < nbl && bi6 < 64; bi6++) {
+                                    void *sl = Gm_DynSlotPtr(ext, 12, bi6);
+                                    if (!sl) continue;
+                                    { int bo = (int)((unsigned *)sl)[2];
+                                      if (bo && !IsBadReadPtr((void *)bo, 4)) g_BellActivate((void *)bo); }
+                                }
+                            }
+                        }
+                        gm_award(app, board, lb, 500);
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[bell] BELL\r\n"); wlog(lb2, n2); }
+                    }
+                }
+            }
+        }
+    }
+    /* --- batch 5 end --- */
+    /* --- batch 6: Master/Wobbly/Glass/Sky/Impossible/Toob-teeth (gm_06) --- */
+    {
+        int board = 0, app = 0, diff = 0, lb = 0;
+        const char *nm = (const char *)b;
+        void *ext = NULL;
+        if (gm_touch_ctx(&board, &ext)) {
+            app = gm_app_raw();
+            if (app && !IsBadReadPtr((void *)(app + APP_DIFFICULTY), 4))
+                diff = *(int *)(app + APP_DIFFICULTY);
+            lb = gm_report_ball(board, (int)a);
+            if (lb) {
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_SAWTEETH)) && my_strnicmp(nm, "N:SAWTEETH", 10) == 0) {
+                    int cands[4];
+                    int ncd = 0, ci2;
+                    int phys;
+                    if (!IsBadReadPtr((void *)(board + 0x4380), 8)) {
+                        int s0 = *(int *)((char *)board + 0x4380);
+                        int s1 = *(int *)((char *)board + 0x4384);
+                        if (s0) cands[ncd++] = s0;
+                        if (s1 && ncd < 4) cands[ncd++] = s1;
+                    }
+                    {
+                        int e1 = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+                        int e2 = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
+                        if (e1 && ncd < 4) cands[ncd++] = e1;
+                        if (e2 && ncd < 4) cands[ncd++] = e2;
+                    }
+                    phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && *(int *)((char *)lb + 0x7DC) < 1) {
+                        for (ci2 = 0; ci2 < ncd; ci2++) {
+                            int meshObj = cands[ci2];
+                            if (!gm_valid_ptr(meshObj) || IsBadReadPtr((void *)meshObj, 0x1110)) continue;
+                            if (*(int *)(meshObj + 0x10F4) != 0) continue;
+                            {
+                                float bx = *(float *)(lb + 0x164), by = *(float *)(lb + 0x168), bz = *(float *)(lb + 0x16C);
+                                float sx = 0, sy = 0, sz = 0, dx, dy, dz, d2;
+                                int ok = 0;
+                                if (!IsBadReadPtr((void *)(meshObj + 0x10DC), 12)) {
+                                    sx = *(float *)(meshObj + 0x10DC);
+                                    sy = *(float *)(meshObj + 0x10E0);
+                                    sz = *(float *)(meshObj + 0x10E4);
+                                    ok = 1;
+                                }
+                                if (!ok) continue;
+                                dx = bx - sx; dy = by - sy; dz = bz - sz;
+                                d2 = dx * dx + dz * dz;
+                                if (d2 > 3600.0f || dy < -80.0f || dy > 20.0f) continue;
+                                *(int *)((char *)lb + 0x7DC) = 0x32;
+                                {
+                                    float vx = *(float *)(meshObj + 0x1100);
+                                    float vy = *(float *)(meshObj + 0x1104);
+                                    float vz = *(float *)(meshObj + 0x1108);
+                                    float dir[3] = {vx, vy, vz};
+                                    if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 3.0f);
+                                    *(float *)(phys + 0xCA4) = dir[0];
+                                    *(float *)(phys + 0xCA8) = dir[1];
+                                    *(float *)(phys + 0xCAC) = dir[2];
+                                }
+                                if (g_BallApplyTrajectory) g_BallApplyTrajectory((void *)lb);
+                                { char lb2[64]; int n2 = wsprintfA(lb2, "[saw] SAWTEETH\r\n"); wlog(lb2, n2); }
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LAUNCH)) && my_stricmp(nm, "E:LAUNCH") == 0) {
+                    float launchPos[3] = {0,0,0};
+                    void *ht = NULL;
+                    int phys;
+                    if (g_AthenaHashTableLookup && !IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+                        ht = *(void **)((char *)board + BOARD_MESHWORLD);
+                        if (ht) g_AthenaHashTableLookup(ht, launchPos, "LAUNCHPOINT", NULL);
+                    }
+                    *(float *)((char *)lb + 0x164) = launchPos[0];
+                    *(float *)((char *)lb + 0x168) = launchPos[1];
+                    *(float *)((char *)lb + 0x16C) = launchPos[2];
+                    phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                        *(float *)(phys + 0xCA4) = 0.0f;
+                        *(unsigned *)(phys + 0xCA8) = 0x42200000;
+                        *(unsigned *)(phys + 0xCAC) = 0;
+                    }
+                    *(int *)((char *)lb + 0x320) = 0x19;
+                    *(int *)((char *)lb + 0x29C) = 0x3B03126F;
+                    *(int *)((char *)lb + 0x2A0) = 5;
+                    *(int *)((char *)lb + 0x808) = 0x32;
+                    if (g_BallDizzyImmunity) g_BallDizzyImmunity((void *)lb, 200);
+                    gm_snd3d(app, 0x500, lb);
+                    if (g_operatorNew && g_ArenaScoreParticleCtor && g_AthenaListAppend && g_WaveCos && g_WaveSin && g_CPUIDRNG) {
+                        float explodePos[3] = {0,0,0};
+                        void *ht2 = NULL;
+                        if (g_AthenaHashTableLookup && !IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+                            ht2 = *(void **)((char *)board + BOARD_MESHWORLD);
+                            if (ht2) g_AthenaHashTableLookup(ht2, explodePos, "EXPLODEHELPER", NULL);
+                        }
+                        {
+                            int p;
+                            for (p = 0; p < 0x168; p += 5) {
+                                void *mem = g_operatorNew(0x28);
+                                unsigned *particle;
+                                float angle, cosV, sinV;
+                                int speedDiv;
+                                float scale;
+                                if (!mem) break;
+                                particle = (unsigned *)g_ArenaScoreParticleCtor(mem, app);
+                                if (!particle) continue;
+                                angle = (float)p;
+                                cosV = g_WaveCos((void *)0x4F7188, angle);
+                                sinV = g_WaveSin((void *)0x4F7188, angle);
+                                *(float *)(particle + 2) = sinV * 0.375f + explodePos[0];
+                                *(float *)(particle + 3) = explodePos[1] + 0.4f;
+                                *(float *)(particle + 4) = cosV * 0.375f + explodePos[2];
+                                cosV = g_WaveCos((void *)0x4F7188, angle);
+                                sinV = g_WaveSin((void *)0x4F7188, angle);
+                                *(float *)(particle + 5) = sinV * 0.1f;
+                                *(unsigned *)(particle + 6) = 0;
+                                *(float *)(particle + 7) = cosV * 0.1f;
+                                speedDiv = RNG_call((void *)0x4F7360, 0, 0x14, 0) + 0x14;
+                                scale = 0.00390625f / (float)speedDiv;
+                                *(float *)(particle + 5) *= scale;
+                                *(float *)(particle + 6) *= scale;
+                                *(float *)(particle + 7) *= scale;
+                                g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)particle);
+                            }
+                        }
+                    }
+                    { char lb2[64]; int n2 = wsprintfA(lb2, "[master] LAUNCH\r\n"); wlog(lb2, n2); }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_GLASS)) && my_strnicmp(nm, "N:GLASS", 7) == 0) {
+                    *(int *)((char *)lb + 0xC5C) = 0xF;
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_TENBONUS1)) && my_strnicmp(nm, "N:TENBONUS1", 11) == 0) {
+                    int phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && BoardHasOffset((void *)board, 0x436C, 16)) {
+                        if (*(char *)((char *)board + 0x438C) == 0) {
+                            *(unsigned char *)((char *)board + 0x438C) = 1;
+                            *(unsigned char *)((char *)ext + REND_GLASS_FLAG1) = 1;
+                            gm_snd3d(app, 0x52C, lb);
+                            gm_award(app, board, lb, 1000);
+                            { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS1\r\n"); wlog(lb2, n2); }
+                        }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_TENBONUS2)) && my_strnicmp(nm, "N:TENBONUS2", 11) == 0) {
+                    int phys = *(int *)(lb + 0x69 * 4);
+                    if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && BoardHasOffset((void *)board, 0x4378, 16)) {
+                        if (*(char *)((char *)board + 0x438D) == 0) {
+                            *(unsigned char *)((char *)board + 0x438D) = 1;
+                            *(unsigned char *)((char *)ext + REND_GLASS_FLAG2) = 1;
+                            gm_snd3d(app, 0x52C, lb);
+                            gm_award(app, board, lb, 1000);
+                            { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS2\r\n"); wlog(lb2, n2); }
+                        }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_PEGS)) && my_stricmp(nm, "E:PEGS") == 0) {
+                    if (*(int *)((char *)lb + 0x788) == 0) {
+                        *(int *)((char *)ext + UNI_PEG_COUNT) += 1;
+                        *(int *)((char *)lb + 0x788) = 1;
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] PEGS\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_TRAPPOP)) && my_stricmp(nm, "E:TRAPPOP") == 0) {
+                    if (diff != 0 && g_RotatorStartSound) {
+                        int trapObj = *(int *)((char *)ext + UNI_NEON_TRAPDOOR);
+                        if (trapObj) { g_RotatorStartSound((void *)trapObj); { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] TRAPPOP\r\n"); wlog(lb2, n2); } }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_NOPEGS)) && my_stricmp(nm, "E:NOPEGS") == 0) {
+                    if (*(int *)((char *)lb + 0x78C) == 0) {
+                        *(int *)((char *)ext + UNI_PEG_COUNT) -= 1;
+                        *(int *)((char *)lb + 0x78C) = 1;
+                        { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] NOPEGS\r\n"); wlog(lb2, n2); }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_HEATON)) && my_stricmp(nm, "E:HEATON") == 0) {
+                    if (diff != 0 && g_AthenaListContainsValue && g_PendulumAddIndex) {
+                        unsigned mgObj = (unsigned)*(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
+                        if (mgObj) {
+                            if (!g_AthenaListContainsValue((void *)(mgObj + 0x2C), (void *)lb))
+                                g_PendulumAddIndex((void *)mgObj, (void *)lb);
+                            { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] HEATON\r\n"); wlog(lb2, n2); }
+                        }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_HEATOFF)) && my_stricmp(nm, "E:HEATOFF") == 0) {
+                    if (diff != 0 && g_AthenaListRemoveByValue) {
+                        unsigned mgObj = (unsigned)*(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
+                        if (mgObj) {
+                            g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
+                            { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] HEATOFF\r\n"); wlog(lb2, n2); }
+                        }
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_BOUNCE)) && my_strnicmp(nm, "N:BOUNCE", 8) == 0) {
+                    if ((char)*(int *)((char *)lb + 0x768)) {
+                        int phys = *(int *)(lb + 0x69 * 4);
+                        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+                            float vx = *(float *)(phys + 0xCA4) * 2.0f;
+                            float vz = *(float *)(phys + 0xCAC) * 2.0f;
+                            float vy = 0.0f, speed, s;
+                            float dir[3];
+                            speed = gm_sqrtf(vx * vx + vz * vz);
+                            if (speed < 1.25f) {
+                                dir[0] = vx; dir[1] = vy; dir[2] = vz;
+                                if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 1.25f);
+                                vx = dir[0]; vy = dir[1]; vz = dir[2];
+                            }
+                            speed = gm_sqrtf(vx * vx + vy * vy + vz * vz);
+                            if (speed > 3.0f) {
+                                dir[0] = vx; dir[1] = vy; dir[2] = vz;
+                                if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 3.0f);
+                                vx = dir[0]; vy = dir[1]; vz = dir[2];
+                            }
+                            *(float *)(phys + 0xCA4) = vx;
+                            *(float *)(phys + 0xCA8) = vy;
+                            *(float *)(phys + 0xCAC) = vz;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /* --- batch 6 end --- */
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
