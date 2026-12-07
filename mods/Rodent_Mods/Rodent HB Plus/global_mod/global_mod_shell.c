@@ -869,22 +869,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int count = *(int *)((char *)ext + UNI_TRAPDOOR_COUNT);
             int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_TRAPDOOR_DATA) : NULL;
             int fired = 0;
-            /* Single item: fire it directly (no identity choice to make).
-             * Multi item: nearest to the touching ball (the loader report
-             * carries no scene-object pointer, so geometry is the only
-             * identity signal vanilla's sceneObj match had). */
-            if (count == 1 && data && !IsBadReadPtr(data, 4)) {
-                int item = data[0];
-                if (gm_valid_ptr(item) && !IsBadReadPtr((void *)item, 0x1100)) {
-                    g_TrapdoorActivate(item);
-                    fired = 1;
-                    if (gm_throttle(4)) {
-                        char lb1[48]; int n1 = wsprintfA(lb1, "[tower] TRAPDOOR #%d\r\n", 0);
-                        wlog(lb1, n1);
-                    }
-                }
-            }
-            if (!fired && data && !IsBadReadPtr(data, count * 4)) {
+            /* Nearest live item to the touching ball. The loader report
+             * carries no scene-object pointer, so geometry is the identity
+             * signal (the toucher is physically on its instance). */
+            if (data && !IsBadReadPtr(data, count * 4)) {
                 int ti;
                 for (ti = 0; ti < count; ti++) {
                     int item = data[ti];
