@@ -5,7 +5,15 @@ HB+ port of the bass-proxy The Global Mod
 Chapter copies live in `src/`; originals untouched. Port-only diffs are
 marked `GM_HBPLUS` / `HB+`.
 
-## Frame v1 policy (this build)
+## Frame v2 policy (trial by fire, 2026-12-07)
+- `g_gmFeaturesOn = 1`: all feature flags set, every family awake.
+- Slot 29 (collision dispatcher) STILL native (decision 2026-12-06).
+  Custom E: responses that lived in the inlined dispatcher stay dark
+  until rewired to loader events per family; vanilla-handled planes
+  keep working natively.
+- Known untested: everything. Send crash addresses + both logs.
+
+## Frame v1 policy (superseded)
 - All hooks install lazily from `game_update` (never `DllMain`/threads;
   the `Sleep` is compiled out — the loader wakes mods before any board).
 - The level census runs and the per-board ext heap works, but feature

@@ -33,8 +33,8 @@ typedef struct HamsterballAPI HamsterballAPI;
 #include "src/gm_11_dynamic.c"
 #include "src/gm_12_ui.c"
 
-/* Master feature switch (frame v1 = 0, dormant). */
-int g_gmFeaturesOn = 0;
+/* Master feature switch (trial-by-fire v2 = 1, all families awake). */
+int g_gmFeaturesOn = 1;
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
