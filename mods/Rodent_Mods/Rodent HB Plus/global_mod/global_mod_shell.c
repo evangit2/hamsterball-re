@@ -207,9 +207,192 @@ static int gm_s1_anchor(void *meshWorld, const char **bases, int nbase,
     return found;
 }
 
-/* S1 bases per drawer family for the anchored fallback. */
+/* S1-driven branch teleport: the touch arrives but the native hash lookup
+ * (FireBranchTeleport) finds nothing on boards whose S1 hash wasn't built
+ * for custom names. Walk the S1 list directly (census-proven) for
+ * <base>-POS01..05 + -VECTOR01..05, pick one at random, same c3c/dest
+ * writes the native path makes. */
+static void gm_branch_s1(int board, int lb, const char *base)
+{
+    void *mw = NULL;
+    float px[5][3], vx[5][3];
+    int n = 0, i, pick;
+    if (!board || !lb || !base) return;
+    if (IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) return;
+    mw = *(void **)(board + BOARD_MESHWORLD);
+    if (!mw || IsBadReadPtr(mw, 0x500)) return;
+    for (i = 1; i <= 5; i++) {
+        char pk[48], vk[48];
+        float pp[3], vv[3];
+        int bl = 0;
+        while (base[bl]) bl++;
+        if (bl + 8 >= 48) break;
+        {
+            int p;
+            for (p = 0; p < bl; p++) { pk[p] = base[p]; vk[p] = base[p]; }
+            pk[bl]='-'; pk[bl+1]='P'; pk[bl+2]='O'; pk[bl+3]='S';
+            pk[bl+4]=(char)('0'+i/10); pk[bl+5]=(char)('0'+i%10); pk[bl+6]=0;
+            vk[bl]='-'; vk[bl+1]='V'; vk[bl+2]='E'; vk[bl+3]='C';
+            vk[bl+4]='T'; vk[bl+5]='O'; vk[bl+6]='R';
+            vk[bl+7]=(char)('0'+i/10); vk[bl+8]=(char)('0'+i%10); vk[bl+9]=0;
+        }
+        if (!FindS1Position(mw, pk, pp)) break;
+        if (!FindS1Position(mw, vk, vv)) break;
+        px[n][0]=pp[0]; px[n][1]=pp[1]; px[n][2]=pp[2];
+        vx[n][0]=vv[0]; vx[n][1]=vv[1]; vx[n][2]=vv[2];
+        n++;
+    }
+    if (!n) return;
+    pick = RNG_call((void *)0x4F7360, 0, n, 0);
+    if (pick < 0 || pick >= n) pick = 0;
+    *(unsigned char *)(lb + 0xC3C) = 1;
+    *(float *)(lb + 0xC40) = px[pick][0];
+    *(float *)(lb + 0xC44) = px[pick][1];
+    *(float *)(lb + 0xC48) = px[pick][2];
+    {
+        int phys = *(int *)(lb + 0x69 * 4);
+        if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
+            *(unsigned *)(phys + 0xCA4) = 0;
+            *(unsigned *)(phys + 0xCA8) = 0;
+            *(unsigned *)(phys + 0xCAC) = 0;
+        }
+    }
+}
+/* Named-base nearest (ROTATOR/GEAR): drawers can't filter by S1 name, so
+ * this skips drawers and anchors purely on the given S1 bases (bare +
+ * numbered + -TOUCH), then walks the live list near the anchor with the
+ * full radius (platforms/gears are big; the 40u drawer-window misses rims).
+ * Object cache is keyed (board,tag) while the ball stays near it. */
+static int nbTagBoard = 0, nbTagTag = 0, nbTagObj = 0, nbTagVia = 0;
+static int naTagBoard = 0, naTagTag = 0, naTagN = 0;
+static float naTagPos[64 * 3];
+static int gm_nearest_obj_bases(int board, void *ext, const char **bases,
+    int nbase, float bx, float by, float bz, float maxR, int tag)
+{
+    int best = 0, k, q, nball = 0;
+    float bestD = maxR * maxR;
+    int bi[8];
+    void *mw = NULL;
+    float ax = 0, ay = 0, az = 0;
+    int haveAnchor = 0;
+    if (!board || !ext || !bases || nbase <= 0) return 0;
+    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
+        int bcnt = *(int *)(board + 0x29D4 + 4);
+        int *bitems = NULL;
+        if (!IsBadReadPtr((void *)(board + 0x29D4 + 0x40C), 4))
+            bitems = *(int **)(board + 0x29D4 + 0x40C);
+        if (bitems && bcnt > 0 && bcnt <= 8 && !IsBadReadPtr(bitems, bcnt * 4)) {
+            for (k = 0; k < bcnt && nball < 8; k++)
+                if (gm_valid_ptr(bitems[k])) bi[nball++] = bitems[k];
+        }
+    }
+    if (board == nbTagBoard && tag == nbTagTag && gm_valid_ptr(nbTagObj) &&
+        !IsBadReadPtr((void *)nbTagObj, 0x1100)) {
+        if (gm_obj_near_ball(board, nbTagObj, maxR)) {
+            int qq;
+            for (qq = 0; qq < nball; qq++) if (bi[qq] == nbTagObj) break;
+            if (qq >= nball) { g_nearest_via = nbTagVia; return nbTagObj; }
+        }
+        nbTagObj = 0;
+    }
+    if (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
+        mw = *(void **)(board + BOARD_MESHWORLD);
+        if (!mw || IsBadReadPtr(mw, 0x500)) mw = NULL;
+    }
+    if (mw) {
+        if (board != naTagBoard || tag != naTagTag) {
+            int bi2, kk;
+            naTagBoard = board; naTagTag = tag; naTagN = 0;
+            for (bi2 = 0; bi2 < nbase && naTagN < 64; bi2++) {
+                const char *bs = bases[bi2];
+                int bl = 0;
+                while (bs[bl]) bl++;
+                for (kk = -2; kk < 21 && naTagN < 64; kk++) {
+                    char nm2[48];
+                    float pp[3];
+                    int p;
+                    if (bl + 9 >= 48) continue;
+                    for (p = 0; p < bl; p++) nm2[p] = bs[p];
+                    if (kk < 0) {
+                        if (kk == -2) { nm2[bl]='-'; nm2[bl+1]='T'; nm2[bl+2]='O'; nm2[bl+3]='U'; nm2[bl+4]='C'; nm2[bl+5]='H'; nm2[bl+6]=0; }
+                        else nm2[bl] = 0;
+                    }
+                    else if (kk < 10) { nm2[bl] = (char)('0' + kk); nm2[bl + 1] = 0; }
+                    else { nm2[bl] = (char)('0' + kk / 10); nm2[bl + 1] = (char)('0' + kk % 10); nm2[bl + 2] = 0; }
+                    if (kk == 0) continue;
+                    if (!FindS1Position(mw, nm2, pp)) continue;
+                    naTagPos[naTagN * 3] = pp[0];
+                    naTagPos[naTagN * 3 + 1] = pp[1];
+                    naTagPos[naTagN * 3 + 2] = pp[2];
+                    naTagN++;
+                }
+            }
+        }
+        {
+            float bestA2 = maxR * maxR;
+            int ai;
+            for (ai = 0; ai < naTagN; ai++) {
+                float dx = naTagPos[ai * 3] - bx;
+                float dy = naTagPos[ai * 3 + 1] - by;
+                float dz = naTagPos[ai * 3 + 2] - bz;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestA2) {
+                    bestA2 = d2;
+                    ax = naTagPos[ai * 3]; ay = naTagPos[ai * 3 + 1]; az = naTagPos[ai * 3 + 2];
+                    haveAnchor = 1;
+                }
+            }
+        }
+    }
+    if (haveAnchor && !IsBadReadPtr((void *)(board + UNI_OBJ_LIST), 0x410)) {
+        int n = (g_AthenaListGetSize && !IsBadReadPtr((void *)(board + UNI_OBJ_LIST), 16)) ?
+            g_AthenaListGetSize((void *)(board + UNI_OBJ_LIST)) : 0;
+        int *items = NULL;
+        if (!IsBadReadPtr((void *)(board + UNI_OBJ_LIST + 0x40C), 4))
+            items = *(int **)(board + UNI_OBJ_LIST + 0x40C);
+        if (items && n > 0 && !IsBadReadPtr(items, 4)) {
+            int lim = n > 256 ? 256 : n;
+            for (k = 0; k < lim; k++) {
+                int o;
+                float dx, dy, dz, d2;
+                int got = 0;
+                if (IsBadReadPtr(items + k, 4)) break;
+                o = items[k];
+                if (!o || !gm_valid_ptr(o)) continue;
+                if (IsBadReadPtr((void *)o, 0x1100)) continue;
+                for (q = 0; q < nball; q++) if (bi[q] == o) break;
+                if (q < nball) continue;
+                if (!IsBadReadPtr((void *)(o + 0x10D4), 12)) {
+                    dx = *(float *)(o + 0x10D4) - ax;
+                    dy = *(float *)(o + 0x10D8) - ay;
+                    dz = *(float *)(o + 0x10DC) - az;
+                    d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < bestD) got = 1;
+                }
+                if (!got && !IsBadReadPtr((void *)(o + 0x10E0), 12)) {
+                    dx = *(float *)(o + 0x10E0) - ax;
+                    dy = *(float *)(o + 0x10E4) - ay;
+                    dz = *(float *)(o + 0x10E8) - az;
+                    d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < bestD) got = 1;
+                }
+                if (got) { bestD = d2; best = o; }
+            }
+        }
+    }
+    if (best) {
+        nbTagBoard = board; nbTagTag = tag; nbTagObj = best; nbTagVia = 2;
+        g_nearest_via = 2;
+    } else {
+        nbTagBoard = board; nbTagTag = tag; nbTagObj = 0; nbTagVia = 0;
+        g_nearest_via = 0;
+    }
+    return best;
+}
 static const char *g_famS1_11[] = { "SPINNY", "SPINNER", "BONK", "BRIDGE" };
 static const char *g_famS1_13[] = { "WOBBLY", "WAVY" };
+static const char *g_base_ROTATOR[] = { "ROTATOR" };
+static const char *g_base_GEAR[] = { "GEAR", "BIGGEAR" };
 static const char *g_famS1_15[] = { "NEONPLATFORM", "ROTATOR", "GEAR", "BIGGEAR", "SPEEDCYLINDER", "TIMEBUTTON", "LIFTER", "DFLOOR", "TRODE", "BLOCKDAWG", "FALLOUT" };
 
 /* Nearest dynamic object to a point: drawer slots first (exact object,
@@ -1302,13 +1485,31 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
                     }
                 }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEX") == 0) {
+                    if (*(int *)((char *)lb + 0x748) == 1) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITZ)) && my_stricmp(nm, "E:LIMITZ") == 0) {
                     if (*(int *)((char *)lb + 0x748) == 2) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
                     }
                 }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEZ") == 0) {
+                    if (*(int *)((char *)lb + 0x748) == 2) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITPIPE1)) && my_stricmp(nm, "E:LIMITPIPE1") == 0) {
+                    if (*(char *)((char *)lb + 4) != 0) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEPIPE1") == 0) {
                     if (*(char *)((char *)lb + 4) != 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
@@ -1328,6 +1529,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         const char *branchName = nm + 2;
                         int isBranchB = (my_stricmp(nm + 8, "(B)") == 0);
                         FireBranchTeleport((void *)board, (int *)lb, branchName, isBranchB);
+                        if (*(unsigned char *)((char *)lb + 0xC3C) == 0)
+                            gm_branch_s1(board, (int)lb, branchName);
                         { char lb2[96]; int n2 = wsprintfA(lb2,
                             "[toob] BRANCH result c3c=%d dest=%d,%d,%d\r\n",
                             (int)(*(unsigned char *)((char *)lb + 0xC3C)),
@@ -1784,6 +1987,25 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         g_reviveBall = lb;
                     }
                 }
+                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIE") == 0) {
+                    int axis = *(int *)((char *)lb + 0x748);
+                    int grav = (*(unsigned char *)((char *)ext + COLL_FLAG_GRAVITY)) ? 1 : 0;
+                    { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIE ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
+                    if (axis == 0) {
+                        *(unsigned char *)((char *)lb + 0x768) = 0;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
+                    }
+                    if (diff != 0 && g_AthenaListRemoveByValue) {
+                        int mgObj = *(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
+                        if (mgObj) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
+                    }
+                    if (grav && axis != 0) {
+                        *(unsigned char *)((char *)lb + 0x768) = 1;
+                        *(unsigned char *)((char *)lb + 0x2E9) = 0;
+                        g_reviveBoard = board;
+                        g_reviveBall = lb;
+                    }
+                }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_EXTRATIME)) && my_stricmp(nm, "N:EXTRATIME") == 0) {
                     if (board != g_extimeBoard) { g_extimeBoard = board; g_extimeDone = 0; }
                     if (!g_extimeDone && app) {
@@ -1844,7 +2066,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13));
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
@@ -1862,7 +2084,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 120.0f); via = g_nearest_via; }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[imp] ONROTATOR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
@@ -1871,7 +2093,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 120.0f); via = g_nearest_via; }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[imp] ONGEAR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_GearAddBall) g_GearAddBall((void *)o, lb);

@@ -346,7 +346,8 @@ void Ui_SetHudText(float *rgb, int has);
 #define COLL_FLAG_PIPEBRANCH   (OFF_COLLISION_FLAGS+63)
 #define COLL_FLAG_PIPECHROME   (OFF_COLLISION_FLAGS+64)
 #define COLL_FLAG_ALERTSAW4    (OFF_COLLISION_FLAGS+65)
-#define COLL_FLAG_COUNT        66
+#define COLL_FLAG_LIMIE        (OFF_COLLISION_FLAGS+66)
+#define COLL_FLAG_COUNT        67
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
