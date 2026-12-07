@@ -74,6 +74,25 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     }
 }
 
+static int gm_valid_ptr(int p) { return p != 0 && p >= 0x10000; }
+
+static int gm_app_board(void)
+{
+    int app, profile, board;
+    if (IsBadReadPtr((void*)0x005341E0, 4)) return 0;
+    app = *(int*)0x005341E0;
+    if (!gm_valid_ptr(app) || IsBadReadPtr((void*)app, 0x600)) return 0;
+    if (*((unsigned char*)(app + 0x159))) return 0;
+    if (IsBadReadPtr((void*)(app + 0x220), 4)) return 0;
+    profile = *(int*)(app + 0x220);
+    if (!gm_valid_ptr(profile) || IsBadReadPtr((void*)profile, 0x60)) return 0;
+    if (IsBadReadPtr((void*)(profile + 0x0C), 4)) return 0;
+    board = *(int*)(profile + 0x0C);
+    if (!gm_valid_ptr(board) || IsBadReadPtr((void*)board, 0x900)) return 0;
+    if (*((unsigned char*)(board + 0x874))) return 0;
+    return board;
+}
+
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
     if (!g_api || !g_bus) return;
@@ -82,6 +101,31 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         PatchThread(NULL);
         wlog("[gm] frame installed (trial v2, all families awake, slot29 native)\r\n", 68);
     }
+    /* HB+ catapult diag (removable): armed state + ball distance, 2s. */
+    {
+        static DWORD lastStat = 0;
+        DWORD now = GetTickCount();
+        if (now - lastStat > 2000) {
+            int board = gm_app_board();
+            lastStat = now;
+            if (board && !IsBadReadPtr((void*)(board + 0x43B8), 0x410)) {
+                int cnt = *(int*)(board + 0x43B8 + 4);
+                if (cnt >= 1 && cnt < 64) {
+                    int items = *(int*)(board + 0x43B8 + 0x40C);
+                    if (gm_valid_ptr(items) && !IsBadReadPtr((void*)items, 4)) {
+                        int obj = *(int*)items;
+                        if (gm_valid_ptr(obj) && !IsBadReadPtr((void*)obj, 0x1108)) {
+                            char sb[128];
+                            int armed = *(int*)(obj + 0x10F0);
+                            int cd = *(int*)(obj + 0x10F4);
+                            int n2 = wsprintfA(sb, "[cat] armed=%d cd=%d\r\n", armed, cd);
+                            wlog(sb, n2);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void)t; (void)b; }
@@ -89,7 +133,37 @@ static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float*
 static void __attribute__((thiscall)) button_toggle_impl(void* t, const char* a, bool c) { (void)t; (void)a; (void)c; }
 static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a, float b) { (void)t; (void)a; (void)b; }
 static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) { (void)t; (void)a; (void)b; }
+static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
+    (void)t;
+    /* HB+ catapult diag (removable): prove the plate touch arrives. */
+    if (a && b && !IsBadReadPtr(b, 16) && !IsBadReadPtr(a, 0x200)) {
+        const char *n = (const char *)b;
+        if ((n[0]=='E'||n[0]=='e') && n[1]==':' &&
+            (n[2]=='C'||n[2]=='c') && (n[3]=='A'||n[3]=='a')) {
+            static DWORD lastTouch = 0;
+            DWORD now = GetTickCount();
+            int i;
+            for (i = 0; n[i] && i < 15; i++) ;
+            if (i >= 14 && (n[2]=='C'||n[2]=='c')) {
+                if (now - lastTouch > 5000) {
+                    char lb[128];
+                    int px = 0, py = 0, pz = 0;
+                    lastTouch = now;
+                    if (!IsBadReadPtr((void*)((char*)a + 0x164), 12)) {
+                        px = (int)(*(float*)((char*)a + 0x164));
+                        py = (int)(*(float*)((char*)a + 0x168));
+                        pz = (int)(*(float*)((char*)a + 0x16C));
+                    }
+                    {
+                        int n2 = wsprintfA(lb, "[cat] touch ball=%d,%d,%d\r\n", px, py, pz);
+                        wlog(lb, n2);
+                    }
+                }
+            }
+        }
+    }
+    (void)a; (void)b;
+}
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
 static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; }
