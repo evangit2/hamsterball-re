@@ -31,13 +31,19 @@ SCORE, bell. Gravity, jump pipes, SHRINK/GROW, DROPLIFT, pipes
 (RANDOM/GROW/CHROME/BRANCH), LIMITX/Z/PIPE1/2, SWALLOW, BRANCH(A)/(B),
 ALERTSAW4, SAWTEETH, LAUNCH, GLASS, TENBONUS1/2, PEGS/TRAPPOP/NOPEGS,
 HEATON/OFF, BOUNCE.
+Dizzy rides: BRIDGE, WATERWHEEL, WHEELEMBED, SWIRL. Odd E:LIMIT (Odd
+gate + Sky heat + wrong-gravity revive latch), N:EXTRATIME (per-board
+latch, sound skipped — positional, no mesh object exists).
+Nearest-activate: SPINNY/SPINNER/SQUAREWOBBLY/WAVY/ONROTATOR/ONGEAR/
+NEONPLATFORM/SPEEDCYLINDER (nearest object within radius; exact scene
+object isn't in the loader report). Sky: pillar mesh fill (one-shot),
+magnifier state log.
 
 ## Still dark (needs per-fn RE before a safe proxy exists)
-Mesh-object handlers with no safe stand-in: N:SPEEDCYLINDER (sound),
-N:NEONPLATFORM, N:SPINNY, N:SPINNER, N:SQUAREWOBBLY, N:WAVY,
-N:ONROTATOR, N:ONGEAR, N:EXTRATIME. Passing the wrong object to the
-rider/activate fns risks heap corruption, so these wait for Ghidra
-time. None gates early progression.
+Mesh-object handlers with no safe stand-in: N:SPEEDCYLINDER push is
+native update-side (only its sound is rewired); N:EXTRATIME jingle is
+positional on a non-object plane (score popup rewired). None gates
+early progression.
 
 ## Ports
 - Listens to: `sys.race_reset` (drops per-race latches), every E:/N: name
