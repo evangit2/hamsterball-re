@@ -137,7 +137,9 @@ static int gm_obj_near_ball(int board, int obj, float maxR)
                 float dy = *(float *)(bl + 0x168) - oy;
                 float dz = *(float *)(bl + 0x16C) - oz;
                 float d2 = dx * dx + dz * dz;
-                if (dy > -80.0f && dy < 20.0f && d2 < bestD2) {
+                /* dy window covers stand-on-top (+26 ball radius) with
+                 * margin: plate S1 y is the surface, ball center above. */
+                if (dy > -80.0f && dy < 60.0f && d2 < bestD2) {
                     bestD2 = d2; best = bl;
                 }
             }
@@ -881,8 +883,34 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
             }
             if (!fired && gm_throttle(32)) {
-                char lb0[80]; int n0 = wsprintfA(lb0, "[tower] TRAPDOOR miss flag=%d count=%d\r\n",
-                    (int)(*(unsigned char *)((char *)ext + COLL_FLAG_TRAPDOOR)), count); wlog(lb0, n0);
+                char lb0[192]; int n0;
+                int bxp = 0, byp = 0, bzp = 0;
+                float ix1 = 0, iy1 = 0, iz1 = 0, ix2 = 0, iy2 = 0, iz2 = 0;
+                if (a && gm_valid_ptr((int)a) && !IsBadReadPtr((void *)((int)a + 0x164), 12)) {
+                    bxp = (int)*(float *)((int)a + 0x164);
+                    byp = (int)*(float *)((int)a + 0x168);
+                    bzp = (int)*(float *)((int)a + 0x16C);
+                }
+                if (count >= 1 && data && !IsBadReadPtr(data, 4)) {
+                    int it0 = data[0];
+                    if (gm_valid_ptr(it0) && !IsBadReadPtr((void *)it0, 0x1110)) {
+                        if (!IsBadReadPtr((void *)(it0 + 0x10D4), 12)) {
+                            ix1 = *(float *)(it0 + 0x10D4);
+                            iy1 = *(float *)(it0 + 0x10D8);
+                            iz1 = *(float *)(it0 + 0x10DC);
+                        }
+                        if (!IsBadReadPtr((void *)(it0 + 0x10E0), 12)) {
+                            ix2 = *(float *)(it0 + 0x10E0);
+                            iy2 = *(float *)(it0 + 0x10E4);
+                            iz2 = *(float *)(it0 + 0x10E8);
+                        }
+                    }
+                }
+                n0 = wsprintfA(lb0, "[tower] TRAPDOOR miss ball=%d,%d,%d t1=%d,%d,%d t2=%d,%d,%d\r\n",
+                    bxp, byp, bzp,
+                    (int)ix1, (int)iy1, (int)iz1,
+                    (int)ix2, (int)iy2, (int)iz2);
+                wlog(lb0, n0);
             }
         }
     }
