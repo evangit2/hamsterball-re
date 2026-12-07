@@ -17,8 +17,8 @@ The original stays as is.
 - Config is read once per board load; edit + re-enter the level to apply.
   Old-board spawns are destroyed (guarded vtable dtor) on board change.
 - Pure `onGameUpdate` polling — no threads, no `.text` patches, no DllMain
-  work. Quit-flag (`App+0x159`) gated. Log: `medalring.log` (game dir,
-  `INIT` line first).
+  work. Quit-flag (`App+0x159`) gated. Log: `medalring.log` next to the
+  DLL in the loader's Mods folder (`INIT` line first).
 
 ## Ports
 
@@ -30,7 +30,8 @@ The original stays as is.
 ## Install
 
 Copy `medal_ring.dll` into the loader's Mods folder, `medalring.txt` next to
-the game exe (auto-created with defaults on first run if missing), and
+the DLL in the Mods folder (auto-created with defaults on first run if
+missing), and
 `MetalRing.MESHWORLD` into the game's `Levels/` folder. Add S1 ref points
 named `MEDALRING(X,Y)` to any level MESHWORLD.
 
