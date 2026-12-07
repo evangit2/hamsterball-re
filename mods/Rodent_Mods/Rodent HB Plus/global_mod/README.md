@@ -46,6 +46,13 @@ native update-side (only its sound is rewired); N:EXTRATIME jingle is
 positional on a non-object plane (score popup rewired). None gates
 early progression.
 
+## obj=0 in DYNCREATE is expected, not a failure
+WINDMILL/CHOMPER/SMASHER log `obj=0x00000000` by design: the windmill
+is a mesh (out1) + render (out2) with no live object, the chomper is a
+loaded mesh mirrored to board+0x4390 (anim state via board slots), the
+smashers are positions driving the pane renderer. All three visuals are
+wired; judge them on screen, never on the obj column.
+
 ## Drivers (per-frame, no touch needed)
 Toob branch (A)+(B) from S1 POS proximity (stock Toob has no E:BRANCH
 quads, so touches never arrive). Hammer CALLHAMMER/CHASE + bridge break
