@@ -135,34 +135,89 @@ static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a,
 static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) { (void)t; (void)a; (void)b; }
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
     (void)t;
-    /* HB+ catapult diag (removable): prove the plate touch arrives. */
-    if (a && b && !IsBadReadPtr(b, 16) && !IsBadReadPtr(a, 0x200)) {
-        const char *n = (const char *)b;
-        if ((n[0]=='E'||n[0]=='e') && n[1]==':' &&
-            (n[2]=='C'||n[2]=='c') && (n[3]=='A'||n[3]=='a')) {
-            static DWORD lastTouch = 0;
-            DWORD now = GetTickCount();
-            int i;
-            for (i = 0; n[i] && i < 15; i++) ;
-            if (i >= 14 && (n[2]=='C'||n[2]=='c')) {
-                if (now - lastTouch > 5000) {
-                    char lb[128];
-                    int px = 0, py = 0, pz = 0;
-                    lastTouch = now;
-                    if (!IsBadReadPtr((void*)((char*)a + 0x164), 12)) {
-                        px = (int)(*(float*)((char*)a + 0x164));
-                        py = (int)(*(float*)((char*)a + 0x168));
-                        pz = (int)(*(float*)((char*)a + 0x16C));
+    if (!g_bus) return;
+    if (!a || !b || IsBadReadPtr(b, 16)) return;
+    /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
+     * on replica boards, so the loader's touch report drives Launch here —
+     * same block as gm_06, fed by the report instead of the inline path). */
+    if (my_stricmp((const char *)b, "E:CATAPULTBOTTOM") == 0) {
+        int board = gm_app_board();
+        if (board) {
+            void *ext = GetBoardExt((void *)board);
+            if (ext && (*(unsigned char *)((char *)ext + COLL_FLAG_CATAPULTBOTTOM))) {
+                int count = *(int *)((char *)ext + UNI_CATAPULT_COUNT);
+                int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_CATAPULT_DATA) : NULL;
+                if (data && !IsBadReadPtr(data, count * 4)) {
+                    /* Live balls (loader ball may be a shadow — resolve). */
+                    int bcnt = 0, *bitems = NULL;
+                    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
+                        bcnt = *(int *)(board + 0x29D4 + 4);
+                        if (bcnt >= 1 && bcnt < 64)
+                            bitems = *(int **)(board + 0x29D4 + 0x40C);
                     }
-                    {
-                        int n2 = wsprintfA(lb, "[cat] touch ball=%d,%d,%d\r\n", px, py, pz);
-                        wlog(lb, n2);
+                    if (bitems && !IsBadReadPtr(bitems, bcnt * 4)) {
+                        int ci;
+                        for (ci = 0; ci < count; ci++) {
+                            int item = data[ci];
+                            float cx, cy, cz;
+                            int bi, best = 0;
+                            float bestD2 = 3600.0f;
+                            if (!item || IsBadReadPtr((void *)item, 0x1108)) continue;
+                            if (IsBadReadPtr((void *)(item + 0x10D8), 12)) continue;
+                            cx = *(float *)(item + 0x10D8);
+                            cy = *(float *)(item + 0x10DC);
+                            cz = *(float *)(item + 0x10E0);
+                            for (bi = 0; bi < bcnt; bi++) {
+                                int bl = bitems[bi];
+                                if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
+                                {
+                                    float dx = *(float *)(bl + 0x164) - cx;
+                                    float dy = *(float *)(bl + 0x168) - cy;
+                                    float dz = *(float *)(bl + 0x16C) - cz;
+                                    float d2 = dx * dx + dz * dz;
+                                    if (dy > -80.0f && dy < 20.0f && d2 < bestD2) {
+                                        bestD2 = d2; best = bl;
+                                    }
+                                }
+                            }
+                            if (!best && count == 1) {
+                                /* Single catapult: whoever is live is the rider. */
+                                int bl = bitems[0];
+                                if (gm_valid_ptr(bl) && !IsBadReadPtr((void *)bl, 0x810)) best = bl;
+                            }
+                            if (best && *(int *)(best + 0x808) < 1) {
+                                *(int *)(best + 0x808) = 1000;
+                                *(int **)(item + 0x10EC) = best;
+                                if (g_CatapultLaunch) g_CatapultLaunch((void *)item);
+                                {
+                                    int pw = CatapultGetPower((void *)item);
+                                    if (pw > 0) *(int *)(item + 0x10F4) = 50 * pw / 100;
+                                }
+                                {
+                                    int app = 0;
+                                    if (!IsBadReadPtr((void *)0x005341E0, 4)) {
+                                        app = *(int *)0x005341E0;
+                                        if (!gm_valid_ptr(app)) app = 0;
+                                    }
+                                    if (g_SoundPlayChannel && app) {
+                                        int ch = 0;
+                                        if (!IsBadReadPtr((void *)(app + 0x464), 4))
+                                            ch = *(int *)(app + 0x464);
+                                        if (ch) g_SoundPlayChannel(ch, 1.0f);
+                                    }
+                                }
+                                {
+                                    char lb[64];
+                                    int n2 = wsprintfA(lb, "[cat] ARMED by report\r\n");
+                                    wlog(lb, n2);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    (void)a; (void)b;
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
