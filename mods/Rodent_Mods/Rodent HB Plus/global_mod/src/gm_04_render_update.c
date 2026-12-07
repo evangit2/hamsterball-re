@@ -138,6 +138,15 @@ void UniversalRenderImpl(void *board, int unk) {
      * with the flag but no SMASHERs feed zeros (degenerate scale-0 panes,
      * nothing drawn, no crash) — same inputs the replica consumed. */
     if (ext && *(BYTE *)((char *)ext + COLL_FLAG_GLASS) && g_origRender[12]) {
+        { static int gdiagBoard = 0;
+          if (board != gdiagBoard) {
+              char gd[160]; gdiagBoard = board;
+              wsprintfA(gd, "[glass] REND via=native p1=%d,%d,%d p2=%d,%d,%d\r\n",
+                  (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
+                  (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
+                  (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
+              Gm_LogSkip(gd);
+          } }
         g_origRender[12](board, unk);
         return;
     }
@@ -178,8 +187,18 @@ void UniversalRenderImpl(void *board, int unk) {
         features |= REND_TURRET;
 
     /* REND_GLASS: active when N:GLASS collision event is enabled for this level */
-    if ((*(BYTE*)((char*)ext + COLL_FLAG_GLASS)))
+    if ((*(BYTE*)((char*)ext + COLL_FLAG_GLASS))) {
+        { static int gdiagBoardF = 0;
+          if (board != gdiagBoardF) {
+              char gd[160]; gdiagBoardF = board;
+              wsprintfA(gd, "[glass] REND via=feature p1=%d,%d,%d p2=%d,%d,%d\r\n",
+                  (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
+                  (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
+                  (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
+              Gm_LogSkip(gd);
+          } }
         features |= REND_GLASS;
+    }
 
     /* REND_SKY_BOX: skybox + cloud sprite (CLOUDSCAPE S1). Points 1-3: projection, cull, sprite quad */
     if (*(DWORD *)((char *)ext + REND_SKY_SPRITE) != 0)
