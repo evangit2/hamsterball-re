@@ -101,31 +101,6 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         PatchThread(NULL);
         wlog("[gm] frame installed (trial v2, all families awake, slot29 native)\r\n", 68);
     }
-    /* HB+ catapult diag (removable): armed state + ball distance, 2s. */
-    {
-        static DWORD lastStat = 0;
-        DWORD now = GetTickCount();
-        if (now - lastStat > 2000) {
-            int board = gm_app_board();
-            lastStat = now;
-            if (board && !IsBadReadPtr((void*)(board + 0x43B8), 0x410)) {
-                int cnt = *(int*)(board + 0x43B8 + 4);
-                if (cnt >= 1 && cnt < 64) {
-                    int items = *(int*)(board + 0x43B8 + 0x40C);
-                    if (gm_valid_ptr(items) && !IsBadReadPtr((void*)items, 4)) {
-                        int obj = *(int*)items;
-                        if (gm_valid_ptr(obj) && !IsBadReadPtr((void*)obj, 0x1108)) {
-                            char sb[128];
-                            int armed = *(int*)(obj + 0x10F0);
-                            int cd = *(int*)(obj + 0x10F4);
-                            int n2 = wsprintfA(sb, "[cat] armed=%d cd=%d\r\n", armed, cd);
-                            wlog(sb, n2);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void)t; (void)b; }
@@ -266,6 +241,31 @@ static void gm_snd3d(int app, int devOff, int lb)
 
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
     (void)t;
+    /* Touch-name sniffer (removable): first-seen names per board. */
+    if (a && b && !IsBadReadPtr(b, 16)) {
+        static int snfBoard = 0;
+        static unsigned snfSeen[64];
+        int board = gm_app_board();
+        if (board) {
+            unsigned h = 0;
+            const char *s = (const char *)b;
+            int i, known = 0;
+            if (board != snfBoard) {
+                snfBoard = board;
+                for (i = 0; i < 64; i++) snfSeen[i] = 0;
+            }
+            for (i = 0; i < 12 && s[i]; i++) h = h * 31 + (unsigned char)s[i];
+            h &= 63;
+            for (i = 0; i < 64; i++) if (snfSeen[i] == h) { known = 1; break; }
+            if (!known) {
+                char lb[64];
+                int n2;
+                snfSeen[h] = h;
+                n2 = wsprintfA(lb, "[touch] first-seen %s\r\n", (const char *)b);
+                wlog(lb, n2);
+            }
+        }
+    }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
