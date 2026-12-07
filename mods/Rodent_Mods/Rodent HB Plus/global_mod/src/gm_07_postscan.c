@@ -506,11 +506,6 @@ static void BuildCollisionFlags(void *board, void *ext) {
     if (IsS1CollisionEnabled(board, "E:LIMITPIPE1")) *(BYTE*)((char*)ext + COLL_FLAG_LIMITPIPE1)=1;
     if (IsS1CollisionEnabled(board, "E:SWALLOW")) *(BYTE*)((char*)ext + COLL_FLAG_SWALLOW)=1;
     if (IsS1CollisionEnabled(board, "E:LIMITPIPE2")) *(BYTE*)((char*)ext + COLL_FLAG_LIMITPIPE2)=1;
-    /* LIMIE twins (Odd custom files name killplanes E:LIMIE*): one family
-     * flag, variant chosen by the touch name in the handler. */
-    if (IsS1CollisionEnabled(board, "E:LIMIE") || IsS1CollisionEnabled(board, "E:LIMIEX") ||
-        IsS1CollisionEnabled(board, "E:LIMIEZ") || IsS1CollisionEnabled(board, "E:LIMIEPIPE1"))
-        *(BYTE*)((char*)ext + COLL_FLAG_LIMIE)=1;
     if (IsS1CollisionEnabled(board, "E:BRANCH")) *(BYTE*)((char*)ext + COLL_FLAG_BRANCH)=1;
     if (IsS1CollisionEnabled(board, "E:ALERTSAW4")) *(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW4)=1;
     if (IsS1CollisionEnabled(board, "N:SPINNY")) *(BYTE*)((char*)ext + COLL_FLAG_SPINNY)=1;

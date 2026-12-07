@@ -527,7 +527,7 @@ static int gm_nearest_obj(int board, void *ext, int family,
                     items = *(int **)(board + UNI_OBJ_LIST + 0x40C);
                 if (items && n > 0 && !IsBadReadPtr(items, 4)) {
                     int lim = n > 256 ? 256 : n;
-                    float wD2 = 1600.0f;
+                    float wD2 = maxR * maxR; /* walk window = caller radius (big platforms need it) */
                     for (k = 0; k < lim; k++) {
                         int o;
                         float dx, dy, dz, d2;
@@ -1485,31 +1485,13 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
                     }
                 }
-                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEX") == 0) {
-                    if (*(int *)((char *)lb + 0x748) == 1) {
-                        *(unsigned char *)((char *)lb + 0x768) = 0;
-                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
-                    }
-                }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITZ)) && my_stricmp(nm, "E:LIMITZ") == 0) {
                     if (*(int *)((char *)lb + 0x748) == 2) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
                     }
                 }
-                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEZ") == 0) {
-                    if (*(int *)((char *)lb + 0x748) == 2) {
-                        *(unsigned char *)((char *)lb + 0x768) = 0;
-                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
-                    }
-                }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMITPIPE1)) && my_stricmp(nm, "E:LIMITPIPE1") == 0) {
-                    if (*(char *)((char *)lb + 4) != 0) {
-                        *(unsigned char *)((char *)lb + 0x768) = 0;
-                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
-                    }
-                }
-                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIEPIPE1") == 0) {
                     if (*(char *)((char *)lb + 4) != 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
@@ -1980,25 +1962,6 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     /* Wrong-gravity false kill: native kills ungated and we
                      * can't veto it — clear immediately (pre-engine case)
                      * and arm the latch (post-engine case). */
-                    if (grav && axis != 0) {
-                        *(unsigned char *)((char *)lb + 0x768) = 1;
-                        *(unsigned char *)((char *)lb + 0x2E9) = 0;
-                        g_reviveBoard = board;
-                        g_reviveBall = lb;
-                    }
-                }
-                if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIE)) && my_stricmp(nm, "E:LIMIE") == 0) {
-                    int axis = *(int *)((char *)lb + 0x748);
-                    int grav = (*(unsigned char *)((char *)ext + COLL_FLAG_GRAVITY)) ? 1 : 0;
-                    { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIE ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
-                    if (axis == 0) {
-                        *(unsigned char *)((char *)lb + 0x768) = 0;
-                        *(unsigned char *)((char *)lb + 0x2E9) = 1;
-                    }
-                    if (diff != 0 && g_AthenaListRemoveByValue) {
-                        int mgObj = *(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
-                        if (mgObj) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
-                    }
                     if (grav && axis != 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 1;
                         *(unsigned char *)((char *)lb + 0x2E9) = 0;
