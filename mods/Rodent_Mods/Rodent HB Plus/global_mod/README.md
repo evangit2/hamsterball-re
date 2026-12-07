@@ -35,15 +35,21 @@ Dizzy rides: BRIDGE, WATERWHEEL, WHEELEMBED, SWIRL. Odd E:LIMIT (Odd
 gate + Sky heat + wrong-gravity revive latch), N:EXTRATIME (per-board
 latch, sound skipped — positional, no mesh object exists).
 Nearest-activate: SPINNY/SPINNER/SQUAREWOBBLY/WAVY/ONROTATOR/ONGEAR/
-NEONPLATFORM/SPEEDCYLINDER (nearest object within radius; exact scene
-object isn't in the loader report). Sky: pillar mesh fill (one-shot),
-magnifier state log.
+NEONPLATFORM/SPEEDCYLINDER (drawer slot first, S1-anchored live-list walk
+second; `via=` in log says which). Trapdoor/mace match the object's live
+triples (both layouts) instead of a fixed offset. Sky: pillar mesh fill
+(one-shot), magnifier state log.
 
 ## Still dark (needs per-fn RE before a safe proxy exists)
 Mesh-object handlers with no safe stand-in: N:SPEEDCYLINDER push is
 native update-side (only its sound is rewired); N:EXTRATIME jingle is
 positional on a non-object plane (score popup rewired). None gates
 early progression.
+
+## Drivers (per-frame, no touch needed)
+Toob branch (A)+(B) from S1 POS proximity (stock Toob has no E:BRANCH
+quads, so touches never arrive). Hammer CALLHAMMER/CHASE + bridge break
+(AABB proximity, pre-existing).
 
 ## Ports
 - Listens to: `sys.race_reset` (drops per-race latches), every E:/N: name
