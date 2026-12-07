@@ -1,0 +1,54 @@
+# medalring.txt — MEDALRING(X,Y) variables + full material spectrum
+# Variables: X,Y = value 0-5 (missing key defaults to 0)
+# Colors: Diffuse/Ambient/Specular/Emissive are R,G,B,A floats 0-1; Power is float
+# This file is read ONCE per board load. Edit + re-enter level to apply.
+
+0,0=0
+1,0=1
+2,0=2
+3,0=3
+4,0=4
+5,0=5
+
+[Color0]  # black
+Diffuse=0.000,0.000,0.000,1.000
+Ambient=0.000,0.000,0.000,1.000
+Specular=0.200,0.200,0.200,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=10.0
+
+[Color1]  # bronze
+Diffuse=0.804,0.498,0.196,1.000
+Ambient=0.804,0.498,0.196,1.000
+Specular=0.600,0.600,0.600,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=20.0
+
+[Color2]  # silver
+Diffuse=0.750,0.750,0.750,1.000
+Ambient=0.750,0.750,0.750,1.000
+Specular=0.900,0.900,0.900,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=30.0
+
+[Color3]  # gold
+Diffuse=1.000,0.843,0.000,1.000
+Ambient=1.000,0.843,0.000,1.000
+Specular=1.000,1.000,1.000,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=30.0
+
+[Color4]  # white
+Diffuse=1.000,1.000,1.000,1.000
+Ambient=1.000,1.000,1.000,1.000
+Specular=0.500,0.500,0.500,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=10.0
+
+[Color5]  # cyan
+Diffuse=0.000,0.900,1.000,1.000
+Ambient=0.000,0.900,1.000,1.000
+Specular=0.700,0.700,0.700,1.000
+Emissive=0.000,0.000,0.000,1.000
+Power=20.0
+
