@@ -1513,6 +1513,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
+        if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
