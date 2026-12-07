@@ -1,0 +1,7 @@
+INIT hub_keypress v05 (v04 summon + heal + E-power)
+wait-s1 board=0x5268530 (level not ready, retry)
+FOUND board=0x5268530 ref=KEYPRESS(E) key=E pos=(173.4,40.1,-13.4)
+SUMMONED board=0x5268530 ref=KEYPRESS(E) key=E pos=(173.4,40.1,-13.4) obj=0x5792D58 meshRows=1 colRows=0
+HEALED board=0x5268530 ref=KEYPRESS(E) obj=0x5792D58 (all regs present)
+POWER ON board=0x5268530 ref=KEYPRESS(E) key=E
+POWER OFF board=0x5268530 ref=KEYPRESS(E) key=E
