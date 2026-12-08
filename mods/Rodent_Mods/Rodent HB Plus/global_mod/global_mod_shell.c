@@ -966,6 +966,8 @@ static void gm_pair2_install(void) {
     }
     gm_pair2_back = (void *)(t + 7);
     { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fa = -1, fb = -1;
+      unsigned oldC = 0;
+      if (!VirtualProtect(c, 128, PAGE_EXECUTE_READWRITE, &oldC)) return;
       for (i = 0; i < 64; i++) {
           if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
           if (c[i] == 0xB8 && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
@@ -973,6 +975,7 @@ static void gm_pair2_install(void) {
       if (fa < 0 || fb < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
       *(void **)(c + fa) = (void *)&gm_pair2_fires;
       *(void **)(c + fb) = (void *)(t + 7);
+      VirtualProtect(c, 128, oldC, &oldC);
     }
     if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
     {
