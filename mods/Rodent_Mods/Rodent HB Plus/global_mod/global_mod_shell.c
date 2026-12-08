@@ -941,11 +941,26 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
     __asm__ __volatile__(
         "movl 0x54(%%esp), %%edi\n\t"
         "movl 0x4(%%edi), %%eax\n\t"
-        "pushl %%eax\n\t"
+        "pushal\n\t"
         "pushfl\n\t"
-        "movl $0xAAAAAAAA, %%eax\n\t"
-        "incl (%%eax)\n\t"
+        "movl _gm_pair2_idx, %%eax\n\t"
+        "andl $7, %%eax\n\t"
+        "shll $4, %%eax\n\t"
+        "movl $_gm_pair2_ring, %%edx\n\t"
+        "addl %%eax, %%edx\n\t"
+        "movl %%ecx, (%%edx)\n\t"
+        "movl %%edx, %%ebx\n\t"
+        "movl %%esi, %%eax\n\t"
+        "movl %%eax, 4(%%ebx)\n\t"
+        "movl 0x78(%%esp), %%eax\n\t"
+        "movl %%eax, 8(%%ebx)\n\t"
+        "movl 0x7C(%%esp), %%eax\n\t"
+        "movl %%eax, 12(%%ebx)\n\t"
+        "movl _gm_pair2_idx, %%eax\n\t"
+        "incl %%eax\n\t"
+        "movl %%eax, _gm_pair2_idx\n\t"
         "popfl\n\t"
+        "popal\n\t"
         "movl $0xBBBBBBBB, %%eax\n\t"
         "xchgl %%eax, (%%esp)\n\t"
         "ret\n\t"
@@ -965,15 +980,13 @@ static void gm_pair2_install(void) {
         return;
     }
     gm_pair2_back = (void *)(t + 7);
-    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fa = -1, fb = -1;
+    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fb = -1;
       unsigned oldC = 0;
       if (!VirtualProtect(c, 128, PAGE_EXECUTE_READWRITE, &oldC)) return;
       for (i = 0; i < 64; i++) {
-          if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
           if (c[i] == 0xB8 && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
       }
-      if (fa < 0 || fb < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
-      *(void **)(c + fa) = (void *)&gm_pair2_fires;
+      if (fb < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
       *(void **)(c + fb) = (void *)(t + 7);
       VirtualProtect(c, 128, oldC, &oldC);
     }
@@ -1001,19 +1014,23 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
         while (bl < 64 && b[bl]) bl++;
         if (bl >= 64) return 0;
         {
-            int co = gm_pair2_ring[slot * 4];
-            int q0, q1; char *rn;
-            if (!co || IsBadReadPtr((void *)co, 8)) continue;
-            q0 = *(int *)co; q1 = *(int *)(co + 4);
-            if (!q0 || !q1 || IsBadReadPtr((void *)q0, 16) || IsBadReadPtr((void *)q1, 16)) continue;
-            rn = IsBadReadPtr((void *)q1, 0x868) ? 0 : *(char **)(q1 + 0x864);
-            if (!rn || IsBadReadPtr(rn, 8)) continue;
-            {
-                int rl = 0;
-                while (rl < 64 && rn[rl]) rl++;
-                if (rl >= 64) continue;
+            int ci;
+            for (ci = 0; ci < 4; ci++) {
+                int co = gm_pair2_ring[slot * 4 + ci];
+                int q0, q1; char *rn;
+                if (!co || IsBadReadPtr((void *)co, 8)) continue;
+                q0 = *(int *)co; q1 = *(int *)(co + 4);
+                if (!q0 || !q1) continue;
+                if (IsBadReadPtr((void *)q0, 16) || IsBadReadPtr((void *)q1, 16)) continue;
+                rn = IsBadReadPtr((void *)q1, 0x868) ? 0 : *(char **)(q1 + 0x864);
+                if (!rn || IsBadReadPtr(rn, 8)) continue;
+                {
+                    int rl = 0;
+                    while (rl < 64 && rn[rl]) rl++;
+                    if (rl >= 64) continue;
+                }
+                if (my_stricmp(rn, b) == 0) { *p0 = q0; *p1 = q1; return 1; }
             }
-            if (my_stricmp(rn, b) == 0) { *p0 = q0; *p1 = q1; return 1; }
         }
     }
     return 0;
@@ -1054,7 +1071,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[160]; int pn = wsprintfA(pd, "[pair2] b=%s hit=%d p0=0x%X p1=0x%X fires=%d\r\n", (const char *)b, hit, (unsigned)q0, (unsigned)q1, gm_pair2_fires); wlog(pd, pn); }
+          { char pd[192]; int pn; if (hit) pn = wsprintfA(pd, "[pair2] b=%s hit=1 p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)q0, (unsigned)q1); else { int s = (gm_pair2_idx - 1) & 7; pn = wsprintfA(pd, "[pair2] b=%s hit=0 c=%X,%X,%X,%X\r\n", (const char *)b, (unsigned)gm_pair2_ring[s*4], (unsigned)gm_pair2_ring[s*4+1], (unsigned)gm_pair2_ring[s*4+2], (unsigned)gm_pair2_ring[s*4+3]); } wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
