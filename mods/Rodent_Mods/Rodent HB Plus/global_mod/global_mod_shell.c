@@ -732,9 +732,12 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             }
             if (on && !btnPressed) {
                 int o = gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
-                if (o && !IsBadReadPtr((void *)(o + 0x10E4), 1)) {
+                if (o && !IsBadReadPtr((void *)(o + 0x10E4), 2)) {
                     *(float *)(o + 0x10D8) = btnY - 15.0f;
                     *(unsigned char *)(o + 0x10E4) = 1;
+                    /* Native update (0x43DC40) consumes +0x10E5: without it
+                     * the press is visual-only and never activates. */
+                    *(unsigned char *)(o + 0x10E5) = 1;
                     { char lb[64]; int n2 = wsprintfA(lb, "[up] BUTTON down\r\n"); wlog(lb, n2); }
                 }
                 btnPressed = 1;
