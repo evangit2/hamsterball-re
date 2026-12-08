@@ -943,25 +943,26 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
         "movl 0x4(%%edi), %%eax\n\t"
         "pushal\n\t"
         "pushfl\n\t"
-        "movl _gm_pair2_idx, %%eax\n\t"
-        "andl $7, %%eax\n\t"
-        "shll $4, %%eax\n\t"
-        "movl $_gm_pair2_ring, %%edx\n\t"
-        "addl %%eax, %%edx\n\t"
+        "movl $0xAAAAAAAA, %%eax\n\t"
+        "movl $0xBBBBBBBB, %%edx\n\t"
+        "movl (%%edx), %%ecx\n\t"
+        "andl $7, %%ecx\n\t"
+        "shll $4, %%ecx\n\t"
+        "addl %%ecx, %%eax\n\t"
+        "movl 8(%%esp), %%ecx\n\t"
+        "movl %%ecx, (%%eax)\n\t"
+        "movl 12(%%esp), %%ecx\n\t"
+        "movl %%ecx, 4(%%eax)\n\t"
+        "movl 28(%%esp), %%ecx\n\t"
+        "movl %%ecx, 8(%%eax)\n\t"
+        "movl 0x78(%%esp), %%ecx\n\t"
+        "movl %%ecx, 12(%%eax)\n\t"
+        "movl (%%edx), %%ecx\n\t"
+        "incl %%ecx\n\t"
         "movl %%ecx, (%%edx)\n\t"
-        "movl %%edx, %%ebx\n\t"
-        "movl %%esi, %%eax\n\t"
-        "movl %%eax, 4(%%ebx)\n\t"
-        "movl 0x78(%%esp), %%eax\n\t"
-        "movl %%eax, 8(%%ebx)\n\t"
-        "movl 0x7C(%%esp), %%eax\n\t"
-        "movl %%eax, 12(%%ebx)\n\t"
-        "movl _gm_pair2_idx, %%eax\n\t"
-        "incl %%eax\n\t"
-        "movl %%eax, _gm_pair2_idx\n\t"
         "popfl\n\t"
         "popal\n\t"
-        "movl $0xBBBBBBBB, %%eax\n\t"
+        "movl $0xCCCCCCCC, %%eax\n\t"
         "xchgl %%eax, (%%esp)\n\t"
         "ret\n\t"
         ::: "memory");
@@ -980,14 +981,18 @@ static void gm_pair2_install(void) {
         return;
     }
     gm_pair2_back = (void *)(t + 7);
-    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fb = -1;
+    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fa = -1, fb = -1, fc = -1;
       unsigned oldC = 0;
       if (!VirtualProtect(c, 128, PAGE_EXECUTE_READWRITE, &oldC)) return;
       for (i = 0; i < 64; i++) {
+          if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
           if (c[i] == 0xB8 && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
+          if (c[i] == 0xB8 && c[i+1] == 0xCC && c[i+2] == 0xCC && c[i+3] == 0xCC && c[i+4] == 0xCC) fc = i + 1;
       }
-      if (fb < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
-      *(void **)(c + fb) = (void *)(t + 7);
+      if (fa < 0 || fb < 0 || fc < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
+      *(void **)(c + fa) = (void *)gm_pair2_ring;
+      *(void **)(c + fb) = (void *)&gm_pair2_idx;
+      *(void **)(c + fc) = (void *)(t + 7);
       VirtualProtect(c, 128, oldC, &oldC);
     }
     if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
