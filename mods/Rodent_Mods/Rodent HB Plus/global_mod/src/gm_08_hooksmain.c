@@ -511,6 +511,8 @@ void __cdecl Hook_AdvanceRaceLogic(DWORD a1) { /* non-static + cdecl: referenced
     }
 }
 static void InstallExtFreeHook(void) {
+    Gm_LogSkip("ExtFreeHook DISABLED (finish/close crash hunt; ext freed at scene_end)");
+    return;
     DWORD targetAddr = g_moduleBase + 0x00027080;
     unsigned char* orig = (unsigned char*)targetAddr;
     MEMORY_BASIC_INFORMATION mbi;
