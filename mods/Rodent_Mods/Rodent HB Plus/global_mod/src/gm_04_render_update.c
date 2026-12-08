@@ -113,7 +113,6 @@ void UniversalRenderImpl(void *board, int unk) {
 
     int level = GetCurrentLevel(board);
     void *ext = GetBoardExt(board);
-    if (!ext) gm_zombie(board, "render");
     /* Retired: native scene-render fast path (no native-built boards exist;
      * every content renders below). Glass keeps its presence-gated native
      * pane delegate (N:GLASS flag), which is data-driven, not a build path. */
@@ -725,7 +724,7 @@ __attribute__((naked)) void UniversalRenderAdaptive(void) {
         "movl %%esp, %%ebp\n\t"
         "pushl %%ecx\n\t"          /* save board */
         "pushl %%edx\n\t"
-        "movl 8(%%ebp), %%eax\n\t" /* gfx-or-garbage signal: heap ptr reads high (2-param), plain-site garbage reads low. Retaddr-based split broke entry-draw (a tail-jmp caller reads low with 2 params). */
+        "movl 8(%%ebp), %%eax\n\t" /* return address */
         "cmpl $0x46c900, %%eax\n\t"
         "jb   1f\n\t"              /* plain site -> RET 0 path */
         /* 2-param site: fall through, RET 4 path */
@@ -771,7 +770,6 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
-    if (!GetBoardExt(board)) gm_zombie(board, "update");
     /* Flag registration (gm_09): first update frame has the final S1
      * table; Step-6's copy is still the loader's transient. One-shot. */
     Pennant_LazyInit(board);

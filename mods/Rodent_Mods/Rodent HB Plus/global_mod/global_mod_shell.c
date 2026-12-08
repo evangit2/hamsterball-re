@@ -164,162 +164,7 @@ static void gm_throttle_board(int board)
     if (board != g_thrBoard) { g_thrBoard = board; g_thrMask = 0; }
 }
 
-/* Collision-pair recorder (chained in front of the HB+ host hook).
- * The host reduces every touch to (ball, name); the instance identity
- * (param_1 pair) is dropped. We chain a read-only recorder on the game
- * dispatcher 0x40C5D0: record (ball, p0, p1, name) per touch into a ring,
- * then tail-jump to the host hook. Zero host bytes modified; only the
- * game entry (stable forever) is touched, verify-or-skip. */
-static unsigned char gm_pair_cave[128];
-static int gm_pair_next = 0;
-static int gm_pair_on = 0;
-static int gm_pair_tick = 0;
-struct GmPairEnt { int ball, p0, p1; const char *name; };
-static struct GmPairEnt gm_pair_ring[8];
-static int gm_pair_idx = 0;
-static int gm_pair_fires = 0;
-static int gm_pair_b = 0, gm_pair_p0 = 0, gm_pair_p1 = 0, gm_pair_nm = 0;
-static void gm_pair_commit(int ball, int p0, int p1, const char *nm);
-static void gm_pair_emit(void)
-{
-    DWORD old = 0;
-    unsigned char *c = gm_pair_cave;
-    int ringBase;
-    if (gm_pair_cave[0] == 0x60) return; /* already emitted */
-    ringBase = (int)&gm_pair_ring[0];
-    *c++ = 0x60; *c++ = 0x9C;                                  /* pushad; pushfd */
-    *c++ = 0x8B; *c++ = 0x44; *c++ = 0x24; *c++ = 0x28;       /* mov eax,[esp+0x28] ball */
-    *c++ = 0x8B; *c++ = 0x4C; *c++ = 0x24; *c++ = 0x2C;       /* mov ecx,[esp+0x2C] param */
-    *c++ = 0x8B; *c++ = 0x15; *(int **)c = &gm_pair_idx; c += 4; /* mov edx,[IDX] */
-    *c++ = 0x83; *c++ = 0xE2; *c++ = 0x07;                   /* and edx,7 */
-    *c++ = 0xC1; *c++ = 0xE2; *c++ = 0x04;                   /* shl edx,4 */
-    *c++ = 0x81; *c++ = 0xC2; *(int *)c = ringBase; c += 4;  /* add edx,ringBase */
-    *c++ = 0x89; *c++ = 0x02;                                 /* mov [edx],eax (ball) */
-    *c++ = 0x8B; *c++ = 0x01;                                 /* mov eax,[ecx] (p0) */
-    *c++ = 0x89; *c++ = 0x50; *c++ = 0x04;                   /* mov [edx+4],eax */
-    *c++ = 0x8B; *c++ = 0x41; *c++ = 0x04;                   /* mov eax,[ecx+4] (p1) */
-    *c++ = 0x89; *c++ = 0x50; *c++ = 0x08;                   /* mov [edx+8],eax */
-    *c++ = 0x8B; *c++ = 0x80; *(int *)c = 0x864; c += 4;     /* mov eax,[eax+0x864] (name) */
-    *c++ = 0x89; *c++ = 0x50; *c++ = 0x0C;                   /* mov [edx+12],eax */
-    *c++ = 0xFF; *c++ = 0x05; *(int **)c = &gm_pair_idx; c += 4; /* incl [IDX] */
-    *c++ = 0xFF; *c++ = 0x05; *(int **)c = &gm_pair_fires; c += 4; /* incl [FIRES] */
-    *c++ = 0x9D; *c++ = 0x61;                                 /* popfd; popad */
-    *c++ = 0xFF; *c++ = 0x25; *(int **)c = &gm_pair_next; c += 4; /* jmp [NEXT] */
-    if ((c - gm_pair_cave) > 120) { gm_pair_cave[0] = 0x00; return; }
-    if (!VirtualProtect(gm_pair_cave, sizeof(gm_pair_cave), 0x40, &old)) return;
-}
-/* pair record lives entirely in asm now; lookup reads gm_pair_ring/idx. */
-static void gm_pair_commit(int ball, int p0, int p1, const char *nm)
-{
-    gm_pair_ring[gm_pair_idx & 7].ball = ball;
-    gm_pair_ring[gm_pair_idx & 7].p0 = p0;
-    gm_pair_ring[gm_pair_idx & 7].p1 = p1;
-    gm_pair_ring[gm_pair_idx & 7].name = nm;
-    gm_pair_idx++;
-    gm_pair_tick++;
-}
-static void gm_pair_install(void)
-{
-    unsigned char *t = (unsigned char *)0x40C5D0;
-    (void)t;
-    static int skipLogged = 0;
-    if (gm_pair_on) return;
-    gm_pair_emit();
-    if (gm_pair_cave[0] != 0x60) return;
-    if (t[0] != 0xE9) {
-        if (!skipLogged) {
-            skipLogged = 1;
-            { char lb[64]; int n = wsprintfA(lb, "[pair] skipped (entry=0x%X)\r\n", t[0]); wlog(lb, n); }
-        }
-        return;
-    }
-    skipLogged = 0;
-    {
-        void *his = (void *)(t + 5 + *(int *)(t + 1));
-        if (his == (void *)gm_pair_cave) return;
-        gm_pair_next = (int)his;
-        {
-            DWORD old = 0;
-            if (!VirtualProtect(t, 8, 0x40, &old)) return;
-            t[0] = 0xE9;
-            *(int *)(t + 1) = (char *)gm_pair_cave - ((char *)t + 5);
-            {
-                DWORD tmp = 0;
-                VirtualProtect(t, 8, old, &tmp);
-            }
-        }
-        FlushInstructionCache((void *)-1, t, 8);
-        gm_pair_on = 1;
-        { char lb[64]; int n = wsprintfA(lb, "[pair] chained host=0x%X\r\n", (unsigned)his); wlog(lb, n); }
-    }
-}
-/* release the chain at board teardown: entry must still be ours. */
-static void gm_pair_uninstall(void)
-{
-    unsigned char *t = (unsigned char *)0x40C5D0;
-    if (!gm_pair_on) return;
-    gm_pair_on = 0;
-    if (t[0] == 0xE9 && (void *)(t + 5 + *(int *)(t + 1)) == (void *)gm_pair_cave) {
-        void *his = (void *)gm_pair_next;
-        DWORD old = 0;
-        if (!his) return;
-        if (!VirtualProtect(t, 8, 0x40, &old)) return;
-        t[0] = 0xE9;
-        *(int *)(t + 1) = (char *)his - ((char *)t + 5);
-        {
-            DWORD tmp = 0;
-            VirtualProtect(t, 8, old, &tmp);
-        }
-        FlushInstructionCache((void *)-1, t, 8);
-        { char lb[64]; int n = wsprintfA(lb, "[pair] released"); wlog(lb, n); }
-    }
-}
-/* newest ring entry matching (ball,name); 0/1 + outs. */
-static int gm_pair_lookup(int ball, const char *nm, int *p0, int *p1)
-{
-    int i;
-    if (!ball || !nm) return 0;
-    for (i = 0; i < 8; i++) {
-        int j = (gm_pair_idx - 1 - i) & 7;
-        if (gm_pair_ring[j].ball == ball && gm_pair_ring[j].name == nm) {
-            *p0 = gm_pair_ring[j].p0;
-            *p1 = gm_pair_ring[j].p1;
-            return 1;
-        }
-    }
-    return 0;
-}
-/* exact vanilla-style identity: candidate equals either pair pointer. */
-static int gm_exact_in_list(int *data, int count, int p0, int p1)
-{
-    int i;
-    if (!data || count < 1) return 0;
-    if (IsBadReadPtr(data, (unsigned)count * 4)) return 0;
-    for (i = 0; i < count; i++) {
-        int it = data[i];
-        if (!it || !gm_valid_ptr(it)) continue;
-        if (it == p0 || it == p1) return it;
-    }
-    return 0;
-}
-/* exact identity against drawer instance objects (any index incl 0). */
-static int gm_exact_drawer(void *ext, int family, int p0, int p1)
-{
-    int nd, i;
-    if (!ext || (!p0 && !p1)) return 0;
-    nd = Gm_DrawerCount(ext, family);
-    if (nd > 64) nd = 64;
-    for (i = 0; i < nd; i++) {
-        void *sl = Gm_DynSlotPtr(ext, family, i);
-        int o;
-        if (!sl || IsBadReadPtr(sl, 64)) continue;
-        o = ((int *)sl)[2];
-        if (!o || !gm_valid_ptr(o)) continue;
-        if (o == p0 || o == p1) return o;
-    }
-    return 0;
-}
-/* Set by gm_nearest_obj: 0=none, 1=drawer slot, 2=S1-anchored walk, 3=exact pair. */
+/* Set by gm_nearest_obj: 0=none, 1=drawer slot, 2=S1-anchored walk. */
 static int g_nearest_via = 0;
 
 /* Nearest S1 position among numbered variants of the given bases.
@@ -719,7 +564,6 @@ static int gm_nearest_obj(int board, void *ext, int family,
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
     if (!g_api || !g_bus) return;
-    gm_pair_install(); /* chained pair recorder (one-shot inside) */
     if (!g_installed) {
         g_installed = 1;
         PatchThread(NULL);
@@ -1099,57 +943,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 n2 = wsprintfA(lb, "[touch] first-seen %s\r\n", (const char *)b);
                 wlog(lb, n2);
             }
-            /* pair diag (removable): instance pointers per first-seen name. */
-            if (gm_pair_on) {
-                { unsigned char *e = (unsigned char *)0x40C5D0;
-                  int ours = (e[0] == 0xE9 && (void *)(e + 5 + *(int *)(e + 1)) == (void *)gm_pair_cave);
-                  char db[96]; int dn = wsprintfA(db, "[pair] fires=%d ours=%d\r\n", gm_pair_fires, ours);
-                  wlog(db, dn); }
-                static int prBoard = 0;
-                static unsigned prSeen[64];
-                unsigned ph = 0;
-                int pi, pknown = 0, xp0 = 0, xp1 = 0;
-                for (pi = 0; pi < 12 && s[pi]; pi++) ph = ph * 31 + (unsigned char)s[pi];
-                ph &= 63;
-                if (board != prBoard) {
-                    prBoard = board;
-                    for (pi = 0; pi < 64; pi++) prSeen[pi] = 0;
-                }
-                for (pi = 0; pi < 64; pi++) if (prSeen[pi] == ph) { pknown = 1; break; }
-                if (!pknown) {
-                    prSeen[ph] = ph;
-                    if (gm_pair_lookup((int)a, (const char *)b, &xp0, &xp1)) {
-                        char pl[96]; int pn =
-                            wsprintfA(pl, "[pair] %s p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)xp0, (unsigned)xp1);
-                        wlog(pl, pn);
-                    } else {
-                        int nb = gm_pair_ring[(gm_pair_idx - 1) & 7].ball;
-                        const char *nnm = gm_pair_ring[(gm_pair_idx - 1) & 7].name;
-                        char pl[128]; int pn =
-                            wsprintfA(pl, "[pair] %s no-record a=0x%X b=0x%X new=0x%X/0x%X\r\n",
-                                (const char *)b, (unsigned)a, (unsigned)b, (unsigned)nb, (unsigned)nnm);
-                        wlog(pl, pn);
-                    }
-                }
-            }
         }
     }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
-    { int ebb = gm_app_board();
-      if (ebb && !GetBoardExt((void *)ebb)) gm_zombie((void *)ebb, "touch"); }
-    { /* teardown guard: touches can arrive with dangling scene names
-         (freed board memory, garbage bytes). Bail unless short+printable. */
-        const unsigned char *bn = (const unsigned char *)b;
-        int bi, ok = 0;
-        if (IsBadReadPtr((void *)bn, 48)) return;
-        for (bi = 0; bi < 48; bi++) {
-            unsigned char ch = bn[bi];
-            if (ch == 0) { ok = 1; break; }
-            if (ch < 32 || ch > 126) return;
-        }
-        if (!ok) return;
-    }
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
      * on replica boards, so the loader's touch report drives Launch here —
      * same block as gm_06, fed by the report instead of the inline path). */
@@ -1255,26 +1052,19 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int count = *(int *)((char *)ext + UNI_TRAPDOOR_COUNT);
             int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_TRAPDOOR_DATA) : NULL;
             int fired = 0;
-            /* Exact pair identity first (vanilla rule); nearest fallback. */
+            /* Nearest live item to the touching ball. The loader report
+             * carries no scene-object pointer, so geometry is the identity
+             * signal (the toucher is physically on its instance). */
             if (data && !IsBadReadPtr(data, count * 4)) {
-                int xp0 = 0, xp1 = 0, ex = 0;
-                if (gm_pair_lookup((int)a, (const char *)b, &xp0, &xp1))
-                    ex = gm_exact_in_list(data, count, xp0, xp1);
-                if (ex) {
-                    if (g_TrapdoorActivate) g_TrapdoorActivate(ex);
-                    { char lb[64]; int n2 = wsprintfA(lb, "[tower] TRAPDOOR exact\r\n"); wlog(lb, n2); }
-                    fired = 1;
-                } else {
-                    int ti;
-                    for (ti = 0; ti < count; ti++) {
-                        int item = data[ti];
-                        if (!gm_valid_ptr(item) || IsBadReadPtr((void *)item, 0x1100)) continue;
-                        if (gm_obj_near_ball(board, item, 150.0f)) {
-                            if (g_TrapdoorActivate) g_TrapdoorActivate(item);
-                            { char lb[64]; int n2 = wsprintfA(lb, "[tower] TRAPDOOR #%d\r\n", ti); wlog(lb, n2); }
-                            fired = 1;
-                            break;
-                        }
+                int ti;
+                for (ti = 0; ti < count; ti++) {
+                    int item = data[ti];
+                    if (!gm_valid_ptr(item) || IsBadReadPtr((void *)item, 0x1100)) continue;
+                    if (gm_obj_near_ball(board, item, 150.0f)) {
+                        if (g_TrapdoorActivate) g_TrapdoorActivate(item);
+                        { char lb[64]; int n2 = wsprintfA(lb, "[tower] TRAPDOOR #%d\r\n", ti); wlog(lb, n2); }
+                        fired = 1;
+                        break;
                     }
                 }
             }
@@ -1343,24 +1133,6 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int count = *(int *)((char *)ext + UNI_MACE_COUNT);
             int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_MACE_DATA) : NULL;
             if (data && !IsBadReadPtr(data, count * 4)) {
-                int xp0 = 0, xp1 = 0, exItem = 0;
-                if (gm_pair_lookup((int)a, (const char *)b, &xp0, &xp1))
-                    exItem = gm_exact_in_list(data, count, xp0, xp1);
-                if (exItem && !IsBadReadPtr((void *)exItem, 0x10F8) &&
-                    *(int *)(exItem + 0x10F4) == 0) {
-                    int eball = gm_obj_near_ball(board, exItem, 150.0f);
-                    if (eball) {
-                        unsigned *evtbl = *(unsigned **)eball;
-                        if (evtbl && !IsBadReadPtr(evtbl, 0x40)) {
-                            void (__attribute__((thiscall)) *efn)(int *) =
-                                (void (__attribute__((thiscall)) *)(int *))evtbl[8];
-                            if (efn && (int)efn >= 0x401000 && (int)efn < 0x4D0000) {
-                                efn((int *)eball);
-                                { char lb[64]; int n2 = wsprintfA(lb, "[tower] MACE exact\r\n"); wlog(lb, n2); }
-                            }
-                        }
-                    }
-                } else {
                 int mi;
                 for (mi = 0; mi < count; mi++) {
                     int item = data[mi];
@@ -1381,7 +1153,6 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         }
                         break;
                     }
-                }
                 }
             }
         }
@@ -2182,8 +1953,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIT ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
                     /* Compensation writes run ONLY under custom gravity.
                      * On stock-gravity boards native LIMIT is authoritative;
-                     * touching ball state there poisoned teardown (Remove
-                     * Object crash class, Warm-Up repro). Diag stays. */
+                     * touching ball state there poisoned teardown. Diag stays. */
                     if (grav) {
                     if (axis == 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
@@ -2249,20 +2019,14 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
             if (haveBall) {
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPINNY)) && my_strnicmp(nm, "N:SPINNY", 8) == 0) {
-                    int o = 0, xp0 = 0, xp1 = 0;
-                    int via = 0;
-                    if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 11, xp0, xp1);
-                    if (o) via = 3;
-                    else { o = gm_nearest_obj(board, ext, 11, bx, by, bz, 100.0f); via = g_nearest_via; }
+                    int o = gm_nearest_obj(board, ext, 11, bx, by, bz, 100.0f);
+                    int via = g_nearest_via;
                     if (o || gm_throttle(4)) { char lb2[80]; int n2 = wsprintfA(lb2, "[toob] SPINNY obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPINNER)) && my_strnicmp(nm, "N:SPINNER", 9) == 0) {
-                    int o = 0, xp0 = 0, xp1 = 0;
-                    int via = 0;
-                    if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 11, xp0, xp1);
-                    if (o) via = 3;
-                    else { o = gm_nearest_obj(board, ext, 11, bx, by, bz, 120.0f); via = g_nearest_via; }
+                    int o = gm_nearest_obj(board, ext, 11, bx, by, bz, 120.0f);
+                    int via = g_nearest_via;
                     { char lb2[80]; int n2 = wsprintfA(lb2, "[master] SPINNER obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_SpinnerActivate) g_SpinnerActivate((void *)o, lb);
                 }
@@ -2270,12 +2034,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) {
-                        int xp0 = 0, xp1 = 0;
-                        if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 13, xp0, xp1);
-                        if (o) via = 3;
-                        else { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
-                    }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13));
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
@@ -2284,12 +2043,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) {
-                        int xp0 = 0, xp1 = 0;
-                        if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 13, xp0, xp1);
-                        if (o) via = 3;
-                        else { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
-                    }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13));
                     wlog(lb2, n2);
                     if (o && g_WavyActivate) g_WavyActivate((void *)o, (void *)lb);
@@ -2298,12 +2052,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) {
-                        int xp0 = 0, xp1 = 0;
-                        if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 15, xp0, xp1);
-                        if (o) via = 3;
-                        else { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; }
-                    }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[imp] ONROTATOR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
@@ -2312,31 +2061,20 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) {
-                        int xp0 = 0, xp1 = 0;
-                        if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 15, xp0, xp1);
-                        if (o) via = 3;
-                        else { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; }
-                    }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[imp] ONGEAR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_GearAddBall) g_GearAddBall((void *)o, lb);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_NEONPLATFORM)) && my_strnicmp(nm, "N:NEONPLATFORM", 14) == 0) {
-                    int o = 0, xp0 = 0, xp1 = 0;
-                    int via = 0;
-                    if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 15, xp0, xp1);
-                    if (o) via = 3;
-                    else { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f); via = g_nearest_via; }
+                    int o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f);
+                    int via = g_nearest_via;
                     if (o || gm_throttle(8)) { char lb2[80]; int n2 = wsprintfA(lb2, "[neon] PLATFORM obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_NeonPlatformActivate) g_NeonPlatformActivate((void *)o);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPEEDCYLINDER)) && my_stricmp(nm, "N:SPEEDCYLINDER") == 0) {
-                    int o = 0, xp0 = 0, xp1 = 0;
-                    int via = 0;
-                    if (gm_pair_lookup((int)a, nm, &xp0, &xp1)) o = gm_exact_drawer(ext, 15, xp0, xp1);
-                    if (o) via = 3;
-                    else { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f); via = g_nearest_via; }
+                    int o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f);
+                    int via = g_nearest_via;
                     if (o || gm_throttle(16)) { char lb2[80]; int n2 = wsprintfA(lb2, "[up] SPEEDCYL obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_PendulumPlayCollisionSound) g_PendulumPlayCollisionSound((void *)o, lb);
                 }
@@ -2347,7 +2085,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); { int scb = gm_app_board(); void *sex = scb ? GetBoardExt((void *)scb) : NULL; char sl[96]; wsprintfA(sl, "SCENEEND board=0x%X ext=0x%X pair=%d\r\n", (unsigned)scb, (unsigned)sex, gm_pair_on); Gm_LogSkip(sl); } /* ext free reverted: teardown HeapFree is suspect; leak reaped by SweepStaleExts */ }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; }
 
 static void* g_vtable[17] = {

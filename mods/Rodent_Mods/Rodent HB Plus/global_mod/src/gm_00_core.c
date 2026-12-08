@@ -589,19 +589,6 @@ static void FreeBoardExt(void* board) {
     }
     /* No board+EXT_PTR cleanup — that slot is OOB on small boards and would heap-corrupt. */
 }
-void Gm_LogSkip(const char *line);
-/* Teardown forensics: log the first entry per board that arrives WITHOUT
- * a live ext (board dying or dead). Proves whether teardown paths still
- * run mod code after scene_end freed the ext. Ring-deduped per board. */
-static void *gm_zboards[8]; static int gm_zboardN = 0;
-void gm_zombie(void *board, const char *site) {
-    int i; char zb[96];
-    if (!board || !site) return;
-    for (i = 0; i < 8; i++) if (gm_zboards[i] == board) return;
-    gm_zboards[gm_zboardN & 7] = board; gm_zboardN++;
-    wsprintfA(zb, "ZOMBIE %s board=0x%X\r\n", site, (unsigned)board);
-    Gm_LogSkip(zb);
-}
 static void* EnsureBoardExt(void* board) {
     void* ext = GetBoardExt(board);
     if (ext) return ext;

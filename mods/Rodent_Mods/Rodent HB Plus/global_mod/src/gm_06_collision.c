@@ -357,7 +357,6 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
 void __thiscall UniversalSlot34Touch(void *board, void *touched) {
     void *ext = GetBoardExt(board);
     int hasMasterTouch = 0;
-    if (!ext) gm_zombie(board, "slot34");
     if (ext && !IsBadReadPtr((char *)ext + UNI_BBRIDGE1_OBJ, 8)) {
         /* Break needs BOTH halves: native 0x412F80 derefs 0x5418/0x541C with
          * no null check (touch-crash 0001:00035E7C on bonk-only boards —
