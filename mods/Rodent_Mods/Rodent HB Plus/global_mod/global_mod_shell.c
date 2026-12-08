@@ -948,12 +948,9 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
         "shll $4, %%eax\n\t"
         "movl $_gm_pair2_ring, %%edx\n\t"
         "addl %%eax, %%edx\n\t"
-        "movl (%%edi), %%eax\n\t"
-        "movl %%eax, (%%edx)\n\t"
-        "movl 0x4(%%edi), %%eax\n\t"
-        "movl %%eax, 0x4(%%edx)\n\t"
-        "movl 0x864(%%eax), %%eax\n\t"
-        "movl %%eax, 0x8(%%edx)\n\t"
+        "movl %%edi, (%%edx)\n\t"
+        "movl $0, 0x4(%%edx)\n\t"
+        "movl $0, 0x8(%%edx)\n\t"
         "movl _gm_pair2_idx, %%eax\n\t"
         "incl %%eax\n\t"
         "movl %%eax, _gm_pair2_idx\n\t"
@@ -970,7 +967,8 @@ static void gm_pair2_install(void) {
     t = (unsigned char *)(g_moduleBase + 0xC5EC);
     if (IsBadReadPtr(t, 8)) return;
     if (t[0] != 0x8B || t[1] != 0x7C || t[2] != 0x24 || t[3] != 0x54 ||
-        t[4] != 0x8B || t[5] != 0x47 || t[6] != 0x04) {
+        t[4] != 0x8B || t[5] != 0x47 || t[6] != 0x04 ||
+        t[7] != 0x6A || t[8] != 0x08) {
         wlog("[pair2] shape mismatch, tap off\r\n", 34);
         return;
     }
@@ -983,6 +981,9 @@ static void gm_pair2_install(void) {
         t[5] = 0x90; t[6] = 0x90;
     }
     VirtualProtect(t, 8, oldP, &oldP);
+    { void *h = GetModuleHandleA("kernel32.dll"); void (__stdcall *fic)(void*,void*,unsigned) = 0;
+      if (h) fic = (void (__stdcall *)(void*,void*,unsigned))GetProcAddress(h, "FlushInstructionCache");
+      if (fic) fic((void*)-1, t, 8); }
     gm_pair2_on = 1;
     wlog("[pair2] chained mid-function\r\n", 29);
 }
@@ -995,18 +996,20 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
         int bl = 0;
         while (bl < 64 && b[bl]) bl++;
         if (bl >= 64) return 0;
-        rn = (char *)gm_pair2_ring[slot * 4 + 2];
-        if (!rn || IsBadReadPtr(rn, 8)) continue;
         {
-            int rl = 0;
-            while (rl < 64 && rn[rl]) rl++;
-            if (rl >= 64) continue;
-        }
-        if (my_stricmp(rn, b) == 0) {
-            int q0 = gm_pair2_ring[slot * 4];
-            int q1 = gm_pair2_ring[slot * 4 + 1];
+            int co = gm_pair2_ring[slot * 4];
+            int q0, q1; char *rn;
+            if (!co || IsBadReadPtr((void *)co, 8)) continue;
+            q0 = *(int *)co; q1 = *(int *)(co + 4);
             if (!q0 || !q1 || IsBadReadPtr((void *)q0, 16) || IsBadReadPtr((void *)q1, 16)) continue;
-            *p0 = q0; *p1 = q1; return 1;
+            rn = IsBadReadPtr((void *)q1, 0x868) ? 0 : *(char **)(q1 + 0x864);
+            if (!rn || IsBadReadPtr(rn, 8)) continue;
+            {
+                int rl = 0;
+                while (rl < 64 && rn[rl]) rl++;
+                if (rl >= 64) continue;
+            }
+            if (my_stricmp(rn, b) == 0) { *p0 = q0; *p1 = q1; return 1; }
         }
     }
     return 0;
