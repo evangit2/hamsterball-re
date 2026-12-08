@@ -223,6 +223,19 @@ static void UniversalPostSetup(void *board) {
         }
     }
 
+    /* Ice badballs: bare S1 ref named ICEBALL (position ignored) styles
+     * every BadBall-vtable ball on this level via Feature_IceBalls. */
+    {
+        DWORD imw = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+        if (imw && !IsBadReadPtr((void *)imw, 0x430)) {
+            float ip[3] = { 0.0f, 0.0f, 0.0f };
+            if (FindS1Position((void *)imw, "ICEBALL", ip)) {
+                OrBoardFeat(board, FEAT_ICEBALL);
+                DebugLog("IceBalls: ICEBALL marker present");
+            }
+        }
+    }
+
     /* Odd BadBall spawn table (native Odd scene loader, Ghidra-verified
      * 2026-09-11 via decomp: flag byte +0x10DC=0, counter +0x4374=200,
      * total +0x4378=0, last +0x43A0=-1, table +0x437C/88/94 = S1 positions

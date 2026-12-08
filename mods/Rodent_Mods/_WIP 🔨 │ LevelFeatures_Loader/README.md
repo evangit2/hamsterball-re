@@ -50,6 +50,7 @@ ECX-preserving wrapper to free the outgoing board's ext block.
 | `FEAT_BUMPER_DECAY` | 2, 10, 14 | Beginner/Toob/Master | Bumper "lit" float decay |
 | `FEAT_NEON_CAM` | 7 | Neon (0x424790) | Ball-following glow lights (S3-gap gated, see below) |
 | `FEAT_SKY_POPCYL` | 13 | Sky (0x41FC90) | Random popcylinder activation |
+| `FEAT_ICEBALL` | any (S1-gated) | `ICEBALL` marker | Icy appearance on BadBall-vtable balls (see below) |
 
 ## Per-name pennants
 
@@ -65,6 +66,19 @@ Neon follower lights build **only** when the level MESHWORLD has no S3
 light of its own (`src/lf_10_neon.c`). Stock Neon (`LevelDark`, S3=0) gets
 followers; every other stock race keeps its native lights. Custom authors
 opt out by adding any S3 light.
+
+## Ice badballs (COLDBALL look)
+
+Add a bare S1 ref named `ICEBALL` (position ignored) to any level: every
+BadBall-vtable ball on that board — native `BADBALL` spawns and LFL-spawned
+ones alike — gets the ice preset once each (tagged `+0x2CD` bit 7, which is
+otherwise unused). Pale diffuse tint (`+0x2AC` 0.70/0.85/1.0) plus cold-blue
+emission overlay (`+0xC88` 0.60/0.85/1.0, `+0xC80` armed) through the native
+ball render v[2] (0x402DE0) — no vtable swaps, no render states, nothing
+shared is touched. `Ball_ApplyAppearance` in `src/lf_11_appearance.c` is the
+per-ball method; add new presets/rows there (COLDBALL spawner plugs in the
+same call). Note: Neon levels already arm `+0xC80` for their own glow —
+don't combine ICEBALL with Neon glow on one board.
 
 ## RaceFiles.txt
 

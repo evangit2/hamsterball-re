@@ -587,3 +587,16 @@ mark them FIXED with the version instead.
   0x2578 contains the same 5 (judge vtable 0x4D52B8 in both lists).
   Not visually seen (judges spawn at x~4600, far from start, no
   driving) — presence proven, Windows eyes still needed for visible.
+
+## 2026-12-08 - Ice badball appearance (COLDBALL look) SHIPPED, needs Windows eyes
+- Bare S1 `ICEBALL` marker -> FEAT_ICEBALL -> every BadBall-vtable ball gets
+  the ice preset once each (+0x2CD bit 7 tag): pale diffuse tint +0x2AC
+  (0.70/0.85/1.0) + cold-blue emission +0xC88 (0.60/0.85/1.0, +0xC80 armed)
+  through native ball render v[2] (0x402DE0). Method: Ball_ApplyAppearance in
+  new src/lf_11_appearance.c (per-ball field writes only, no vtable/render
+  states). Rig: boot clean 45s+ title, full data; live-mem check on Odd showed
+  both badballs with bit-exact ice fields + tag 0x80. Not visually seen
+  (balls spawn far from start, no driving) — confirm icy look on Windows.
+  CORRECTION to earlier note: ball+0xC74 is NOT heap garbage — native render
+  v[2] (0x402DE0) manages it as the on-screen visibility counter (writes
+  app+0x234+1 when on-screen, decrements off-screen). Don't use it as a tag.

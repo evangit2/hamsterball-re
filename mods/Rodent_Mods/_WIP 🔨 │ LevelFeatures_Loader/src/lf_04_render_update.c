@@ -938,6 +938,13 @@ board_additive:
         Feature_BadBallSpawner(board, level);
         if (featDbg < 3) DebugLog("  [update] Feature_BadBallSpawner done");
     }
+
+    /* Ice badball appearance (ICEBALL S1 marker, any level) */
+    if (features & FEAT_ICEBALL) {
+        if (featDbg < 3) DebugLog("  [update] Feature_IceBalls...");
+        Feature_IceBalls(board, level);
+        if (featDbg < 3) DebugLog("  [update] Feature_IceBalls done");
+    }
     if (featDbg < 3) featDbg++;
 
     /* Note: Bumper decay, neon camera, and sky popcylinder are handled in

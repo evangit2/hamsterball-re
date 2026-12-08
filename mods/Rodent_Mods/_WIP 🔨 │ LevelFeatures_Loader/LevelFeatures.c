@@ -9,6 +9,7 @@
  *  lf_01_bumpers.c      - bumper physics, game fn pointers, mesh path table
  *  lf_02_ctor.c         - UniversalBoardCtorLogic + install thunks
  *  lf_03_features.c     - InitBridge + Feature blocks
+ *  lf_11_appearance.c    - custom badball appearance (ice preset, ICEBALL S1)
  *  lf_04_render_update.c - render + BoardUpdate + RaceState
  *  lf_05_create.c       - S1Ensure + UniversalCreateDynamicObjects
  *  lf_06_collision.c    - collision config + UniversalDispatchCollision
@@ -21,6 +22,7 @@
 #include "src/lf_01_bumpers.c"
 #include "src/lf_02_ctor.c"
 #include "src/lf_03_features.c"
+#include "src/lf_11_appearance.c"
 #include "src/lf_04_render_update.c"
 #include "src/lf_05_create.c"
 #include "src/lf_06_collision.c"

@@ -349,6 +349,7 @@ typedef enum {
                                      spinner branch, which must NOT mark 4BBC
                                      done order-independently) */
     FEAT_POP_LISTS     = 1 << 11, /* Master pop list 5428 inited (own bit) */
+    FEAT_ICEBALL       = 1 << 12, /* ICEBALL S1 marker: icy appearance on badballs */
 } UpdateFeature;
 
 /* Render feature flags — separate from update features.
