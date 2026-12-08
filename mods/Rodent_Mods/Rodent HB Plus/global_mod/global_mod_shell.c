@@ -183,41 +183,30 @@ static void gm_pair_emit(void)
 {
     DWORD old = 0;
     unsigned char *c = gm_pair_cave;
+    int ringBase;
     if (gm_pair_cave[0] == 0x60) return; /* already emitted */
-    /* pushad; pushfd */
-    *c++ = 0x60; *c++ = 0x9C;
-    /* mov eax,[esp+0x28] (ball) */
-    *c++ = 0x8B; *c++ = 0x44; *c++ = 0x24; *c++ = 0x28;
-    /* mov ecx,[esp+0x2C] (param_1) */
-    *c++ = 0x8B; *c++ = 0x4C; *c++ = 0x24; *c++ = 0x2C;
-    /* mov [ball],eax */
-    *c++ = 0xA3; *(int **)c = &gm_pair_b; c += 4;
-    /* mov edx,[ecx] (p0); mov [p0],edx */
-    *c++ = 0x8B; *c++ = 0x11;
-    *c++ = 0x89; *c++ = 0x15; *(int **)c = &gm_pair_p0; c += 4;
-    /* mov edx,[ecx+4] (p1); mov [p1],edx */
-    *c++ = 0x8B; *c++ = 0x51; *c++ = 0x04;
-    *c++ = 0x89; *c++ = 0x15; *(int **)c = &gm_pair_p1; c += 4;
-    /* mov edx,[edx+0x864] (name); mov [nm],edx */
-    *c++ = 0x8B; *c++ = 0x92; *(int *)c = 0x864; c += 4;
-    *c++ = 0x89; *c++ = 0x15; *(int **)c = &gm_pair_nm; c += 4;
-    /* popfd; popad */
-    *c++ = 0x9D; *c++ = 0x61;
-    /* push ball/p1/name for the C commit */
-    *c++ = 0xFF; *c++ = 0x35; *(int **)c = &gm_pair_nm; c += 4;
-    *c++ = 0xFF; *c++ = 0x35; *(int **)c = &gm_pair_p1; c += 4;
-    *c++ = 0xFF; *c++ = 0x35; *(int **)c = &gm_pair_p0; c += 4;
-    *c++ = 0xFF; *c++ = 0x35; *(int **)c = &gm_pair_b; c += 4;
-    /* call gm_pair_commit */
-    *c++ = 0xE8; *(int **)c = 0; { int *fix = (int *)(c); c += 4;
-        *fix = (char *)&gm_pair_commit - ((char *)fix + 4); }
-    /* add esp,16 */
-    *c++ = 0x83; *c++ = 0xC4; *c++ = 0x10;
-    /* jmp [gm_pair_next] */
-    *c++ = 0xFF; *c++ = 0x25; *(int **)c = &gm_pair_next; c += 4;
-    if ((c - gm_pair_cave) > 120) { gm_pair_cave[0] = 0x00; return; } /* overrun guard */
+    ringBase = (int)&gm_pair_ring[0];
+    *c++ = 0x60; *c++ = 0x9C;                                  /* pushad; pushfd */
+    *c++ = 0x8B; *c++ = 0x44; *c++ = 0x24; *c++ = 0x28;       /* mov eax,[esp+0x28] ball */
+    *c++ = 0x8B; *c++ = 0x4C; *c++ = 0x24; *c++ = 0x2C;       /* mov ecx,[esp+0x2C] param */
+    *c++ = 0x8B; *c++ = 0x15; *(int **)c = &gm_pair_idx; c += 4; /* mov edx,[IDX] */
+    *c++ = 0x83; *c++ = 0xE2; *c++ = 0x07;                   /* and edx,7 */
+    *c++ = 0xC1; *c++ = 0xE2; *c++ = 0x04;                   /* shl edx,4 */
+    *c++ = 0x81; *c++ = 0xC2; *(int *)c = ringBase; c += 4;  /* add edx,ringBase */
+    *c++ = 0x89; *c++ = 0x02;                                 /* mov [edx],eax (ball) */
+    *c++ = 0x8B; *c++ = 0x01;                                 /* mov eax,[ecx] (p0) */
+    *c++ = 0x89; *c++ = 0x50; *c++ = 0x04;                   /* mov [edx+4],eax */
+    *c++ = 0x8B; *c++ = 0x41; *c++ = 0x04;                   /* mov eax,[ecx+4] (p1) */
+    *c++ = 0x89; *c++ = 0x50; *c++ = 0x08;                   /* mov [edx+8],eax */
+    *c++ = 0x8B; *c++ = 0x80; *(int *)c = 0x864; c += 4;     /* mov eax,[eax+0x864] (name) */
+    *c++ = 0x89; *c++ = 0x50; *c++ = 0x0C;                   /* mov [edx+12],eax */
+    *c++ = 0xFF; *c++ = 0x05; *(int **)c = &gm_pair_idx; c += 4; /* incl [IDX] */
+    *c++ = 0x9D; *c++ = 0x61;                                 /* popfd; popad */
+    *c++ = 0xFF; *c++ = 0x25; *(int **)c = &gm_pair_next; c += 4; /* jmp [NEXT] */
+    if ((c - gm_pair_cave) > 120) { gm_pair_cave[0] = 0x00; return; }
     if (!VirtualProtect(gm_pair_cave, sizeof(gm_pair_cave), 0x40, &old)) return;
 }
+/* pair record lives entirely in asm now; lookup reads gm_pair_ring/idx. */
 static void gm_pair_commit(int ball, int p0, int p1, const char *nm)
 {
     gm_pair_ring[gm_pair_idx & 7].ball = ball;
@@ -231,7 +220,6 @@ static void gm_pair_install(void)
 {
     unsigned char *t = (unsigned char *)0x40C5D0;
     (void)t;
-    return; /* BISECT: pair hook disabled (finish-crash hunt) */
     static int skipLogged = 0;
     if (gm_pair_on) return;
     gm_pair_emit();
