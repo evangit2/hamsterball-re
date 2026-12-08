@@ -136,6 +136,7 @@ static void UniversalConstructor(void *board, int raceIndex) {
          * only multiplied native calls. Kept for custom files if the touch
          * path ever proves unreliable on some level. */
         DebugLog("STEPMARK S1 scans done");
+        Gm_LogSkip("STEPMARK scans done");
     }
 
     /* Step 2: RenderObj (Tower reuses its native meshWorld above; render +
@@ -147,10 +148,12 @@ static void UniversalConstructor(void *board, int raceIndex) {
     }
     *(DWORD *)((char *)board + BOARD_RENDEROBJ) = (DWORD)renderObj;
     DebugLog("STEPMARK RenderObj done");
+    Gm_LogSkip("STEPMARK RenderObj done");
 
     /* Step 3: InitScene. */
     g_LevelInitScene(board);
     DebugLog("STEPMARK InitScene done");
+    Gm_LogSkip("STEPMARK InitScene done");
 
     /* Step 4: Config-driven features (BEFORE Board_Setup)
      * The original game loads sub-meshes (bridge, tipper, etc.) in the
@@ -160,6 +163,7 @@ static void UniversalConstructor(void *board, int raceIndex) {
      * pointers and the dynamic objects get no mesh. */
     UniversalPostSetup(board);
     DebugLog("UniversalPostSetup done");
+    Gm_LogSkip("STEPMARK PostSetup done");
 
     /* Diagnostic: verify mesh pointers survived post-setup.
      * UNI_BONK_STORE (0x8620) and UNI_SAW2_OBJ (0x862C) are generic mesh

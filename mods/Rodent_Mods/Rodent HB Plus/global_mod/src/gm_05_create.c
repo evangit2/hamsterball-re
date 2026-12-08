@@ -1757,6 +1757,9 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
  * (fast-path native orig or our mirrors) then logs name + out params. */
 void __thiscall UniversalCreateDynamicObjects(void *board, char *name, void *out1, void *out2, int *s1data) {
     if (!name || !out1 || !out2 || !s1data) return;
+    { static void *cbB = NULL; static int cbN = 0;
+      if (board != cbB) { cbB = board; cbN = 0; }
+      if (cbN < 3) { char cb[96]; wsprintfA(cb, "CREATE #%d name='%.48s' level=%d", cbN, name, GetCurrentLevel(board)); Gm_LogSkip(cb); cbN++; } }
     UniversalCreateDynamicObjectsImpl(board, name, out1, out2, s1data);
     /* SAW out-param capture (ToobDiag channel — DebugLog is off): the
      * native scene routes out2 (render) to the render lists, but the
