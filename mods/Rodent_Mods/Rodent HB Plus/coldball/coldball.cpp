@@ -276,6 +276,23 @@ static void apply_ice(int bb)
     *(unsigned char*)(bb + BALL_EMI_ARM) = 1;
 }
 
+/* 1 = tint+emission still ours. Raw-bit compare, no float math. */
+static int look_intact(int bb)
+{
+    if (!valid_ptr(bb) || IsBadReadPtr((void*)bb, 0xD00)) return 1;
+    if (IsBadReadPtr((void*)(bb + BALL_TINT), 12)) return 1;
+    if (IsBadReadPtr((void*)(bb + BALL_EMI), 12)) return 1;
+    if (*(int*)(bb + BALL_TINT) != 0x3F333333) return 0;      /* 0.70 */
+    if (*(int*)(bb + BALL_TINT + 4) != 0x3F59999A) return 0;  /* 0.85 */
+    if (*(int*)(bb + BALL_TINT + 8) != 0x3F800000) return 0;  /* 1.00 */
+    if (*(int*)(bb + BALL_EMI) != 0x3F19999A) return 0;       /* 0.60 */
+    if (*(int*)(bb + BALL_EMI + 4) != 0x3F59999A) return 0;   /* 0.85 */
+    if (*(int*)(bb + BALL_EMI + 8) != 0x3F800000) return 0;   /* 1.00 */
+    if (IsBadReadPtr((void*)(bb + BALL_EMI_ARM), 1)) return 1;
+    if (*((unsigned char*)(bb + BALL_EMI_ARM)) == 0) return 0;
+    return 1;
+}
+
 /* Spawn via the loader's own CreateBadBall (slot 42) — it owns the native
  * lifecycle (op_new + BadBall_ctor + lists). Signature, verified against
  * BadBall_Update 0x408390: home_distance feeds [0x31C], chase_distance
@@ -505,6 +522,12 @@ static void __thiscall game_update_impl(void*) {
             g_colds[i].live = 0;
             log1("coldball vtable changed slot", i);
             continue;
+        }
+        /* Look re-assert: staggered 1 ball per 60 ticks. Tagged coldballs
+         * only — untagged natives never touched, player never touched. */
+        if ((g_tick + i) % 60 == 0 && !look_intact(bb)) {
+            apply_ice(bb);
+            log1("look re-applied slot", i);
         }
         if (!havePlayer) continue;
 
