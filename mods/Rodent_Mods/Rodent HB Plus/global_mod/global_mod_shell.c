@@ -1136,6 +1136,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
     }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
+    { int ebb = gm_app_board();
+      if (ebb && !GetBoardExt((void *)ebb)) gm_zombie((void *)ebb, "touch"); }
     { /* teardown guard: touches can arrive with dangling scene names
          (freed board memory, garbage bytes). Bail unless short+printable. */
         const unsigned char *bn = (const unsigned char *)b;
@@ -2345,7 +2347,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); /* ext free reverted: teardown HeapFree is suspect; leak reaped by SweepStaleExts */ }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); { int scb = gm_app_board(); void *sex = scb ? GetBoardExt((void *)scb) : NULL; char sl[96]; wsprintfA(sl, "SCENEEND board=0x%X ext=0x%X pair=%d\r\n", (unsigned)scb, (unsigned)sex, gm_pair_on); Gm_LogSkip(sl); } /* ext free reverted: teardown HeapFree is suspect; leak reaped by SweepStaleExts */ }
 static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; }
 
 static void* g_vtable[17] = {

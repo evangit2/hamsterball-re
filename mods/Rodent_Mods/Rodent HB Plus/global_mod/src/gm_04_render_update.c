@@ -113,6 +113,7 @@ void UniversalRenderImpl(void *board, int unk) {
 
     int level = GetCurrentLevel(board);
     void *ext = GetBoardExt(board);
+    if (!ext) gm_zombie(board, "render");
     /* Retired: native scene-render fast path (no native-built boards exist;
      * every content renders below). Glass keeps its presence-gated native
      * pane delegate (N:GLASS flag), which is data-driven, not a build path. */
@@ -770,6 +771,7 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
+    if (!GetBoardExt(board)) gm_zombie(board, "update");
     /* Flag registration (gm_09): first update frame has the final S1
      * table; Step-6's copy is still the loader's transient. One-shot. */
     Pennant_LazyInit(board);
