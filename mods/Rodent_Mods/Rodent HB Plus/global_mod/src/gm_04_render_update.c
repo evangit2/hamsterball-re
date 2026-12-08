@@ -724,7 +724,7 @@ __attribute__((naked)) void UniversalRenderAdaptive(void) {
         "movl %%esp, %%ebp\n\t"
         "pushl %%ecx\n\t"          /* save board */
         "pushl %%edx\n\t"
-        "movl 4(%%ebp), %%eax\n\t" /* return address (was 8 = first stack arg, mis-split the two call sites) */
+        "movl 8(%%ebp), %%eax\n\t" /* gfx-or-garbage signal: heap ptr reads high (2-param), plain-site garbage reads low. Retaddr-based split broke entry-draw (a tail-jmp caller reads low with 2 params). */
         "cmpl $0x46c900, %%eax\n\t"
         "jb   1f\n\t"              /* plain site -> RET 0 path */
         /* 2-param site: fall through, RET 4 path */
