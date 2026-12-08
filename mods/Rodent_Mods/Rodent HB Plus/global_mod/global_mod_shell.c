@@ -2345,7 +2345,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); { int cb = gm_app_board(); if (cb) FreeBoardExt((void *)cb); } }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); /* ext free reverted: teardown HeapFree is suspect; leak reaped by SweepStaleExts */ }
 static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; }
 
 static void* g_vtable[17] = {
