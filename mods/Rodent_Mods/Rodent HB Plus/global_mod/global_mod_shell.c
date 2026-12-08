@@ -751,6 +751,15 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                 hn = wsprintfA(hb, "[up] BTN hb pressed=%d obj=0x%X f4=%d f5=%d\r\n", btnPressed, (unsigned)btnObj, f4, f5);
                 wlog(hb, hn);
             }
+            if (on) {
+                int oo = btnObj && !IsBadReadPtr((void *)btnObj, 0x1100) ? btnObj : gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
+                if (oo && !IsBadReadPtr((void *)(oo + 0x10E4), 2)) {
+                    /* Hold-to-press: native render/timer writes clobber these
+                     * bytes every frame, so re-assert while stood on. */
+                    *(unsigned char *)(oo + 0x10E5) = 1;
+                    btnObj = oo;
+                }
+            }
             if (on && !btnPressed) {
                 int o = gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
                 if (o && !IsBadReadPtr((void *)(o + 0x10E4), 2)) {
