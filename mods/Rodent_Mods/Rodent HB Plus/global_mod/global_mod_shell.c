@@ -694,9 +694,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
     if (board && !*(unsigned char *)(board + 0x874)) {
         static int btnBoard = 0, btnHas = 0, btnPressed = 0;
         static float btnX = 0, btnY = 0, btnZ = 0;
+        static int btnObj = 0, btnTick = 0, btnWasOn = -1;
         void *ext = GetBoardExt((void *)board);
         if (board != btnBoard) {
-            btnBoard = board; btnHas = 0; btnPressed = 0;
+            btnBoard = board; btnHas = 0; btnPressed = 0; btnObj = 0; btnTick = 0; btnWasOn = -1;
             if (ext) {
                 void *mw = NULL;
                 if (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
@@ -709,6 +710,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                         btnHas = 1; btnX = p[0]; btnY = p[1]; btnZ = p[2];
                     }
                 }
+                { char pb[96]; int pn = wsprintfA(pb, "[up] BTN probe board=0x%X has=%d x=%d y=%d z=%d\r\n", (unsigned)board, btnHas, (int)btnX, (int)btnY, (int)btnZ); wlog(pb, pn); }
             }
         }
         if (btnHas && ext) {
@@ -730,6 +732,25 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                     if (dx * dx + dz * dz < 14400.0f && dy > -60.0f && dy < 60.0f) on = 1;
                 }
             }
+            btnTick++;
+            if (on != btnWasOn) {
+                char tb[160]; int tn;
+                int bb = (bc > 0 && bi) ? bi[0] : 0;
+                float bx = 0, by = 0, bz = 0;
+                if (bb && !IsBadReadPtr((void *)bb, 0xD00)) { bx = *(float *)(bb + 0x164); by = *(float *)(bb + 0x168); bz = *(float *)(bb + 0x16C); }
+                tn = wsprintfA(tb, "[up] BTN zone on=%d->%d ball=%d,%d,%d btn=%d,%d,%d\r\n", btnWasOn, on, (int)bx, (int)by, (int)bz, (int)btnX, (int)btnY, (int)btnZ);
+                wlog(tb, tn);
+                btnWasOn = on;
+            }
+            if (btnHas && (btnTick % 900) == 0) {
+                char hb[160]; int hn;
+                int f4 = -1, f5 = -1;
+                if (btnObj && !IsBadReadPtr((void *)btnObj, 0x1100)) {
+                    if (!IsBadReadPtr((void *)(btnObj + 0x10E4), 2)) { f4 = *(unsigned char *)(btnObj + 0x10E4); f5 = *(unsigned char *)(btnObj + 0x10E5); }
+                }
+                hn = wsprintfA(hb, "[up] BTN hb pressed=%d obj=0x%X f4=%d f5=%d\r\n", btnPressed, (unsigned)btnObj, f4, f5);
+                wlog(hb, hn);
+            }
             if (on && !btnPressed) {
                 int o = gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
                 if (o && !IsBadReadPtr((void *)(o + 0x10E4), 2)) {
@@ -738,7 +759,8 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                     /* Native update (0x43DC40) consumes +0x10E5: without it
                      * the press is visual-only and never activates. */
                     *(unsigned char *)(o + 0x10E5) = 1;
-                    { char lb[64]; int n2 = wsprintfA(lb, "[up] BUTTON down\r\n"); wlog(lb, n2); }
+                    btnObj = o;
+                    { char lb[128]; int n2 = wsprintfA(lb, "[up] BUTTON down obj=0x%X y=%d f5=%d\r\n", (unsigned)o, (int)(btnY - 15.0f), (int)*(unsigned char *)(o + 0x10E5)); wlog(lb, n2); }
                 }
                 btnPressed = 1;
             } else if (!on && btnPressed) {
