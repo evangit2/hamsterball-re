@@ -941,25 +941,17 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
     __asm__ __volatile__(
         "movl 0x54(%%esp), %%edi\n\t"
         "movl 0x4(%%edi), %%eax\n\t"
-        "pushal\n\t"
+        "pushl %%eax\n\t"
         "pushfl\n\t"
-        "movl _gm_pair2_idx, %%eax\n\t"
-        "andl $7, %%eax\n\t"
-        "shll $4, %%eax\n\t"
-        "movl $_gm_pair2_ring, %%edx\n\t"
-        "addl %%eax, %%edx\n\t"
-        "movl %%edi, (%%edx)\n\t"
-        "movl $0, 0x4(%%edx)\n\t"
-        "movl $0, 0x8(%%edx)\n\t"
-        "movl _gm_pair2_idx, %%eax\n\t"
-        "incl %%eax\n\t"
-        "movl %%eax, _gm_pair2_idx\n\t"
+        "movl $0xAAAAAAAA, %%eax\n\t"
+        "incl (%%eax)\n\t"
         "popfl\n\t"
-        "popal\n\t"
-        "movl _gm_pair2_back, %%eax\n\t"
-        "jmpl *%%eax\n\t"
+        "movl $0xBBBBBBBB, %%eax\n\t"
+        "xchgl %%eax, (%%esp)\n\t"
+        "ret\n\t"
         ::: "memory");
 }
+int gm_pair2_fires = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
@@ -973,6 +965,15 @@ static void gm_pair2_install(void) {
         return;
     }
     gm_pair2_back = (void *)(t + 7);
+    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fa = -1, fb = -1;
+      for (i = 0; i < 64; i++) {
+          if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
+          if (c[i] == 0xB8 && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
+      }
+      if (fa < 0 || fb < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
+      *(void **)(c + fa) = (void *)&gm_pair2_fires;
+      *(void **)(c + fb) = (void *)(t + 7);
+    }
     if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
     {
         int rel = (char *)&gm_pair2_cave - (char *)(t + 5);
@@ -1050,7 +1051,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[160]; int pn = wsprintfA(pd, "[pair2] b=%s hit=%d p0=0x%X p1=0x%X\r\n", (const char *)b, hit, (unsigned)q0, (unsigned)q1); wlog(pd, pn); }
+          { char pd[160]; int pn = wsprintfA(pd, "[pair2] b=%s hit=%d p0=0x%X p1=0x%X fires=%d\r\n", (const char *)b, hit, (unsigned)q0, (unsigned)q1, gm_pair2_fires); wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
