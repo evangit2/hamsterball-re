@@ -588,7 +588,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         g_installed = 1;
         PatchThread(NULL);
         gm_pair2_install();
-        wlog("[gm] frame installed (trial v2, all families awake, slot29 native)\r\n", 68);
+        wlog("[gm] frame installed (trial v3 wobdiag)\r\n", 68);
     }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
      * get life back before the engine consumes the death. */
@@ -2140,6 +2140,21 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
                     if (da || m8) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
+                    if (!o && gm_throttle(64)) {
+                        char db2[192]; int dn2, si;
+                        dn2 = wsprintfA(db2, "[wob] MISS ball=%d,%d,%d\r\n", (int)bx, (int)by, (int)bz);
+                        wlog(db2, dn2);
+                        for (si = 1; si < 9; si++) {
+                            void *ssl = Gm_DynSlotPtr(ext, 13, si);
+                            if (ssl && !IsBadReadPtr(ssl, 64)) {
+                                int so = ((int *)ssl)[2];
+                                float sx = ((float *)ssl)[3], sy = ((float *)ssl)[4], sz = ((float *)ssl)[5];
+                                float sdx = sx - bx, sdy = sy - by, sdz = sz - bz;
+                                dn2 = wsprintfA(db2, "[wob] slot%d obj=0x%X p=%d,%d,%d d2=%d\r\n", si, (unsigned)so, (int)sx, (int)sy, (int)sz, (int)(sdx*sdx+sdy*sdy+sdz*sdz));
+                                wlog(db2, dn2);
+                            }
+                        }
+                    }
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
                 }
