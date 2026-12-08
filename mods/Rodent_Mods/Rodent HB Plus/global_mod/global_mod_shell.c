@@ -569,12 +569,16 @@ static int gm_nearest_obj(int board, void *ext, int family,
     return best;
 }
 
+static void gm_pair2_install(void);
+static int gm_pair2_lookup(const char *b, int *p0, int *p1);
+
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
     if (!g_api || !g_bus) return;
     if (!g_installed) {
         g_installed = 1;
         PatchThread(NULL);
+        gm_pair2_install();
         wlog("[gm] frame installed (trial v2, all families awake, slot29 native)\r\n", 68);
     }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
@@ -922,6 +926,92 @@ static void gm_snd3d(int app, int devOff, int lb)
     g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
 }
 
+/* ---- pair2: exact touch identity via mid-function tap ----
+ * The loader reports (ball, plane name); the game sees (collObj pair).
+ * Tap sits INSIDE 0x40C5D0 (after its prologue, at +0x1C) where EDI already
+ * holds collObj: p0=[EDI+0], p1=[EDI+4], name=[[EDI+4]+0x864] — all values
+ * the game itself dereferences next, so the reads are as safe as the game.
+ * No calls in the cave (register-only); ring keyed by loader name on lookup.
+ * Record-only phase: resolvers stay nearest until the diag proves p0/p1. */
+int gm_pair2_ring[8 * 4];
+int gm_pair2_idx = 0;
+void *gm_pair2_back = 0;
+int gm_pair2_on = 0;
+__attribute__((naked)) static void gm_pair2_cave(void) {
+    __asm__ __volatile__(
+        "movl 0x54(%%esp), %%edi\n\t"
+        "movl 0x4(%%edi), %%eax\n\t"
+        "pushal\n\t"
+        "pushfl\n\t"
+        "movl _gm_pair2_idx, %%eax\n\t"
+        "andl $7, %%eax\n\t"
+        "shll $4, %%eax\n\t"
+        "movl $_gm_pair2_ring, %%edx\n\t"
+        "addl %%eax, %%edx\n\t"
+        "movl (%%edi), %%eax\n\t"
+        "movl %%eax, (%%edx)\n\t"
+        "movl 0x4(%%edi), %%eax\n\t"
+        "movl %%eax, 0x4(%%edx)\n\t"
+        "movl 0x864(%%eax), %%eax\n\t"
+        "movl %%eax, 0x8(%%edx)\n\t"
+        "movl _gm_pair2_idx, %%eax\n\t"
+        "incl %%eax\n\t"
+        "movl %%eax, _gm_pair2_idx\n\t"
+        "popfl\n\t"
+        "popal\n\t"
+        "movl _gm_pair2_back, %%eax\n\t"
+        "jmpl *%%eax\n\t"
+        ::: "memory");
+}
+static void gm_pair2_install(void) {
+    unsigned char *t;
+    unsigned oldP = 0;
+    if (gm_pair2_on || !g_moduleBase) return;
+    t = (unsigned char *)(g_moduleBase + 0xC5EC);
+    if (IsBadReadPtr(t, 8)) return;
+    if (t[0] != 0x8B || t[1] != 0x7C || t[2] != 0x24 || t[3] != 0x54 ||
+        t[4] != 0x8B || t[5] != 0x47 || t[6] != 0x04) {
+        wlog("[pair2] shape mismatch, tap off\r\n", 34);
+        return;
+    }
+    gm_pair2_back = (void *)(t + 7);
+    if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
+    {
+        int rel = (char *)&gm_pair2_cave - (char *)(t + 5);
+        t[0] = 0xE9;
+        *(int *)(t + 1) = rel;
+        t[5] = 0x90; t[6] = 0x90;
+    }
+    VirtualProtect(t, 8, oldP, &oldP);
+    gm_pair2_on = 1;
+    wlog("[pair2] chained mid-function\r\n", 29);
+}
+static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
+    int i;
+    if (!b || !p0 || !p1) return 0;
+    for (i = 0; i < 8; i++) {
+        int slot = (gm_pair2_idx - 1 - i) & 7;
+        char *rn;
+        int bl = 0;
+        while (bl < 64 && b[bl]) bl++;
+        if (bl >= 64) return 0;
+        rn = (char *)gm_pair2_ring[slot * 4 + 2];
+        if (!rn || IsBadReadPtr(rn, 8)) continue;
+        {
+            int rl = 0;
+            while (rl < 64 && rn[rl]) rl++;
+            if (rl >= 64) continue;
+        }
+        if (my_stricmp(rn, b) == 0) {
+            int q0 = gm_pair2_ring[slot * 4];
+            int q1 = gm_pair2_ring[slot * 4 + 1];
+            if (!q0 || !q1 || IsBadReadPtr((void *)q0, 16) || IsBadReadPtr((void *)q1, 16)) continue;
+            *p0 = q0; *p1 = q1; return 1;
+        }
+    }
+    return 0;
+}
+
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
     (void)t;
     gm_throttle_board(gm_app_board());
@@ -953,6 +1043,12 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
         }
     }
+    { int q0 = 0, q1 = 0, hit = 0;
+      if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
+          int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
+          if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
+          { char pd[160]; int pn = wsprintfA(pd, "[pair2] b=%s hit=%d p0=0x%X p1=0x%X\r\n", (const char *)b, hit, (unsigned)q0, (unsigned)q1); wlog(pd, pn); }
+      } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
