@@ -686,105 +686,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             }
             }
             }
-            /* Up TimeButton depress driver: native Up update (dead on universal
-     * boards) sank the button when a ball stood on it. S1-anchored edge
-     * trigger writes the button's Y + the +0x10E4 reposition flag. */
-    {
-    int board = gm_app_board();
-    if (board && !*(unsigned char *)(board + 0x874)) {
-        static int btnBoard = 0, btnHas = 0, btnPressed = 0;
-        static float btnX = 0, btnY = 0, btnZ = 0;
-        static int btnObj = 0, btnTick = 0, btnWasOn = -1;
-        void *ext = GetBoardExt((void *)board);
-        if (board != btnBoard) {
-            btnBoard = board; btnHas = 0; btnPressed = 0; btnObj = 0; btnTick = 0; btnWasOn = -1;
-            if (ext) {
-                void *mw = NULL;
-                if (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
-                    mw = *(void **)(board + BOARD_MESHWORLD);
-                    if (!mw || IsBadReadPtr(mw, 0x500)) mw = NULL;
-                }
-                if (mw) {
-                    float p[3];
-                    if (FindS1Position(mw, "TIMEBUTTON", p)) {
-                        btnHas = 1; btnX = p[0]; btnY = p[1]; btnZ = p[2];
-                    }
-                }
-                { char pb[96]; int pn = wsprintfA(pb, "[up] BTN probe board=0x%X has=%d x=%d y=%d z=%d\r\n", (unsigned)board, btnHas, (int)btnX, (int)btnY, (int)btnZ); wlog(pb, pn); }
-            }
-        }
-        if (btnHas && ext) {
-            int bc = 0, *bi = NULL, k, on = 0;
-            if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
-                bc = *(int *)(board + 0x29D4 + 4);
-                if (bc >= 1 && bc <= 4) {
-                    bi = *(int **)(board + 0x29D4 + 0x40C);
-                    if (!bi || IsBadReadPtr(bi, (unsigned)bc * 4)) { bc = 0; bi = NULL; }
-                } else { bc = 0; }
-            }
-            for (k = 0; k < bc && !on; k++) {
-                int b = bi[k];
-                if (!b || IsBadReadPtr((void *)b, 0xD00)) continue;
-                {
-                    float dx = *(float *)(b + 0x164) - btnX;
-                    float dy = *(float *)(b + 0x168) - btnY;
-                    float dz = *(float *)(b + 0x16C) - btnZ;
-                    if (dx * dx + dz * dz < 14400.0f && dy > -60.0f && dy < 60.0f) on = 1;
-                }
-            }
-            btnTick++;
-            if (on != btnWasOn) {
-                char tb[160]; int tn;
-                int bb = (bc > 0 && bi) ? bi[0] : 0;
-                float bx = 0, by = 0, bz = 0;
-                if (bb && !IsBadReadPtr((void *)bb, 0xD00)) { bx = *(float *)(bb + 0x164); by = *(float *)(bb + 0x168); bz = *(float *)(bb + 0x16C); }
-                tn = wsprintfA(tb, "[up] BTN zone on=%d->%d ball=%d,%d,%d btn=%d,%d,%d\r\n", btnWasOn, on, (int)bx, (int)by, (int)bz, (int)btnX, (int)btnY, (int)btnZ);
-                wlog(tb, tn);
-                btnWasOn = on;
-            }
-            if (btnHas && (btnTick % 900) == 0) {
-                char hb[160]; int hn;
-                int f4 = -1, f5 = -1;
-                if (btnObj && !IsBadReadPtr((void *)btnObj, 0x1100)) {
-                    if (!IsBadReadPtr((void *)(btnObj + 0x10E4), 2)) { f4 = *(unsigned char *)(btnObj + 0x10E4); f5 = *(unsigned char *)(btnObj + 0x10E5); }
-                }
-                hn = wsprintfA(hb, "[up] BTN hb pressed=%d obj=0x%X f4=%d f5=%d\r\n", btnPressed, (unsigned)btnObj, f4, f5);
-                wlog(hb, hn);
-            }
-            if (on) {
-                int oo = btnObj && !IsBadReadPtr((void *)btnObj, 0x1100) ? btnObj : gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
-                if (oo && !IsBadReadPtr((void *)(oo + 0x10E4), 2)) {
-                    /* Hold-to-press: native render/timer writes clobber these
-                     * bytes every frame, so re-assert while stood on. */
-                    *(unsigned char *)(oo + 0x10E5) = 1;
-                    btnObj = oo;
-                }
-            }
-            if (on && !btnPressed) {
-                int o = gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
-                if (o && !IsBadReadPtr((void *)(o + 0x10E4), 2)) {
-                    *(float *)(o + 0x10D8) = btnY - 15.0f;
-                    *(unsigned char *)(o + 0x10E4) = 1;
-                    /* Native update (0x43DC40) consumes +0x10E5: without it
-                     * the press is visual-only and never activates. */
-                    *(unsigned char *)(o + 0x10E5) = 1;
-                    btnObj = o;
-                    { char lb[128]; int n2 = wsprintfA(lb, "[up] BUTTON down obj=0x%X y=%d f5=%d\r\n", (unsigned)o, (int)(btnY - 15.0f), (int)*(unsigned char *)(o + 0x10E5)); wlog(lb, n2); }
-                }
-                btnPressed = 1;
-            } else if (!on && btnPressed) {
-                int o = gm_nearest_obj(board, ext, 15, btnX, btnY, btnZ, 200.0f);
-                if (o && !IsBadReadPtr((void *)(o + 0x10E4), 1)) {
-                    *(float *)(o + 0x10D8) = btnY;
-                    *(unsigned char *)(o + 0x10E4) = 1;
-                    { char lb[64]; int n2 = wsprintfA(lb, "[up] BUTTON up\r\n"); wlog(lb, n2); }
-                }
-                btnPressed = 0;
-            }
-        }
-    }
-    }
-    /* (Dizzy swirl ride intentionally native: verified working 2026-12-07.) */
+            /* (Dizzy swirl ride intentionally native: verified working 2026-12-07.) */
     /* Sky one-shots: pillar mesh fill + magnifier state (per board). */
             {
             int board = gm_app_board();
@@ -2143,6 +2045,26 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_EXTRATIME)) && my_stricmp(nm, "N:EXTRATIME") == 0) {
                     if (board != g_extimeBoard) { g_extimeBoard = board; g_extimeDone = 0; }
+                    if (g_extimeDone) { char db[64]; int dn = wsprintfA(db, "[up] EXTRATIME blocked(done)\r\n"); wlog(db, dn); }
+                    /* Vanilla = UpRaceCollisionEvents 0x411AF2: touch resolves
+                     * the button via the pair (*(sceneObj+0x47C)); when the
+                     * pair arrives empty gm_06 skips silently, so resolve here
+                     * via the TIMEBUTTON S1 anchor (proven = DYNCREATE obj)
+                     * and run the real press + award. The +0x10E4 gate keeps
+                     * this from double-firing when gm_06 already ran. */
+                    if (!g_extimeDone && board && ext && g_RotatorTriggerSound) {
+                        float bp[3];
+                        void *bmw = (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) ? *(void **)(board + BOARD_MESHWORLD) : NULL;
+                        if (bmw && !IsBadReadPtr(bmw, 0x500) && FindS1Position(bmw, "TIMEBUTTON", bp)) {
+                            int bo = gm_nearest_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f);
+                            if (bo && !IsBadReadPtr((void *)bo, 0x1100) && *(char *)(bo + 0x10E4) == 0) {
+                                char fb[96]; int fn2;
+                                g_RotatorTriggerSound((void *)bo);
+                                fn2 = wsprintfA(fb, "[up] EXTRATIME press obj=0x%X\r\n", (unsigned)bo);
+                                wlog(fb, fn2);
+                            }
+                        }
+                    }
                     if (!g_extimeDone && app) {
                         int gameMode = IsBadReadPtr((void *)(app + 0x220), 4) ? 0 : *(int *)(app + 0x220);
                         int pidxA = *(int *)(lb + 0x18);

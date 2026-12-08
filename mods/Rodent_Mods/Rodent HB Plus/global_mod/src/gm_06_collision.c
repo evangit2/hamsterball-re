@@ -726,7 +726,10 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             g_PendulumPlayCollisionSound((void *)meshObj, (int)ball);
     }
 
-    /* ── Up: N:EXTRATIME ── */
+    /* ── Up: N:EXTRATIME ── vanilla = UpRaceCollisionEvents 0x411AF2:
+     * touch -> Rotator_TriggerSound(linked obj: sink 20 + flags + sound)
+     * -> +500 + popup. meshObj is *(sceneObj+0x47C); when the pair arrives
+     * empty, fall back to the S1-anchored nearest (proven = DYNCREATE obj). */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_EXTRATIME)) && my_stricmp(name, "N:EXTRATIME") == 0) {
         if (meshObj && *(char *)(meshObj + 0x10E4) == 0) {
             if (g_RotatorTriggerSound) g_RotatorTriggerSound(meshObj);
