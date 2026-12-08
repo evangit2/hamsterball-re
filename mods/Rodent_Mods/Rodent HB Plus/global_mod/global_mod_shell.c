@@ -597,9 +597,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             g_reviveBoard = 0;
         }
     }
-    /* Toob branch S1-proximity driver (both forks): stock Toob carries no
-     * E:BRANCH S6 quads, so touches never arrive and only the (B) AABB path
-     * exists. Drive (A) and (B) from the S1 POS positions directly.
+    /* Toob branch S1-proximity driver (both forks): the E:BRANCH(B) S6
+     * quad lives in a sub-mesh, so touches do arrive and the gm_06 touch
+     * path handles them by hash. This driver covers stock-geometry gaps
+     * (and customs without quads): drive (A)/(B) from S1 POS positions.
      * Edge-trigger per ball (0x2CD bits 1/2), re-arm on exit. */
     {
     int board = gm_app_board();
@@ -2123,7 +2124,9 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
+                    /* Vanilla gate is ball+0x1DA (WobblyCollisionEvents 0x40F9A0);
+                     * the old ball+0x768 gate is a mod-managed Odd-latch field. */
+                    if (*(char *)((char *)lb + 0x1DA)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 300.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13));
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
@@ -2132,7 +2135,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
+                    if (*(char *)((char *)lb + 0x1DA)) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13));
                     wlog(lb2, n2);
                     if (o && g_WavyActivate) g_WavyActivate((void *)o, (void *)lb);
