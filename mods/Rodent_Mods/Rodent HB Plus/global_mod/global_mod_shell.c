@@ -230,6 +230,8 @@ static void gm_pair_commit(int ball, int p0, int p1, const char *nm)
 static void gm_pair_install(void)
 {
     unsigned char *t = (unsigned char *)0x40C5D0;
+    (void)t;
+    return; /* BISECT: pair hook disabled (finish-crash hunt) */
     static int skipLogged = 0;
     if (gm_pair_on) return;
     gm_pair_emit();
@@ -1087,7 +1089,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 wlog(lb, n2);
             }
             /* pair diag (removable): instance pointers per first-seen name. */
-            {
+            if (gm_pair_on) {
                 static int prBoard = 0;
                 static unsigned prSeen[64];
                 unsigned ph = 0;
