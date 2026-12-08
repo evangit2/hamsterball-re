@@ -1123,8 +1123,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             wsprintfA(pl, "[pair] %s p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)xp0, (unsigned)xp1);
                         wlog(pl, pn);
                     } else {
-                        char pl[96]; int pn =
-                            wsprintfA(pl, "[pair] %s no-record\r\n", (const char *)b);
+                        int nb = gm_pair_ring[(gm_pair_idx - 1) & 7].ball;
+                        const char *nnm = gm_pair_ring[(gm_pair_idx - 1) & 7].name;
+                        char pl[128]; int pn =
+                            wsprintfA(pl, "[pair] %s no-record a=0x%X b=0x%X new=0x%X/0x%X\r\n",
+                                (const char *)b, (unsigned)a, (unsigned)b, (unsigned)nb, (unsigned)nnm);
                         wlog(pl, pn);
                     }
                 }
@@ -2175,6 +2178,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int axis = *(int *)((char *)lb + 0x748);
                     int grav = (*(unsigned char *)((char *)ext + COLL_FLAG_GRAVITY)) ? 1 : 0;
                     { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIT ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
+                    /* Compensation writes run ONLY under custom gravity.
+                     * On stock-gravity boards native LIMIT is authoritative;
+                     * touching ball state there poisoned teardown (Remove
+                     * Object crash class, Warm-Up repro). Diag stays. */
+                    if (grav) {
                     if (axis == 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
@@ -2186,11 +2194,12 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     /* Wrong-gravity false kill: native kills ungated and we
                      * can't veto it — clear immediately (pre-engine case)
                      * and arm the latch (post-engine case). */
-                    if (grav && axis != 0) {
+                    if (axis != 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 1;
                         *(unsigned char *)((char *)lb + 0x2E9) = 0;
                         g_reviveBoard = board;
                         g_reviveBall = lb;
+                    }
                     }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_EXTRATIME)) && my_stricmp(nm, "N:EXTRATIME") == 0) {
