@@ -932,7 +932,8 @@ static void gm_pair2_install(void) {
       if (!VirtualProtect(c, 128, PAGE_EXECUTE_READWRITE, &oldC)) return;
       for (i = 0; i < 64; i++) {
           if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
-          if (c[i] == 0xB8 && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
+          /* BBBB lives in EDX: opcode is 0xBA, not 0xB8 (B8+rd). That one-byte slip is why the tap never chained. */
+          if (c[i] == 0xBA && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
           if (c[i] == 0xB8 && c[i+1] == 0xCC && c[i+2] == 0xCC && c[i+3] == 0xCC && c[i+4] == 0xCC) fc = i + 1;
       }
       if (fa < 0 || fb < 0 || fc < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
