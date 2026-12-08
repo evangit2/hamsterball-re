@@ -494,7 +494,15 @@ static int gm_nearest_obj(int board, void *ext, int family,
                             else if (kk < 10) { nm2[bl] = (char)('0' + kk); nm2[bl + 1] = 0; }
                             else { nm2[bl] = (char)('0' + kk / 10); nm2[bl + 1] = (char)('0' + kk % 10); nm2[bl + 2] = 0; }
                             if (kk == 0) continue;
-                            if (!FindS1Position(mw, nm2, pp)) continue;
+                            if (!FindS1Position(mw, nm2, pp)) {
+                                /* zero-padded twins: S1s named BASE01..BASE09
+                                 * never match BASE1..BASE9 (exact compare). */
+                                if (kk < 1 || kk > 9) continue;
+                                nm2[bl] = '0'; nm2[bl + 1] = (char)('0' + kk);
+                                nm2[bl + 2] = 0;
+                                if (!FindS1Position(mw, nm2, pp)) continue;
+                            }
+                            if (anN >= 64) continue;
                             anPos[anN * 3] = pp[0];
                             anPos[anN * 3 + 1] = pp[1];
                             anPos[anN * 3 + 2] = pp[2];
