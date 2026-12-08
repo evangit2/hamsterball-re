@@ -955,6 +955,8 @@ static void Ui_RestoreCall(DWORD site, const char *tag) {
 }
 
 void Ui_InstallBannerHooks(void) {
+    Gm_LogSkip("BANNERHOOKS DISABLED (menu-crash hunt; all TT/menu/font hooks off)");
+    return;
     Ui_PatchCall(0x41B76C, Hook_BannerLine, "banner-line");
     Ui_PatchCall(0x41B7E0, Hook_BannerTitle, "banner-title");
     Ui_PatchCall(0x451410, Hook_MenuName, "menu-name");
