@@ -1,0 +1,53 @@
+Proposal: expose the collision pair to HB+ mods (fixes finish-crash class)
+========================================================================
+Repo: nick-cothran/Hamsterball-Plus (main branch, verified 2026-12-07)
+File: Hooks.cpp, function Hooked_CollisionCheck (~line 711)
+
+What the hook has today
+-----------------------
+void __fastcall Hooked_CollisionCheck(void* this_ptr, void* edx_dummy,
+                                      Ball* colliding_ball, int* param_1) {
+    BaseCollideCheck(this_ptr, colliding_ball, param_1);
+    char* eventPlaneID = (*(char**)(param_1[1] + 0x864));   // name only
+    for (HamsterballAPI* mod : g_loadedMods) {
+        if (mod) mod->onEventPlaneCollide(colliding_ball, eventPlaneID);
+    }
+    Original_CollisionCheck(this_ptr, colliding_ball, param_1);
+}
+
+param_1[0] = entity / MeshBuffer-side pointer (collObj[0])
+param_1[1] = scene object pointer (collObj[4], +0x864 = name)
+Only the NAME survives. The two identity pointers are dropped, so mods
+that need "WHICH instance" (multi-instance levels: wobbly platforms,
+trapdoors, maces) must guess by proximity.
+
+Why mods can't just grab it themselves
+--------------------------------------
+Chaining a second detour in front of 0x40C5D0 (record-then-tailjump,
+zero host bytes touched, verify-or-skip) CRASHES the game at race
+finish (Warm-Up N:GOAL -> results, AV at game 0x40BEE8, ball-list
+append). Bisect-proven: hook installed = crash, hook absent = clean,
+same DLL otherwise. A client-side second hook on the dispatch path is
+not safe; the pair must come from the host itself.
+
+Proposed host change (3 lines + accessor)
+----------------------------------------
+1. Hooks.cpp file scope:
+     int g_lastCollP0 = 0, g_lastCollP1 = 0;   // set per touch, game thread
+2. In Hooked_CollisionCheck, after eventPlaneID is read:
+       g_lastCollP0 = param_1[0];
+       g_lastCollP1 = param_1[1];
+3. Expose to mods, whichever fits the API best:
+     a) new HamsterballAPI method, e.g.
+          virtual void GetLastCollisionPair(int* p0, int* p1);
+        (default impl writes 0,0; host override writes the globals), or
+     b) two exported host globals the loader forwards through
+        local_mods.dll the same way onEventPlaneCollide is forwarded.
+
+Mod-side use (already written, dormant): match the pair against the
+candidate instance list (item == p0 || item == p1) = vanilla-exact
+identity, zero geometry guessing. Falls back to proximity when the
+pair is 0 (old loaders).
+
+Offer: happy to test any build with this on a real box and report back
+with logs. Contact via RodentRacer.
