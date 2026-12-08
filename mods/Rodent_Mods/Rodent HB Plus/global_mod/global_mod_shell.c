@@ -917,6 +917,11 @@ int gm_pair2_fires = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
+    /* BISECT 2026-12-09: tap suspected in touch crashes (NODIZZY /
+     * SQUAREWOBBLY, both Update-phase, both tap-live). Forced off while
+     * the wobbly resolve (drawer + GameLevel window, proven in-log) is
+     * tested alone. Remove this line to re-arm. */
+    { wlog("[pair2] tap held off (bisect)\r\n", 32); return; }
     if (gm_pair2_on || !g_moduleBase) return;
     t = (unsigned char *)(g_moduleBase + 0xC5EC);
     if (IsBadReadPtr(t, 8)) return;
