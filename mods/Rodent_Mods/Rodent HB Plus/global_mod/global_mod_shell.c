@@ -1106,6 +1106,18 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
     }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
+    { /* teardown guard: touches can arrive with dangling scene names
+         (freed board memory, garbage bytes). Bail unless short+printable. */
+        const unsigned char *bn = (const unsigned char *)b;
+        int bi, ok = 0;
+        if (IsBadReadPtr((void *)bn, 48)) return;
+        for (bi = 0; bi < 48; bi++) {
+            unsigned char ch = bn[bi];
+            if (ch == 0) { ok = 1; break; }
+            if (ch < 32 || ch > 126) return;
+        }
+        if (!ok) return;
+    }
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
      * on replica boards, so the loader's touch report drives Launch here —
      * same block as gm_06, fed by the report instead of the inline path). */
