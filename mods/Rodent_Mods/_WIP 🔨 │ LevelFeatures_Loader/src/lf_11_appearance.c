@@ -23,19 +23,21 @@
 #endif
 
 /* Ice preset, IEEE 754 bits (memcpy, never int-cast):
- *   tint     (0.70, 0.85, 1.00) pale ice blue
- *   emission (0.60, 0.85, 1.00) cold-blue glow, +0xC80 armed */
+ *   tint     (1.00, 1.00, 1.00) neutral white, no blue
+ *   emission (0.00, 0.00, 0.00) glow off, +0xC80 disarmed
+ * Ghost protocol: with the clear texture + zero material alpha the
+ * ball contributes nothing and vanishes. */
 static void Ball_ApplyIceAppearance(DWORD bb) {
     float f;
     if (!bb || IsBadReadPtr((void *)bb, 0xD00)) return;
     if ((*(BYTE *)(bb + 0x2CD)) & ICE_APPEAR_TAG) return;
-    f = 0.70f; memcpy((void *)(bb + 0x2AC), &f, sizeof(float));
-    f = 0.85f; memcpy((void *)(bb + 0x2B0), &f, sizeof(float));
+    f = 1.00f; memcpy((void *)(bb + 0x2AC), &f, sizeof(float));
+    f = 1.00f; memcpy((void *)(bb + 0x2B0), &f, sizeof(float));
     f = 1.00f; memcpy((void *)(bb + 0x2B4), &f, sizeof(float));
-    f = 0.60f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
-    f = 0.85f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
-    f = 1.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
-    *(BYTE *)(bb + 0xC80) = 1;
+    f = 0.00f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
+    f = 0.00f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
+    f = 0.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
+    *(BYTE *)(bb + 0xC80) = 0;
     *(BYTE *)(bb + 0x2CD) |= (BYTE)ICE_APPEAR_TAG;
 }
 
@@ -85,7 +87,7 @@ static void Feature_IceBalls(void *board, int level) {
  */
 
 #define ICEBALL_TEX_NAME "iceball"
-#define ICE_DIFFUSE_ALPHA 0.55f
+#define ICE_DIFFUSE_ALPHA 0.0f
 
 void ImpDiag(const char *msg);
 void IceUnlistObject(void);
@@ -93,6 +95,7 @@ static int g_iceProbe1 = 0, g_iceProbe2 = 0, g_iceProbe3 = 0, g_iceProbe4 = 0;
 
 static DWORD g_iceTexObj = 0;          /* ice texture object (manager-owned) */
 static int g_iceListed = 0;             /* 1 while obj is in mgr list */
+static DWORD g_iceMyDev = 0;   /* dev resolved in slot-2 hook, for compare */
 static DWORD g_iceMgr = 0;             /* manager it came from (device at +0x154) */
 static int g_iceSwapCount = 0;         /* submats redirected (restore pending) */
 static DWORD g_iceSwapMats[8];        /* mat ptrs currently redirected */
@@ -132,13 +135,10 @@ void BallRenderIceLogic(DWORD ball) {
     if (g_iceSwapCount) {
         void *dev = NULL;
         IceForceRestore();
-        if (dev && !IsBadReadPtr(dev, 8)) {
-            /* DIAG-NEUTER: restore RS calls (same killer slot as set).
-            IceSetRS_t srs =
-                (IceSetRS_t)(*(DWORD *)*(DWORD *)dev + 0xC8);
-            srs(dev, 27, 0);
-            srs(dev, 19, 2);
-            srs(dev, 20, 1); */
+        if (g_iceMyDev && !IsBadReadPtr((void *)g_iceMyDev, 8))
+            dev = (void *)g_iceMyDev;
+        if (dev) {
+            /* BISECT-2: restore nothing here (nothing set here anymore). */
             (void)dev;
         }
     }
@@ -188,6 +188,7 @@ void BallRenderIceLogic(DWORD ball) {
                 if (!gfx || IsBadReadPtr((void *)gfx, 0x800)) return;
                 dev = *(void **)((char *)gfx + 0x154);
                 if (!dev || IsBadReadPtr(dev, 8)) return;
+                g_iceMyDev = (DWORD)dev;  /* ground-truth compare for probe */
                 if (!g_iceProbe2) { g_iceProbe2 = 1; ImpDiag("ICE probe2: mgr/dev resolve ok"); }
                 if (g_iceTexObj && IsBadReadPtr((void *)g_iceTexObj, 0x24))
                     g_iceTexObj = 0;  /* manager flushed it: reload */
@@ -208,11 +209,12 @@ void BallRenderIceLogic(DWORD ball) {
                     g_iceMgr = mgr;
                 }
                 g_iceMgr = mgr;
-                grs = (IceGetRS_t)(*(DWORD *)*(DWORD *)dev + 0xCC);
-                srs = (IceSetRS_t)(*(DWORD *)*(DWORD *)dev + 0xC8);
-                /* DIAG-NEUTER: srs(dev, 27, 1);
-                srs(dev, 19, 5);
-                srs(dev, 20, 6); */
+                grs = (IceGetRS_t)(*(DWORD *)(*(DWORD *)dev + 0xCC));
+                srs = (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev + 0xC8));
+                /* BISECT-2: the srs(27,1) call crashes at slot-2 entry even
+                 * though byte-identical to native. Context (pre-draw vs
+                 * mid-draw) is the remaining variable: set it from the
+                 * ApplyMat probe instead, in native call context. */
                 if (!g_iceProbe4) { ImpDiag("ICE probe3c: render states set"); }
             }
             g_iceSwapMats[k] = mat;
@@ -339,6 +341,158 @@ void IceUnlistObject(void) {
         }
     }
     g_iceListed = 0;
+}
+
+/* Ground-truth device probe: what device does the NATIVE ApplyMat path
+ * actually use? Read-only: logs native dev + its slot-50 target once,
+ * plus whether our ice mat passes through here. No device calls. */
+static int g_iceAMProbe = 0;
+static int g_iceABE = 0;   /* 1 while blend left enabled for ice draw */
+void ApplyMatProbe(DWORD gfx, DWORD mat) {
+    if (!gfx || IsBadReadPtr((void *)gfx, 0x800)) return;
+    if (g_iceMyDev && !g_iceAMProbe) {
+        DWORD dev;
+        g_iceAMProbe = 1;
+        if (IsBadReadPtr((void *)(gfx + 0x154), 4)) {
+            ImpDiag("ICE applymat: gfx+0x154 unreadable");
+            return;
+        }
+        dev = *(DWORD *)(gfx + 0x154);
+        if (!dev || IsBadReadPtr((void *)dev, 8)) {
+            ImpDiag("ICE applymat: native dev unreadable");
+            return;
+        }
+        {
+            char txb[128];
+            DWORD myvt = 0, natvt = 0;
+            if (!IsBadReadPtr((void *)g_iceMyDev, 8))
+                myvt = *(DWORD *)g_iceMyDev;
+            natvt = *(DWORD *)dev;
+            wsprintfA(txb, "ICE applymat: mydev=0x%08X natdev=0x%08X myvt=0x%08X natvt=0x%08X",
+                g_iceMyDev, dev, myvt, natvt);
+            ImpDiag(txb);
+            if (!IsBadReadPtr((void *)dev, 0xCC)) {
+                DWORD mysrs = myvt ? *(DWORD *)(myvt + 0xC8) : 0;
+                DWORD natsrs = *(DWORD *)(natvt + 0xC8);
+                wsprintfA(txb, "ICE applymat: mysrs=0x%08X natsrs=0x%08X",
+                    mysrs, natsrs);
+                ImpDiag(txb);
+            }
+        }
+    }
+    {
+        int isIce = (mat && !IsBadReadPtr((void *)mat, 0x50) &&
+                     g_iceTexObj && *(DWORD *)(mat + 0x48) == g_iceTexObj);
+        if (isIce) {
+            /* Pointer bug fixed (single-deref): set full blend for the
+             * ice draw. Native else-branch never touches 0x1b, survives. */
+            if (!IsBadReadPtr((void *)(gfx + 0x154), 4)) {
+                DWORD dev2 = *(DWORD *)(gfx + 0x154);
+                if (dev2 && !IsBadReadPtr((void *)dev2, 8)) {
+                    IceSetRS_t srs2 =
+                        (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev2 + 0xC8));
+                    srs2((void *)dev2, 27, 1);
+                    srs2((void *)dev2, 19, 5);
+                    srs2((void *)dev2, 20, 6);
+                    g_iceABE = 1;
+                    if (g_iceAMProbe == 1) {
+                        g_iceAMProbe = 2;
+                        ImpDiag("ICE applymat: blend set at ApplyMat");
+                    }
+                }
+            }
+        } else if (g_iceABE) {
+            /* Next non-ice draw: restore opaque so only the ball blends. */
+            if (!IsBadReadPtr((void *)(gfx + 0x154), 4)) {
+                DWORD dev2 = *(DWORD *)(gfx + 0x154);
+                if (dev2 && !IsBadReadPtr((void *)dev2, 8)) {
+                    IceSetRS_t srs2 =
+                        (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev2 + 0xC8));
+                    srs2((void *)dev2, 27, 0);
+                    srs2((void *)dev2, 19, 2);
+                    srs2((void *)dev2, 20, 1);
+                    g_iceABE = 0;
+                }
+            }
+        }
+    }
+}
+
+static unsigned char *g_iceAMTramp = NULL;
+
+__attribute__((naked)) static void Hook_ApplyMatProbe(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl 36(%%esp)\n\t"      /* mat arg: [ESP0+4] -> [ESP+36] */
+        "pushl %%ecx\n\t"          /* gfx (ApplyMat ECX) */
+        "call  _ApplyMatProbe\n\t"
+        "addl  $8, %%esp\n\t"
+        "popal\n\t"
+        "jmpl  *_g_iceAMTramp\n\t"
+        ::: "memory"
+    );
+}
+
+/* Must be non-static: called from lf_08 PatchThread. */
+void InstallApplyMatProbe(void) {
+    DWORD targetAddr = g_moduleBase + 0x00055110;
+    unsigned char *orig = (unsigned char *)targetAddr;
+    /* want5: PUSH EBX, PUSH ESI, MOV ESI,ECX, PUSH EDI */
+    static const unsigned char want5[5] = { 0x53,0x56,0x8B,0xF1,0x57 };
+    int i;
+    DWORD oldProtect;
+    if (g_iceAMTramp) return;
+    for (i = 0; i < 5; i++) if (orig[i] != want5[i]) {
+        DebugLog("ApplyMatProbe: prologue mismatch, skipping");
+        return;
+    }
+    g_iceAMTramp = VirtualAlloc(NULL, 24,
+                        MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_iceAMTramp) return;
+    memcpy(g_iceAMTramp, orig, 5);
+    g_iceAMTramp[5] = 0xE9;  /* JMP back to original+5 */
+    *(DWORD *)(g_iceAMTramp + 6) =
+        (targetAddr + 5) - ((DWORD)g_iceAMTramp + 10);
+    if (!VirtualProtect(orig, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        VirtualFree(g_iceAMTramp, 0, MEM_RELEASE);
+        g_iceAMTramp = NULL;
+        return;
+    }
+    orig[0] = 0xE9;
+    *(DWORD *)(orig + 1) = (DWORD)&Hook_ApplyMatProbe - (targetAddr + 5);
+    VirtualProtect(orig, 5, oldProtect, &oldProtect);
+    FlushInstructionCache(GetCurrentProcess(), orig, 5);
+    DebugLog("ApplyMatProbe: installed at ApplyMat");
+}
+
+/* Must be non-static: called from lf_08 RestoreAllHooks. */
+void RestoreApplyMatProbe(void) {
+    if (!g_moduleBase) goto amfree;
+    {
+        unsigned char *orig = (unsigned char *)(g_moduleBase + 0x00055110);
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(orig, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+            goto amfree;
+        if (IsBadReadPtr(orig, 5)) goto amfree;
+        if (orig[0] == 0xE9) {
+            DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+            if (cur == (DWORD)&Hook_ApplyMatProbe) {
+                static const unsigned char orig5[5] =
+                    { 0x53,0x56,0x8B,0xF1,0x57 };
+                DWORD oldProtect;
+                if (VirtualProtect(orig, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                    memcpy(orig, orig5, 5);
+                    VirtualProtect(orig, 5, oldProtect, &oldProtect);
+                    FlushInstructionCache(GetCurrentProcess(), orig, 5);
+                }
+            }
+        }
+    }
+amfree:
+    if (g_iceAMTramp) {
+        VirtualFree(g_iceAMTramp, 0, MEM_RELEASE);
+        g_iceAMTramp = NULL;
+    }
 }
 
 /* Quit-dialog entry: restore mats while the board is alive, then unlist
