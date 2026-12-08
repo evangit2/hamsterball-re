@@ -11,8 +11,6 @@ void InstallBallRenderIceHook(void);
 void RestoreBallRenderIceHook(void);
 void InstallQuitIceHook(void);
 void RestoreQuitIceHook(void);
-void InstallApplyMatProbe(void);
-void RestoreApplyMatProbe(void);
 static void UniversalConstructor(void *board, int raceIndex) {
     void* ext = EnsureBoardExt(board);
     char buf[256];
@@ -1169,8 +1167,6 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     DebugLog("InstallBallRenderIceHook done");
     InstallQuitIceHook();
     DebugLog("InstallQuitIceHook done");
-    InstallApplyMatProbe();
-    DebugLog("InstallApplyMatProbe done");
     InstallVtablePatches();
     DebugLog("InstallVtablePatches done");
     InstallHook();
@@ -1344,7 +1340,6 @@ static void RestoreAllHooks(void) {
     RestoreFlagRenderHook();
     RestoreBallRenderIceHook();
     RestoreQuitIceHook();
-    RestoreApplyMatProbe();
     RestoreBoardCtorHooks();
     RestoreAllocSizes();
     /* Drop ext bindings (heap dies with the process; tidy for FreeLibrary). */
