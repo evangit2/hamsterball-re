@@ -724,7 +724,7 @@ __attribute__((naked)) void UniversalRenderAdaptive(void) {
         "movl %%esp, %%ebp\n\t"
         "pushl %%ecx\n\t"          /* save board */
         "pushl %%edx\n\t"
-        "movl 8(%%ebp), %%eax\n\t" /* return address */
+        "movl 4(%%ebp), %%eax\n\t" /* return address (was 8 = first stack arg, mis-split the two call sites) */
         "cmpl $0x46c900, %%eax\n\t"
         "jb   1f\n\t"              /* plain site -> RET 0 path */
         /* 2-param site: fall through, RET 4 path */
