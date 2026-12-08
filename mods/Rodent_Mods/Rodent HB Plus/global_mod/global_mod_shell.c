@@ -177,6 +177,7 @@ static int gm_pair_tick = 0;
 struct GmPairEnt { int ball, p0, p1; const char *name; };
 static struct GmPairEnt gm_pair_ring[8];
 static int gm_pair_idx = 0;
+static int gm_pair_fires = 0;
 static int gm_pair_b = 0, gm_pair_p0 = 0, gm_pair_p1 = 0, gm_pair_nm = 0;
 static void gm_pair_commit(int ball, int p0, int p1, const char *nm);
 static void gm_pair_emit(void)
@@ -201,6 +202,7 @@ static void gm_pair_emit(void)
     *c++ = 0x8B; *c++ = 0x80; *(int *)c = 0x864; c += 4;     /* mov eax,[eax+0x864] (name) */
     *c++ = 0x89; *c++ = 0x50; *c++ = 0x0C;                   /* mov [edx+12],eax */
     *c++ = 0xFF; *c++ = 0x05; *(int **)c = &gm_pair_idx; c += 4; /* incl [IDX] */
+    *c++ = 0xFF; *c++ = 0x05; *(int **)c = &gm_pair_fires; c += 4; /* incl [FIRES] */
     *c++ = 0x9D; *c++ = 0x61;                                 /* popfd; popad */
     *c++ = 0xFF; *c++ = 0x25; *(int **)c = &gm_pair_next; c += 4; /* jmp [NEXT] */
     if ((c - gm_pair_cave) > 120) { gm_pair_cave[0] = 0x00; return; }
@@ -249,6 +251,27 @@ static void gm_pair_install(void)
         FlushInstructionCache((void *)-1, t, 8);
         gm_pair_on = 1;
         { char lb[64]; int n = wsprintfA(lb, "[pair] chained host=0x%X\r\n", (unsigned)his); wlog(lb, n); }
+    }
+}
+/* release the chain at board teardown: entry must still be ours. */
+static void gm_pair_uninstall(void)
+{
+    unsigned char *t = (unsigned char *)0x40C5D0;
+    if (!gm_pair_on) return;
+    gm_pair_on = 0;
+    if (t[0] == 0xE9 && (void *)(t + 5 + *(int *)(t + 1)) == (void *)gm_pair_cave) {
+        void *his = (void *)gm_pair_next;
+        DWORD old = 0;
+        if (!his) return;
+        if (!VirtualProtect(t, 8, 0x40, &old)) return;
+        t[0] = 0xE9;
+        *(int *)(t + 1) = (char *)his - ((char *)t + 5);
+        {
+            DWORD tmp = 0;
+            VirtualProtect(t, 8, old, &tmp);
+        }
+        FlushInstructionCache((void *)-1, t, 8);
+        { char lb[64]; int n = wsprintfA(lb, "[pair] released"); wlog(lb, n); }
     }
 }
 /* newest ring entry matching (ball,name); 0/1 + outs. */
@@ -1078,6 +1101,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
             /* pair diag (removable): instance pointers per first-seen name. */
             if (gm_pair_on) {
+                { unsigned char *e = (unsigned char *)0x40C5D0;
+                  int ours = (e[0] == 0xE9 && (void *)(e + 5 + *(int *)(e + 1)) == (void *)gm_pair_cave);
+                  char db[96]; int dn = wsprintfA(db, "[pair] fires=%d ours=%d\r\n", gm_pair_fires, ours);
+                  wlog(db, dn); }
                 static int prBoard = 0;
                 static unsigned prSeen[64];
                 unsigned ph = 0;
@@ -2309,7 +2336,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; gm_pair_uninstall(); }
 static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; }
 
 static void* g_vtable[17] = {
