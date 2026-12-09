@@ -2177,14 +2177,15 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                          * Drive rates from ball-vs-center offset; the native
                          * integrator (slot 11) + render do the rest. */
                         if (!IsBadReadPtr((void *)o, 0x1524)) {
-                            float ox = *(float *)(o + 0x10D4), oz = *(float *)(o + 0x10DC);
-                            float rx = (bx - ox) * 0.00005f, rz = (bz - oz) * 0.00005f;
-                            float tt = *(float *)(o + 0x10F0);
-                            if (rx > 0.005f) rx = 0.005f; else if (rx < -0.005f) rx = -0.005f;
-                            if (rz > 0.005f) rz = 0.005f; else if (rz < -0.005f) rz = -0.005f;
-                            *(float *)(o + 0x10F4) = rx; *(float *)(o + 0x10FC) = rz;
-                            if (tt > 0.25f) *(float *)(o + 0x10F0) = 0.25f;
-                            else if (tt < -0.25f) *(float *)(o + 0x10F0) = -0.25f;
+                            /* Proportional tilt: single-axis integrator has no
+                             * restoring force, so rates pin it at the stop.
+                             * Set the angle from ball offset directly; rates
+                             * zeroed so the update holds it. */
+                            float ox = *(float *)(o + 0x10D4);
+                            float tt = (bx - ox) * 0.001f;
+                            if (tt > 0.25f) tt = 0.25f; else if (tt < -0.25f) tt = -0.25f;
+                            *(float *)(o + 0x10F0) = tt;
+                            *(float *)(o + 0x10F4) = 0.0f; *(float *)(o + 0x10FC) = 0.0f;
                         }
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
