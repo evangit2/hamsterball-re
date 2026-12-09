@@ -291,4 +291,30 @@ void Pennant_LazyInit(void *board) {
     Pennant_Walk(board, 1, &flagCount, &pennCount);
     { char lg[80]; wsprintfA(lg, "FLAGS ready flag=%d penn=%d", flagCount, pennCount);
       Gm_LogSkip(lg); }
+    /* Tower-tail neutralize (path-independent): the shared waver is FLAG*
+     * territory — always rectangle. If native Tower setup ran (any ctor
+     * path) it pennanted board+0x3F18 (+0x80==1); replace with a fresh
+     * ctor-built waver, which is rectangle by construction. Names decide
+     * shapes; no per-race exceptions. */
+    if (!IsBadReadPtr((char*)board + BOARD_FLAG_WAVER, 4)) {
+        void *sw = *(void**)((char*)board + BOARD_FLAG_WAVER);
+        if (sw && !IsBadReadPtr(sw, FLAGWAVER_SIZE) && *(BYTE*)((char*)sw + 0x80) == 1) {
+            DWORD app = 0;
+            void *gfx = NULL;
+            if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
+                app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+            if (app && !IsBadReadPtr((void*)app, 0x200))
+                gfx = *(void**)((char*)app + 0x174);
+            if (gfx && p_FlagWaverCtor && g_operatorNew) {
+                void *mem = g_operatorNew(FLAGWAVER_SIZE);
+                void *w = NULL;
+                if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
+                if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
+                    *(void**)((char*)board + BOARD_FLAG_WAVER) = w;
+                    { char nl[80]; wsprintfA(nl, "Pennant: Tower tail neutralized (rect restored)");
+                      Gm_LogSkip(nl); }
+                }
+            }
+        }
+    }
 }
