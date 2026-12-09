@@ -884,44 +884,22 @@ int gm_pair2_idx = 0;
 void *gm_pair2_back = 0;
 int gm_pair2_on = 0;
 __attribute__((naked)) static void gm_pair2_cave(void) {
+    /* Stage 1: counter only. */
     __asm__ __volatile__(
         "movl 0x54(%%esp), %%edi\n\t"
         "movl 0x4(%%edi), %%eax\n\t"
         "pushal\n\t"
         "pushfl\n\t"
-        "movl $0xAAAAAAAA, %%eax\n\t"
-        "movl $0xBBBBBBBB, %%edx\n\t"
-        "movl (%%edx), %%ecx\n\t"
-        "andl $7, %%ecx\n\t"
-        "shll $4, %%ecx\n\t"
-        "addl %%ecx, %%eax\n\t"
-        "movl 8(%%esp), %%ecx\n\t"
-        "movl %%ecx, (%%eax)\n\t"
-        "movl 12(%%esp), %%ecx\n\t"
-        "movl %%ecx, 4(%%eax)\n\t"
-        "movl 28(%%esp), %%ecx\n\t"
-        "movl %%ecx, 8(%%eax)\n\t"
-        "movl 0x78(%%esp), %%ecx\n\t"
-        "movl %%ecx, 12(%%eax)\n\t"
-        "movl (%%edx), %%ecx\n\t"
-        "incl %%ecx\n\t"
-        "movl %%ecx, (%%edx)\n\t"
+        "incl _gm_pair2_fires\n\t"
         "popfl\n\t"
         "popal\n\t"
-        "movl $0xCCCCCCCC, %%eax\n\t"
-        "xchgl %%eax, (%%esp)\n\t"
-        "ret\n\t"
+        "jmp *_gm_pair2_back\n\t"
         ::: "memory");
 }
 int gm_pair2_fires = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
-    /* BISECT 2026-12-09: tap suspected in touch crashes (NODIZZY /
-     * SQUAREWOBBLY, both Update-phase, both tap-live). Forced off while
-     * the wobbly resolve (drawer + GameLevel window, proven in-log) is
-     * tested alone. Remove this line to re-arm. */
-    { wlog("[pair2] tap held off (bisect)\r\n", 32); return; }
     if (gm_pair2_on || !g_moduleBase) return;
     t = (unsigned char *)(g_moduleBase + 0xC5EC);
     if (IsBadReadPtr(t, 8)) return;
@@ -932,21 +910,7 @@ static void gm_pair2_install(void) {
         return;
     }
     gm_pair2_back = (void *)(t + 7);
-    { unsigned char *c = (unsigned char *)&gm_pair2_cave; int i, fa = -1, fb = -1, fc = -1;
-      unsigned oldC = 0;
-      if (!VirtualProtect(c, 128, PAGE_EXECUTE_READWRITE, &oldC)) return;
-      for (i = 0; i < 64; i++) {
-          if (c[i] == 0xB8 && c[i+1] == 0xAA && c[i+2] == 0xAA && c[i+3] == 0xAA && c[i+4] == 0xAA) fa = i + 1;
-          /* BBBB lives in EDX: opcode is 0xBA, not 0xB8 (B8+rd). That one-byte slip is why the tap never chained. */
-          if (c[i] == 0xBA && c[i+1] == 0xBB && c[i+2] == 0xBB && c[i+3] == 0xBB && c[i+4] == 0xBB) fb = i + 1;
-          if (c[i] == 0xB8 && c[i+1] == 0xCC && c[i+2] == 0xCC && c[i+3] == 0xCC && c[i+4] == 0xCC) fc = i + 1;
-      }
-      if (fa < 0 || fb < 0 || fc < 0) { wlog("[pair2] markers missing\r\n", 25); return; }
-      *(void **)(c + fa) = (void *)gm_pair2_ring;
-      *(void **)(c + fb) = (void *)&gm_pair2_idx;
-      *(void **)(c + fc) = (void *)(t + 7);
-      VirtualProtect(c, 128, oldC, &oldC);
-    }
+    gm_pair2_fires = 0;
     if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
     {
         int rel = (char *)&gm_pair2_cave - (char *)(t + 5);
@@ -959,7 +923,7 @@ static void gm_pair2_install(void) {
       if (h) fic = (void (__stdcall *)(void*,void*,unsigned))GetProcAddress(h, "FlushInstructionCache");
       if (fic) fic((void*)-1, t, 8); }
     gm_pair2_on = 1;
-    wlog("[pair2] chained mid-function\r\n", 29);
+    wlog("[pair2] chained counter-only\r\n", 30);
 }
 static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
     int i;
@@ -1028,7 +992,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[192]; int pn; if (hit) pn = wsprintfA(pd, "[pair2] b=%s hit=1 p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)q0, (unsigned)q1); else { int s = (gm_pair2_idx - 1) & 7; pn = wsprintfA(pd, "[pair2] b=%s hit=0 c=%X,%X,%X,%X\r\n", (const char *)b, (unsigned)gm_pair2_ring[s*4], (unsigned)gm_pair2_ring[s*4+1], (unsigned)gm_pair2_ring[s*4+2], (unsigned)gm_pair2_ring[s*4+3]); } wlog(pd, pn); }
+          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d\r\n", (const char *)b, gm_pair2_fires); wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
