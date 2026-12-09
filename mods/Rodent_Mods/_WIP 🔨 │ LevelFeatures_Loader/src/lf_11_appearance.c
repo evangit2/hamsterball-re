@@ -75,7 +75,8 @@ static void Feature_IceBalls(void *board, int level) {
  * Tint alone can't beat a near-black texture (tint multiplies it), so the
  * ice look swaps the TEXTURE: per Ball_Render draw of a tagged coldball,
  * mat[0x12] (texture object, +0x48) is redirected to a preloaded
- * Textures\iceball.png object and diffuse alpha (+0x10) drops to 0.55;
+ * Textures\iceball.png object (diffuse alpha forced to ICE_DIFFUSE_ALPHA,
+ * currently 1.0 solid);
  * the very next Ball_Render entry restores both before that ball draws.
  * Restore-first ordering means every ball always draws with the right
  * material — nothing shared is ever left dirty, no post-draw hook needed.
@@ -92,7 +93,9 @@ static void Feature_IceBalls(void *board, int level) {
  */
 
 #define ICEBALL_TEX_NAME "iceball.png"
-#define ICE_DIFFUSE_ALPHA 0.55f
+#define ICE_DIFFUSE_ALPHA 1.0f   /* solid ice: native opaque path, texture
+                                  * shows as-authored (2026-12-09: 0.55 was
+                                  * the old translucent look) */
 
 void ImpDiag(const char *msg);
 void IceUnlistObject(void);
@@ -212,7 +215,7 @@ void BallRenderIceLogic(DWORD ball) {
                 g_iceMgr = mgr;
                 /* Blend/TSS come from native ApplyMat: it derives them from
                  * (texture+0x1C | matAlphaHighByte) through its gfx+0x700
-                 * cache, so the 0.55 alpha + ice texture blend natively with
+                 * cache, so the ice texture + alpha blend natively with
                  * no mod-side device writes. */
                 if (!g_iceProbe4) { ImpDiag("ICE probe3c: ready, native derives blend"); }
             }

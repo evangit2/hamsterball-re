@@ -641,3 +641,9 @@ mark them FIXED with the version instead.
   swap is the vector. Rig: no-Textures boot reaches texture dialog (past
   the 2s race — DLL runs); with Textures the pre-existing 2s race crash
   fires on old+new DLLs alike.
+- 2026-12-09 v4 solid-alpha (SHIPPED, needs Windows eyes): user confirms the
+  lighting break is gone and the ice shows — only the art itself is still
+  wrong (their PNG, to be replaced). Set ICE_DIFFUSE_ALPHA 1.0 so the
+  texture shows as-authored until the new art lands, then alpha gets matched
+  to it. Rig: 1.0 build runs past the 2s race to the texture stage like the
+  others (same pre-existing dialogs/crash with/without Textures).
