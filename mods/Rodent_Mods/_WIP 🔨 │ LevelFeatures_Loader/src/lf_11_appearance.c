@@ -72,11 +72,14 @@ static void Feature_IceBalls(void *board, int level) {
  * Tint alone can't beat a near-black texture (tint multiplies it), so the
  * ice look swaps the TEXTURE: per Ball_Render draw of a tagged coldball,
  * mat[0x12] (texture object, +0x48) is redirected to a preloaded
- * Textures\iceball.png object and diffuse alpha (+0x10) drops to 0.55 with
- * alpha blending on; the very next Ball_Render entry restores everything
- * (texture ptr, alpha, 3 render states) before that ball draws. Restore-first
- * ordering means every ball always draws with the right material — nothing
- * shared is ever left dirty, no post-draw hook needed.
+ * Textures\iceball.png object and diffuse alpha (+0x10) drops to 0.55;
+ * the very next Ball_Render entry restores both before that ball draws.
+ * Restore-first ordering means every ball always draws with the right
+ * material — nothing shared is ever left dirty, no post-draw hook needed.
+ * Blend/TSS are NOT touched by the mod: native ApplyMat derives them from
+ * the material+texture flags through its gfx+0x700 cache, so the swapped
+ * texture behaves exactly like a stock texture (2026-12-09: mod-side
+ * SetRenderState calls fought the native cache and broke alphas+lighting).
  *
  * The ice object comes from the game's own texture manager: the manager ptr
  * is read live from the 8Ball texture object's +0xC (no globals needed) and
@@ -126,35 +129,18 @@ void IceForceRestore(void) {
     }
 }
 
-/* Blend restore (render-thread only): back to native opaque
- * (ABE 0 / SRC 2 / DST 1). Called from render entry points + quit path —
- * never from the background patch thread. */
-static int g_iceABE = 0;   /* 1 while blend left enabled for ice draw */
-void IceRestoreBlend(void) {
-    if (!g_iceABE) return;
-    if (g_iceMyDev && !IsBadReadPtr((void *)g_iceMyDev, 8)) {
-        DWORD vt = *(DWORD *)g_iceMyDev;
-        if (vt && !IsBadReadPtr((void *)vt, 0xD0)) {
-            IceSetRS_t srs = (IceSetRS_t)(*(DWORD *)(vt + 0xC8));
-            if (srs) {
-                srs((void *)g_iceMyDev, 27, 0);
-                srs((void *)g_iceMyDev, 19, 2);
-                srs((void *)g_iceMyDev, 20, 1);
-            }
-        }
-    }
-    g_iceABE = 0;
-}
+/* No mod-side device writes in the render path: native ApplyMat derives
+ * blend/TSS from the material+texture flags through its gfx+0x700 cache,
+ * so a swapped-in stock-loaded texture behaves like any stock texture. */
 
 /* Must be non-static: referenced from naked asm below. */
 static int g_iceProbe0 = 0;
 void BallRenderIceLogic(DWORD ball) {
     if (!g_iceProbe0) { g_iceProbe0 = 1; ImpDiag("ICE probe0: render logic entered"); }
-    /* 1. Restore any redirect armed by the previous draw, FIRST
-     * (mats + blend — never leak shared state into the next draw). */
-    if (g_iceSwapCount || g_iceABE) {
+    /* 1. Restore any redirect armed by the previous draw, FIRST —
+     * never leak the shared ball mesh into the next draw. */
+    if (g_iceSwapCount) {
         IceForceRestore();
-        IceRestoreBlend();
     }
     if (!ball || IsBadReadPtr((void *)ball, 0xD00)) return;
     if (*(DWORD *)ball != BADBALL_VTABLE) return;
@@ -164,8 +150,6 @@ void BallRenderIceLogic(DWORD ball) {
         DWORD app, mesh, mw, matarr, items;
         int look, count, k;
         void *dev;
-        IceGetRS_t grs;
-        IceSetRS_t srs;
         float a;
         app = *(DWORD *)(ball + 0x10);
         if (!app || IsBadReadPtr((void *)app, 0x400)) return;
@@ -223,13 +207,11 @@ void BallRenderIceLogic(DWORD ball) {
                     g_iceMgr = mgr;
                 }
                 g_iceMgr = mgr;
-                grs = (IceGetRS_t)(*(DWORD *)(*(DWORD *)dev + 0xCC));
-                srs = (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev + 0xC8));
-                /* BISECT-2: the srs(27,1) call crashes at slot-2 entry even
-                 * though byte-identical to native. Context (pre-draw vs
-                 * mid-draw) is the remaining variable: set it from the
-                 * ApplyMat probe instead, in native call context. */
-                if (!g_iceProbe4) { ImpDiag("ICE probe3c: render states set"); }
+                /* Blend/TSS come from native ApplyMat: it derives them from
+                 * (texture+0x1C | matAlphaHighByte) through its gfx+0x700
+                 * cache, so the 0.55 alpha + ice texture blend natively with
+                 * no mod-side device writes. */
+                if (!g_iceProbe4) { ImpDiag("ICE probe3c: ready, native derives blend"); }
             }
             g_iceSwapMats[k] = mat;
             g_iceSwapTex[k] = tex0;
@@ -237,6 +219,10 @@ void BallRenderIceLogic(DWORD ball) {
             memcpy((void *)(mat + 0x48), &g_iceTexObj, 4);
             a = ICE_DIFFUSE_ALPHA;
             memcpy((void *)(mat + 0x10), &a, 4);
+            /* Publish incrementally: any later early-return inside this
+             * loop leaves restorable state for the next entry's
+             * restore-first instead of a stranded unrecorded swap. */
+            g_iceSwapCount = k + 1;
         }
         g_iceSwapCount = count;
         if (!g_iceProbe4) { g_iceProbe4 = 1; ImpDiag("ICE probe4: swap armed"); }
@@ -358,11 +344,12 @@ void IceUnlistObject(void) {
     g_iceListed = 0;
 }
 
-/* Ground-truth device probe: what device does the NATIVE ApplyMat path
- * actually use? Read-only: logs native dev + its slot-50 target once,
- * plus whether our ice mat passes through here. No device calls. */
+/* Render-path probe, READ-ONLY (2026-12-09): logs native dev identity once
+ * plus whether our ice mat passes through. No device calls — native
+ * ApplyMat derives blend/TSS from the material through its gfx+0x700 cache,
+ * so mod-side SetRenderState calls only fight it (alpha + lighting breaks). */
 static int g_iceAMProbe = 0;
-/* g_iceABE lives above (needed by IceRestoreBlend). */
+/* g_iceABE removed 2026-12-09 (no mod-side blend writes anymore). */
 void ApplyMatProbe(DWORD gfx, DWORD mat) {
     if (!gfx || IsBadReadPtr((void *)gfx, 0x800)) return;
     if (g_iceMyDev && !g_iceAMProbe) {
@@ -398,37 +385,9 @@ void ApplyMatProbe(DWORD gfx, DWORD mat) {
     {
         int isIce = (mat && !IsBadReadPtr((void *)mat, 0x50) &&
                      g_iceTexObj && *(DWORD *)(mat + 0x48) == g_iceTexObj);
-        if (isIce) {
-            /* Pointer bug fixed (single-deref): set full blend for the
-             * ice draw. Native else-branch never touches 0x1b, survives. */
-            if (!IsBadReadPtr((void *)(gfx + 0x154), 4)) {
-                DWORD dev2 = *(DWORD *)(gfx + 0x154);
-                if (dev2 && !IsBadReadPtr((void *)dev2, 8)) {
-                    IceSetRS_t srs2 =
-                        (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev2 + 0xC8));
-                    srs2((void *)dev2, 27, 1);
-                    srs2((void *)dev2, 19, 5);
-                    srs2((void *)dev2, 20, 6);
-                    g_iceABE = 1;
-                    if (g_iceAMProbe == 1) {
-                        g_iceAMProbe = 2;
-                        ImpDiag("ICE applymat: blend set at ApplyMat");
-                    }
-                }
-            }
-        } else if (g_iceABE) {
-            /* Next non-ice draw: restore opaque so only the ball blends. */
-            if (!IsBadReadPtr((void *)(gfx + 0x154), 4)) {
-                DWORD dev2 = *(DWORD *)(gfx + 0x154);
-                if (dev2 && !IsBadReadPtr((void *)dev2, 8)) {
-                    IceSetRS_t srs2 =
-                        (IceSetRS_t)(*(DWORD *)(*(DWORD *)dev2 + 0xC8));
-                    srs2((void *)dev2, 27, 0);
-                    srs2((void *)dev2, 19, 2);
-                    srs2((void *)dev2, 20, 1);
-                    g_iceABE = 0;
-                }
-            }
+        if (isIce && g_iceAMProbe == 1) {
+            g_iceAMProbe = 2;
+            ImpDiag("ICE applymat: ice mat passes through native ApplyMat");
         }
     }
 }
@@ -515,7 +474,6 @@ amfree:
 void QuitIceEntry(void) {
     ImpDiag("ICE quit: quit hook entered");
     IceForceRestore();
-    IceRestoreBlend();
 }
 
 /* Quit-to-menu path (0x444790): force-restore the ice redirect while the

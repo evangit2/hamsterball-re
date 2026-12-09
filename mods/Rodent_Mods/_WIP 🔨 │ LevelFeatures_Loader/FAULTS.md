@@ -615,3 +615,17 @@ mark them FIXED with the version instead.
   Rig: new + previous DLL crash byte-identically at 0001:00069443 RUNTIME 2s
   (known audio-init race, pre-existing, not this change); swap path needs a
   tagged ball so no rig render coverage possible — confirm on Windows.
+- 2026-12-09 v2 (native-blend, PARTIALLY FIXED, needs Windows eyes): user
+  reported STILL broken on new build — all alphas + level lighting break as
+  soon as the 8-ball renders on-screen. Decompiled Ball_Render 0x402DE0 +
+  ApplyMat 0x455110 from batch_auto: native derives blend/TSS per-material
+  from (texture+0x1C | matAlphaHighByte) through its gfx+0x700 cache, fully
+  self-consistent — so the mod's direct SetRenderState(27/19/20) calls in
+  ApplyMatProbe fought the native cache (set + hardcoded opaque restore).
+  Fix: ZERO mod-side device writes in the render path now. ApplyMatProbe is
+  read-only logging; 0.55 alpha + ice texture blend through the native path
+  exactly like a stock texture. Also hardened the arm loop (publish
+  g_iceSwapCount incrementally so a mid-loop early-return leaves restorable
+  state, never a stranded unrecorded swap). Rig: same 2s race crash with and
+  without textures on both old+new DLLs (pre-existing env issue, needs
+  tagged-ball render for real coverage) — confirm on Windows.
