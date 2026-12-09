@@ -971,7 +971,7 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
  * slot: nearest confidently drove a far neighbor 159 touches straight
  * (ent #0 vs obj #1, user standing on #0, rider+tilt on the wrong deck). */
 static int gm_exact_obj(int board, void *ext, int family,
-    float bx, float by, float bz, float maxR)
+    float bx, float by, float bz, float maxR, int nogate)
 {
     int ent, nd, si, refvt = 0, famok = 0;
     float gate2;
@@ -1016,6 +1016,7 @@ static int gm_exact_obj(int board, void *ext, int family,
      * tilted decks the ball had left. If the ball jumped between touches,
      * skip this one touch (native covers it); resume when the tap catches
      * up. 500^2 = 250000. */
+    if (nogate) return ent;
     {
         static int mgBoard = 0;
         static float mgPx = 0, mgPy = 0, mgPz = 0;
@@ -1176,10 +1177,18 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int count = *(int *)((char *)ext + UNI_TRAPDOOR_COUNT);
             int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_TRAPDOOR_DATA) : NULL;
             int fired = 0;
-            /* Nearest live item to the touching ball. The loader report
-             * carries no scene-object pointer, so geometry is the identity
-             * signal (the toucher is physically on its instance). */
-            if (data && !IsBadReadPtr(data, count * 4)) {
+            /* Exact first: the tap names the entity owning the touched
+             * mesh (gateless — single-shot trigger, no deck to jump). */
+            {
+                int exo = gm_exact_obj(board, ext, 8, 0, 0, 0, 0, 1);
+                if (exo) {
+                    if (g_TrapdoorActivate) g_TrapdoorActivate(exo);
+                    { char lbx[80]; int nx = wsprintfA(lbx, "[tower] TRAPDOOR exact obj=0x%X\r\n", (unsigned)exo); wlog(lbx, nx); }
+                    fired = 1;
+                }
+            }
+            /* Nearest live item to the touching ball (fallback). */
+            if (!fired && data && !IsBadReadPtr(data, count * 4)) {
                 int ti;
                 for (ti = 0; ti < count; ti++) {
                     int item = data[ti];
@@ -2111,7 +2120,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         float bp[3];
                         void *bmw = (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) ? *(void **)(board + BOARD_MESHWORLD) : NULL;
                         if (bmw && !IsBadReadPtr(bmw, 0x500) && FindS1Position(bmw, "TIMEBUTTON", bp)) {
-                            int bo = gm_exact_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f);
+                            int bo = gm_exact_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f, 0);
                             if (!bo) bo = gm_nearest_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f);
                             if (bo && !IsBadReadPtr((void *)bo, 0x1100) && *(char *)(bo + 0x10E4) == 0) {
                                 char fb[96]; int fn2;
@@ -2164,14 +2173,14 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
             if (haveBall) {
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPINNY)) && my_strnicmp(nm, "N:SPINNY", 8) == 0) {
-                    int o = gm_exact_obj(board, ext, 11, bx, by, bz, 100.0f);
+                    int o = gm_exact_obj(board, ext, 11, bx, by, bz, 100.0f, 0);
                     int via = 3;
                     if (!o) { o = gm_nearest_obj(board, ext, 11, bx, by, bz, 100.0f); via = g_nearest_via; }
                     if (o || gm_throttle(4)) { char lb2[80]; int n2 = wsprintfA(lb2, "[toob] SPINNY obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPINNER)) && my_strnicmp(nm, "N:SPINNER", 9) == 0) {
-                    int o = gm_exact_obj(board, ext, 11, bx, by, bz, 120.0f);
+                    int o = gm_exact_obj(board, ext, 11, bx, by, bz, 120.0f, 0);
                     int via = 3;
                     if (!o) { o = gm_nearest_obj(board, ext, 11, bx, by, bz, 120.0f); via = g_nearest_via; }
                     { char lb2[80]; int n2 = wsprintfA(lb2, "[master] SPINNER obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
@@ -2186,7 +2195,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * leave it 0 (diag: da=0 m8=1 on every touch) while the
                      * mod-managed 0x768 reads live. Pass on either. */
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
@@ -2226,7 +2235,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     char lb2[96]; int n2;
                     int da = 0, m8 = 0;
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
                     if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {
@@ -2256,14 +2265,14 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (o && g_GearAddBall) g_GearAddBall((void *)o, lb);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_NEONPLATFORM)) && my_strnicmp(nm, "N:NEONPLATFORM", 14) == 0) {
-                    int o = gm_exact_obj(board, ext, 15, bx, by, bz, 150.0f);
+                    int o = gm_exact_obj(board, ext, 15, bx, by, bz, 150.0f, 0);
                     int via = 3;
                     if (!o) { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f); via = g_nearest_via; }
                     if (o || gm_throttle(8)) { char lb2[80]; int n2 = wsprintfA(lb2, "[neon] PLATFORM obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
                     if (o && g_NeonPlatformActivate) g_NeonPlatformActivate((void *)o);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SPEEDCYLINDER)) && my_stricmp(nm, "N:SPEEDCYLINDER") == 0) {
-                    int o = gm_exact_obj(board, ext, 15, bx, by, bz, 150.0f);
+                    int o = gm_exact_obj(board, ext, 15, bx, by, bz, 150.0f, 0);
                     int via = 3;
                     if (!o) { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f); via = g_nearest_via; }
                     if (o || gm_throttle(16)) { char lb2[80]; int n2 = wsprintfA(lb2, "[up] SPEEDCYL obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
