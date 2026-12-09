@@ -968,11 +968,12 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
 
 /* Exact touch identity from the pair2 tap (stage 4+).
  * ent = [[collObj]+0x47C] = entity owning the touched mesh, captured in-cave
- * with vanilla-safe derefs. The loader event runs ~1 touch ahead of the tap,
- * so ent can name the previous platform: accept only when (a) ent proves
- * family membership (drawer member, or vtable match vs a live drawer obj of
- * the same family) and (b) ent's live pos sits inside the caller's window
- * (kills stale touches). Else 0 = caller falls back to nearest. via=3.
+ * with vanilla-safe derefs. No distance search: accept on family membership
+ * alone (drawer member, or vtable match vs a live drawer obj of the same
+ * family). Else 0 = caller falls back to nearest. via=3.
+ * Stale ent (loader event runs ~1 touch ahead of the tap) costs at most one
+ * touch on the previous deck per platform entry; ent resets on board change
+ * so a new level never inherits the old deck.
  * Built because idx-0 legacy singletons (e.g. Wobbly #0) live in no drawer
  * slot: nearest confidently drove a far neighbor 159 touches straight
  * (ent #0 vs obj #1, user standing on #0, rider+tilt on the wrong deck). */
@@ -1017,32 +1018,8 @@ static int gm_exact_obj(int board, void *ext, int family,
         }
         if (!famok) return 0;
     }
-    /* Stale-touch gate: ent must live near the touch point. Floor 1500:
-     * big decks touch ~800 from recorded center (MISS d2=612049). */
-    gate2 = maxR * maxR;
-    if (gate2 < 2250000.0f) gate2 = 2250000.0f;
-    if (!IsBadReadPtr((void *)(ent + 0x10D8), 12)) {
-        float dx = *(float *)(ent + 0x10D8) - bx;
-        float dy = *(float *)(ent + 0x10DC) - by;
-        float dz = *(float *)(ent + 0x10E0) - bz;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < gate2) return ent;
-    }
-    if (!IsBadReadPtr((void *)(ent + 0x10D4), 12)) {
-        float dx = *(float *)(ent + 0x10D4) - bx;
-        float dy = *(float *)(ent + 0x10D8) - by;
-        float dz = *(float *)(ent + 0x10DC) - bz;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < gate2) return ent;
-    }
-    if (!IsBadReadPtr((void *)(ent + 0x10E0), 12)) {
-        float dx = *(float *)(ent + 0x10E0) - bx;
-        float dy = *(float *)(ent + 0x10E4) - by;
-        float dz = *(float *)(ent + 0x10E8) - bz;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < gate2) return ent;
-    }
-    return 0;
+    (void)bx; (void)by; (void)bz; (void)maxR; (void)gate2;
+    return ent;
 }
 
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
@@ -1059,7 +1036,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int i, known = 0;
             if (board != snfBoard) {
                 char bb[64]; int nbb;
-                snfBoard = board;
+                snfBoard = board; gm_pair2_ent = 0;
                 for (i = 0; i < 64; i++) snfSeen[i] = 0;
                 nbb = wsprintfA(bb, "[touch] BOARD board=0x%X\r\n", (unsigned)board);
                 wlog(bb, nbb);
