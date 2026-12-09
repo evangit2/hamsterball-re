@@ -2149,7 +2149,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
                     { static int stc = 0;
-                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stc % 600) == 0) {
+                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stc % 120) == 0) {
                         char tb2[128]; int tn2;
                         tn2 = wsprintfA(tb2, "[wob] ST obj=0x%X tilt=%d,%d riders=%d\r\n", (unsigned)o, *(int *)(o + 0x10F0), *(int *)(o + 0x10F4), *(int *)(o + 0x110C));
                         wlog(tb2, tn2);
@@ -2172,7 +2172,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) { g_SquareWobblyActivate((void *)o, (void *)lb);
                         { static int arc = 0;
-                        if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 300) == 0) {
+                        if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
                             char tb3[96]; int tn3;
                             tn3 = wsprintfA(tb3, "[wob] POST obj=0x%X riders=%d\r\n", (unsigned)o, *(int *)(o + 0x110C));
                             wlog(tb3, tn3);
@@ -2187,7 +2187,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (da || m8) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
-                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 600) == 0) {
+                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {
                         char tb2[128]; int tn2;
                         tn2 = wsprintfA(tb2, "[wob] ST obj=0x%X tilt=%d,%d riders=%d\r\n", (unsigned)o, *(int *)(o + 0x10F0), *(int *)(o + 0x10F4), *(int *)(o + 0x110C));
                         wlog(tb2, tn2);
