@@ -1265,7 +1265,28 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             (*(unsigned char *)((char *)ext + COLL_FLAG_MACE))) {
             int count = *(int *)((char *)ext + UNI_MACE_COUNT);
             int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_MACE_DATA) : NULL;
-            if (data && !IsBadReadPtr(data, count * 4)) {
+            int maceDone = 0;
+            /* Exact first: the tap names the mace (gateless trigger).
+             * Ball-search around it is unchanged. */
+            {
+                int exo = gm_exact_obj(board, ext, 5, 0, 0, 0, 0, 1);
+                if (exo && gm_valid_ptr(exo) && !IsBadReadPtr((void *)exo, 0x10F8) &&
+                    *(int *)(exo + 0x10E8) != 0x42A00000 && *(int *)(exo + 0x10F4) == 0) {
+                    int eball = gm_obj_near_ball(board, exo, 150.0f);
+                    if (eball) {
+                        unsigned *evtbl = *(unsigned **)eball;
+                        if (evtbl && !IsBadReadPtr(evtbl, 0x40)) {
+                            void (__attribute__((thiscall)) *efn)(int *) =
+                                (void (__attribute__((thiscall)) *)(int *))evtbl[8];
+                            if (efn && (int)efn >= 0x401000 && (int)efn < 0x4D0000) {
+                                efn((int *)eball);
+                                { char lbx[80]; int nx = wsprintfA(lbx, "[tower] MACE exact obj=0x%X\r\n", (unsigned)exo); wlog(lbx, nx); maceDone = 1; }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!maceDone && data && !IsBadReadPtr(data, count * 4)) {
                 int mi;
                 for (mi = 0; mi < count; mi++) {
                     int item = data[mi];
@@ -2250,7 +2271,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[imp] ONROTATOR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
@@ -2259,7 +2280,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; }
+                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[imp] ONGEAR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_GearAddBall) g_GearAddBall((void *)o, lb);
