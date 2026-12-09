@@ -583,6 +583,13 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1);
 
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
+    if (!g_api || !g_bus) return;
+    if (!g_installed) {
+        g_installed = 1;
+        PatchThread(NULL);
+        gm_pair2_install();
+        wlog("[gm] frame installed\r\n", 24);
+    }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
      * get life back before the engine consumes the death. */
     if (g_reviveBall) {
