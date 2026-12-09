@@ -997,9 +997,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             renderOut = *(int *)((char *)ext + UNI_SAW1_OBJ);
         else
             renderOut = 0;
+        /* Single call: a second identical call dedups to idx 0 inside
+         * Gm_CreateSlot (same board+type+obj) and never builds drawer 1,
+         * so the old [15]=1 mark never executed. */
         if (ext) Gm_CreateSlot(board, ext, 11, x, y, z, x2, y2, z2, obj, name);
-        if (ext) { int bdi = Gm_CreateSlot(board, ext, 11, x, y, z, x2, y2, z2, obj, name);
-            if (bdi > 0) { void *bds = Gm_DynSlotPtr(ext, 11, bdi); if (bds) ((DWORD *)bds)[15] = 1; } }
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
@@ -1145,9 +1146,12 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
          * ebx=[obj+0x10E0]; the "no-store" reading was wrong). The S1
          * dispatcher appends out1 to CD4 (the drawn list) — zeroing out1
          * is what made lifters invisible-but-audible. Mirror native. */
-        if (obj) { *(int*)out1 = (int)obj; *(int*)out2 = *(int*)((char*)obj + 0x10E0); }
-        else { if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-        *(int*)out1 = 0; *(int*)out2 = 0; }
+        /* Drawer belongs on the success path (every other branch slots
+         * with a live obj); the old else-branch built a NULL-obj drawer
+         * on alloc failure and never slotted live lifters. */
+        if (obj) { if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
+        *(int*)out1 = (int)obj; *(int*)out2 = *(int*)((char*)obj + 0x10E0); }
+        else { *(int*)out1 = 0; *(int*)out2 = 0; }
         return;
     }
 
@@ -1548,11 +1552,16 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1500);
         if (mem) {
             obj = g_LooperCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
-            if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-        *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
-            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            /* ctor-NULL guard: a failed ctor returns NULL; the old code
+             * appended + deref'd [0x435] unconditionally (AV) and left
+             * out-params stale on alloc failure. */
+            if (obj) {
+                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            }
         }
+        *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
         return;
     }
 
@@ -1564,11 +1573,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1514);
         if (mem) {
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
-            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
-            if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-            *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
-            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            /* ctor-NULL guard (same as LOOPER). */
+            if (obj) {
+                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            }
         }
+        *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
         return;
     }
 
@@ -1580,14 +1592,17 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1514);
         if (mem) {
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
-            DWORD *o = (DWORD *)obj;
-            o[0x43D] = 0x3F000000;
-            if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
-            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
-            if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-        *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
-            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            /* ctor-NULL guard (same as LOOPER). */
+            if (obj) {
+                DWORD *o = (DWORD *)obj;
+                o[0x43D] = 0x3F000000;
+                if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
+                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            }
         }
+        *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
         return;
     }
 
@@ -1599,15 +1614,18 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1508);
         if (mem) {
             obj = g_RotatorImpossibleCtor(mem, (int)board, x, y, z, meshVal);
-            DWORD *o = (DWORD *)obj;
-            o[0x43A] = 0x3F800000;
-            if (g_RNG && RNG_call((void*)0x4F7360, 0, 2, 0) == 0)
-                o[0x43A] = 0xBF800000;
-            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
-            if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-        *(int*)out1 = (int)obj; *(int*)out2 = ((DWORD*)obj)[0x435];
-            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            /* ctor-NULL guard (same as LOOPER). */
+            if (obj) {
+                DWORD *o = (DWORD *)obj;
+                o[0x43A] = 0x3F800000;
+                if (g_RNG && RNG_call((void*)0x4F7360, 0, 2, 0) == 0)
+                    o[0x43A] = 0xBF800000;
+                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            }
         }
+        *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
         return;
     }
 
@@ -1619,9 +1637,12 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1504);
         if (mem) {
             obj = g_PendulumCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
-            renderOut = ((DWORD*)obj)[0x435];
-            { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            /* ctor-NULL guard (same as LOOPER). */
+            if (obj) {
+                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                renderOut = ((DWORD*)obj)[0x435];
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+            }
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -1654,6 +1675,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1100);
         if (mem) {
             obj = g_BreakBridgeCtor(mem, (int)board, x, y, z, meshVal);
+            /* ctor-NULL guard (same as LOOPER). */
+            if (!obj) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
             g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             void* bbExt = GetBoardExt(board); if(!bbExt) bbExt=ext;
             if(bbExt) *(void **)((char *)bbExt + storeOff) = obj;
@@ -1686,6 +1709,9 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             *(DWORD *)((char *)board + 0x4384) = 0;
         }
         if (BoardHasOffset(board, 0x438C, 1)) *(BYTE *)((char *)board + 0x438C) = 0;
+        /* Symmetric drawer with SMASHER2 (type 14, obj=NULL): keeps pane
+         * order 1,2 = index 0,1 for any future type-14 walk. */
+        if (ext) Gm_CreateSlot(board, ext, 14, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = 0; *(int*)out2 = 0;
         return;
     }

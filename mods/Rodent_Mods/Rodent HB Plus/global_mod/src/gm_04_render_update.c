@@ -31,7 +31,11 @@ static void SkyBoxDraw(void *board, void *ext)
         DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
         if (!app || IsBadReadPtr((void *)app, 0x200)) return;
         void *gfx = *(void **)((char *)app + 0x174);
+        char e70;
         if (!gfx) return;
+        /* Entry RS(0x0E)/0x70C state: the tail must restore this, never
+         * force 1 (entry 0 = Z-write off: head skips, tail skips). */
+        e70 = *(char *)((char *)gfx + 0x70C);
 
         /* Set far-clip projection: near=20.0, far=50000.0 */
         if (g_GraphicsSetProjection)
@@ -41,7 +45,7 @@ static void SkyBoxDraw(void *board, void *ext)
          * 0x410EC5: same 0x70C gate, fn on the gfx+0x154 sub-object's vtable
          * slot 0x32 with (0xe, 0)). Call it on the SUB-OBJECT, not gfx —
          * binary-verified: native loads [gfx+0x154] then its vtable. */
-        if (*(char *)((char *)gfx + 0x70C) != 0) {
+        if (e70 != 0) {
             DWORD subObj = *(DWORD *)((char *)gfx + 0x154);
             if (subObj && !IsBadReadPtr((void *)subObj, 4)) {
                 DWORD *svtbl = *(DWORD **)subObj;
@@ -81,7 +85,7 @@ static void SkyBoxDraw(void *board, void *ext)
 
         /* Toggle render state back (native 0x410F55: same gate, sub-object
          * vtable slot 0x32 with (0xe, 1)). */
-        if (*(char *)((char *)gfx + 0x70C) != 1) {
+        if (*(char *)((char *)gfx + 0x70C) != e70) {
             DWORD subObj2 = *(DWORD *)((char *)gfx + 0x154);
             if (subObj2 && !IsBadReadPtr((void *)subObj2, 4)) {
                 DWORD *svtbl2 = *(DWORD **)subObj2;
@@ -89,10 +93,10 @@ static void SkyBoxDraw(void *board, void *ext)
                     /* Same stdcall shape as the disable call above. */
                     void (__stdcall *fnC8b)(DWORD, int, int) =
                         (void (__stdcall *)(DWORD, int, int))svtbl2[0x32];
-                    if (fnC8b) fnC8b(subObj2, 0xe, 1);
+                    if (fnC8b) fnC8b(subObj2, 0xe, e70 ? 1 : 0);
                 }
             }
-            *(char *)((char *)gfx + 0x70C) = 1;
+            *(char *)((char *)gfx + 0x70C) = e70;
             (*(int *)((char *)gfx + 0x7C8))++;
         }
 
@@ -118,8 +122,9 @@ void UniversalRenderImpl(void *board, int unk) {
      * pane delegate (N:GLASS flag), which is data-driven, not a build path. */
     if (!ext || level == 0) {
         /* Degrade to base render, never blank: ext can miss on teardown
-         * races / map pressure while the board is still drawn. */
-        if (!ext && board) g_RenderDynamicObjects(board, unk);
+         * races / map pressure while the board is still drawn, and level 0
+         * (menu shell) still needs the base draw. */
+        if (board) g_RenderDynamicObjects(board, unk);
         return;
     }
 
@@ -458,17 +463,22 @@ void UniversalRenderImpl(void *board, int unk) {
      * other render features on the same level. */
     if (features & REND_GLASS) {
         DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+        BYTE glassE70 = 0;
+        int glassHave = 0;
         if (!app || IsBadReadPtr((void *)app, 0x600)) goto sky_render;
         void *gfx = *(void **)((char *)app + 0x174);
         if (!gfx) goto sky_render;
+        glassHave = 1;
 
         /* Native step 3 (0x417C2C): consume the +0x70C flag on the render
          * ctx — device state sync the material loop expects. Skipping it
          * crashed Draw (NULL+0x154 at 0x46F160). */
         {
             DWORD runk = (DWORD)unk;
-            if (runk && !IsBadReadPtr((void *)runk, 0x800) &&
-                *(BYTE *)(runk + 0x70C)) {
+            if (runk && !IsBadReadPtr((void *)runk, 0x800))
+                glassE70 = *(BYTE *)(runk + 0x70C);
+            else glassHave = 0;
+            if (glassHave && glassE70) {
                 DWORD dev = *(DWORD *)(runk + 0x154);
                 if (dev && !IsBadReadPtr((void *)dev, 0xCC)) {
                     DWORD *dv = *(DWORD **)dev;
@@ -560,18 +570,18 @@ void UniversalRenderImpl(void *board, int unk) {
          * kills alpha blending for the fin draws (opaque fins, no glass). */
         {
             DWORD runk = (DWORD)unk;
-            if (runk && !IsBadReadPtr((void *)runk, 0x800) &&
-                *(BYTE *)(runk + 0x70C) != 1) {
+            if (glassHave && runk && !IsBadReadPtr((void *)runk, 0x800) &&
+                *(BYTE *)(runk + 0x70C) != glassE70) {
                 DWORD dev = *(DWORD *)(runk + 0x154);
                 if (dev && !IsBadReadPtr((void *)dev, 0xCC)) {
                     DWORD *dv = *(DWORD **)dev;
                     if (dv && !IsBadReadPtr((void *)dv, 0xD0)) {
                         void (__thiscall *rs)(DWORD, DWORD, DWORD, DWORD) =
                             (void (__thiscall *)(DWORD, DWORD, DWORD, DWORD))dv[50];
-                        if (rs) rs(dv, dev, 0x0E, 1);
+                        if (rs) rs(dv, dev, 0x0E, glassE70 ? 1 : 0);
                     }
                 }
-                *(BYTE *)(runk + 0x70C) = 1;
+                *(BYTE *)(runk + 0x70C) = glassE70;
                 *(DWORD *)(runk + 0x7C8) = *(DWORD *)(runk + 0x7C8) + 1;
             }
         }
@@ -730,7 +740,7 @@ __attribute__((naked)) void UniversalRenderAdaptive(void) {
         /* 2-param site: fall through, RET 4 path */
         "movl 0x878(%%ecx), %%eax\n\t" /* app (BOARD_APP_PTR) */
         "testl %%eax, %%eax\n\t"
-        "jz   2f\n\t"
+        "jz   3f\n\t"
         "movl 0x174(%%eax), %%eax\n\t" /* gfx */
         "pushl %%eax\n\t"
         "pushl %%ecx\n\t"          /* board */
@@ -754,6 +764,11 @@ __attribute__((naked)) void UniversalRenderAdaptive(void) {
         "popl  %%ecx\n\t"
         "popl  %%ebp\n\t"
         "ret\n\t"                  /* RET 0: 1-param call site */
+        "3:\n\t"                   /* 2-param site, null app/gfx: pop and RET 4 */
+        "popl  %%edx\n\t"
+        "popl  %%ecx\n\t"
+        "popl  %%ebp\n\t"
+        "ret   $4\n\t"
         :: : "eax", "memory"
     );
 }
@@ -770,6 +785,14 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
+    /* Stale-pause clear (v1y pattern): restart-from-pause carries 0x874=1
+     * onto the fresh board and the game never clears it. One-shot per
+     * board, race boards only (ext guard excludes menu shells). */
+    { static int s_ubBoard = 0; void *uex = GetBoardExt(board);
+      if (!uex) s_ubBoard = 0;
+      else if ((int)board != s_ubBoard) { s_ubBoard = (int)board;
+          if (!IsBadReadPtr(board, 0x900) && *(BYTE *)((char *)board + 0x874))
+              *(BYTE *)((char *)board + 0x874) = 0; } }
     /* Flag registration (gm_09): first update frame has the final S1
      * table; Step-6's copy is still the loader's transient. One-shot. */
     Pennant_LazyInit(board);
@@ -783,11 +806,17 @@ void __fastcall UniversalBoardUpdate(void *board) {
         DWORD appU = GetBoardApp(board);
         if (appU && !IsBadReadPtr((void *)appU, 0x200)) {
             int ji;
+            static int s_jbBoard = 0, s_jbFails = 0;
+            if ((int)board != s_jbBoard) { s_jbBoard = (int)board; s_jbFails = 0; }
             for (ji = 0; ji < 3; ji++) {
                 void **slot = (void **)((char *)board + 0x4BB0 + ji * 4);
-                if (!*slot || IsBadReadPtr(*slot, 4)) {
+                /* ctor-NULL guard: MeshNode_ctor can fail; without the check
+                 * jm leaks (game heap, no deleter) and the retry loop leaks
+                 * 0x18 every frame. Bounded retries. */
+                if ((!*slot || IsBadReadPtr(*slot, 4)) && s_jbFails <= 16) {
                     void *jm = g_operatorNew(0x18);
-                    if (jm) *slot = g_MeshNodeCtor(jm, *(void **)(appU + 0x174), "meshes\\hammyjudge");
+                    if (jm) { void *jb = g_MeshNodeCtor(jm, *(void **)(appU + 0x174), "meshes\\hammyjudge");
+                        if (jb) *slot = jb; else s_jbFails++; }
                 }
             }
         }
@@ -797,6 +826,9 @@ void __fastcall UniversalBoardUpdate(void *board) {
     /* Retired: native update fast path + native-built Toob replica (no
      * native-built boards exist). Every board runs the shared base update
      * plus the ext-driven additive blocks below. */
+    /* Pause gate: native freezes on board+0x874 (ESC); the base sim must
+     * freeze too (feature blocks + proximity drivers already gate). */
+    if (!IsBadReadPtr((void *)board, 0x900) && *(BYTE *)((char *)board + 0x874)) return;
     g_SceneUpdate(board);
 
 board_additive:
@@ -807,8 +839,11 @@ board_additive:
     {
         void *pex = GetBoardExt(board);
         if (pex && *(int *)((char *)pex + OFF_BRANCH_QUAD_VALID) && !*(BYTE *)((char *)board + 0x874)) {
-            int bc = *(int *)((char *)board + 0x29D4 + 4);
-            int *bi = *(int **)((char *)board + 0x29D4 + 0x40C);
+            int bc = 0, *bi = NULL;
+            if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
+                bc = *(int *)((char *)board + UNI_BALL_COUNT);
+                bi = *(int **)((char *)board + UNI_BALL_ARRAY);
+            }
             float *qmin = (float *)((char *)pex + OFF_BRANCH_QUAD_MIN);
             float *qmax = (float *)((char *)pex + OFF_BRANCH_QUAD_MAX);
             if (bc >= 1 && bc <= 4 && bi && !IsBadReadPtr(bi, (unsigned)bc * 4)) {
@@ -848,8 +883,11 @@ board_additive:
             DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
             int difficulty = (app && !IsBadReadPtr((void *)app, 0x800)) ? *(int *)(app + APP_DIFFICULTY) : 0;
             if (difficulty != 0) {
-                int bc = *(int *)((char *)board + 0x29D4 + 4);
-                int *bi = *(int **)((char *)board + 0x29D4 + 0x40C);
+                int bc = 0, *bi = NULL;
+                if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
+                    bc = *(int *)((char *)board + UNI_BALL_COUNT);
+                    bi = *(int **)((char *)board + UNI_BALL_ARRAY);
+                }
                 if (bc >= 1 && bc <= 4 && bi && !IsBadReadPtr(bi, (unsigned)bc * 4)) {
                     int k;
                     for (k = 0; k < bc; k++) {
@@ -1143,6 +1181,9 @@ void __fastcall UniversalRaceState(void *board) {
      * (both assignments are if(0)), so no board ever sets the flag. */
     int level = GetCurrentLevel(board);
     if (level == 0) return;
+    /* Pause gate (same as update path): stale-paused boards (v1y) and the
+     * ESC menu must not advance the base race state. */
+    if (!IsBadReadPtr((void *)board, 0x900) && *(BYTE *)((char *)board + 0x874)) return;
     /* Retired: native RaceState fast path (no native-built boards exist). */
     /* Universal racestate: EVERY board runs the shared base handler plus
      * the ext-driven feature blocks below. No native per-level orig runs

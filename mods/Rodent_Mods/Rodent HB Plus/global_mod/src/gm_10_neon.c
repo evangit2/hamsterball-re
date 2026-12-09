@@ -218,6 +218,11 @@ static int Neon_ScanMarker(const unsigned char *buf, unsigned int len,
  * covers every cross-level transition. Idempotent + verify-or-skip. */
 static void Neon_PatchSpriteColor(float r, float g, float b) {
     static const DWORD kImm[3] = { 0x4011CA, 0x4011D1, 0x4011D6 };
+    /* Last-written colormap: a second level wanting a different color hits
+     * our own patch, not stock white — accept {white, last-target} as
+     * rewritable instead of sticking with level 1's color. */
+    static DWORD s_lastCol[3] = {0, 0, 0};
+    static int s_haveCol = 0;
     int i, need = 0, ok = 1;
     char dbg[128];
     for (i = 0; i < 3; i++) {
@@ -226,12 +231,16 @@ static void Neon_PatchSpriteColor(float r, float g, float b) {
         if (IsBadReadPtr((void *)kImm[i], 4)) return;
         cur = *(DWORD *)kImm[i];
         if (cur != 0x3F800000) {
-            if (cur != *(DWORD *)&tf) { ok = 0; break; }
+            if (cur != *(DWORD *)&tf && (!s_haveCol || cur != s_lastCol[i])) { ok = 0; break; }
         } else need = 1;
     }
     if (!ok) {
         DebugLog("Neon: sprite-color site unexpected, leaving stock white");
         return;
+    }
+    if (ok) {
+        for (i = 0; i < 3; i++) { float t2 = (i == 0) ? b : (i == 1) ? g : r; s_lastCol[i] = *(DWORD *)&t2; }
+        s_haveCol = 1;
     }
     for (i = 0; i < 3; i++) {
         float tf = (i == 0) ? b : (i == 1) ? g : r;
@@ -244,8 +253,9 @@ static void Neon_PatchSpriteColor(float r, float g, float b) {
                            &bits, 4, &wr);
         VirtualProtect((void *)(kImm[i]), 4, old, &old);
     }
-    wsprintfA(dbg, "Neon: sprite-ball color -> (%.2f,%.2f,%.2f)%s",
-              r, g, b, need ? "" : " (already set)");
+    /* int-only: wsprintfA has no float support (USER32 crash on %f). */
+    wsprintfA(dbg, "Neon: sprite-ball color -> (%d,%d,%d)%s",
+              (int)(r * 100.0f), (int)(g * 100.0f), (int)(b * 100.0f), need ? "" : " (already set)");
     DebugLog(dbg);
 }
 
@@ -298,8 +308,9 @@ static int Neon_FileHasLights(const char *meshPath, int *marker,
             if (marker) *marker = mk;
             HeapFree(GetProcessHeap(), 0, buf);
             if (mk == 1) {
-                wsprintfA(dbg, "Neon S3 scan: '%s' MARKER glow=(%.2f,%.2f,%.2f)",
-                          cand, *mr, *mg, *mb);
+                /* int-only: wsprintfA has no float support. */
+                wsprintfA(dbg, "Neon S3 scan: '%s' MARKER glow=(%d,%d,%d)",
+                          cand, (int)(*mr * 100.0f), (int)(*mg * 100.0f), (int)(*mb * 100.0f));
                 DebugLog(dbg);
                 return 0;
             }
@@ -507,8 +518,9 @@ static void Neon_PostSetup(void *board, void *ext, int raceIndex, const char *me
         *(BYTE *)((char *)ext + UNI_NEON_HAS_NATIVE) = has ? 1 : 0;
     if (marker == 1) {
         /* S3 marker light: glow with the marker's up-triple as color. */
-        wsprintfA(dbg, "Neon: '%s' MARKER glow=(%.2f,%.2f,%.2f), building followers",
-                  meshPath, mr, mg, mb);
+        /* int-only: wsprintfA has no float support. */
+        wsprintfA(dbg, "Neon: '%s' MARKER glow=(%d,%d,%d), building followers",
+                  meshPath, (int)(mr * 100.0f), (int)(mg * 100.0f), (int)(mb * 100.0f));
         DebugLog(dbg);
         Neon_BuildLights(board, ext, mr, mg, mb);
         Neon_PatchSpriteColor(mr, mg, mb);

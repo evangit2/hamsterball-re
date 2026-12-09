@@ -439,6 +439,10 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     int difficulty = (app && !IsBadReadPtr((void *)app, 0x800)) ? *(int *)(app + APP_DIFFICULTY) : 0;
     DWORD sceneObj = cp[0]; /* *collPair = scene object pointer */
     DWORD meshObj = (sceneObj && !IsBadReadPtr((void *)sceneObj, 0x500)) ? *(DWORD *)(sceneObj + 0x47C) : 0;
+    /* Gross-garbage guard (Tower garbage-name class): a stale sceneObj can
+     * yield a non-null but unmapped meshObj that passes every null check
+     * below and AVs on +0x10E4. Entity objects here are all >> 0x500. */
+    if (meshObj && IsBadReadPtr((void *)meshObj, 0x500)) meshObj = 0;
 
     /* ── Beginner/Toob/Master: N:BUMPER ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BUMPER)) && my_strnicmp(name, "N:BUMPER", 8) == 0) {
@@ -1295,6 +1299,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Toob: N:SAWTEETH ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SAWTEETH)) && my_strnicmp(name, "N:SAWTEETH", 10) == 0) {
+        if (meshObj && IsBadReadPtr((void *)meshObj, 0x110C)) meshObj = 0;
         { char dl[160]; wsprintfA(dl, "SAWTEETH meshObj=%d m10F4=%d b7DC=%d",
             (int)meshObj, meshObj ? *(int *)(meshObj + 0x10F4) : -999,
             *(int *)((char *)ball + 0x7DC)); ToobDiag(dl); }

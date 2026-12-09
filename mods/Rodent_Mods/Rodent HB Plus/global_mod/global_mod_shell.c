@@ -98,6 +98,10 @@ static int g_reviveBoard = 0;
 static int g_reviveBall = 0;
 static int g_extimeBoard = 0;
 static int g_extimeDone = 0;
+/* Race epoch: bumped on scene end + level start. Address-keyed latches
+ * (extime done, revive) stick forever when a retry reuses the same board
+ * address; the epoch tells a new race from a stale latch. */
+static int g_epoch = 0;
 
 /* Object<->ball proximity using the object's live position triples (tries
  * both known dynamic-object layouts: +0x10D4 and +0x10E0). The touching
@@ -590,6 +594,27 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         gm_pair2_install();
         wlog("[gm] frame installed\r\n", 24);
     }
+    /* Menu-transition latch clear: retries can reuse the same board address,
+     * so address-change detection alone sticks per-race latches (EXTRATIME
+     * done, revive) forever. Any frame with no live board = menu/teardown
+     * = the next race is a new epoch. Running paused keeps its board, so
+     * ESC never triggers a clear. The scene_end/level_start epoch bump
+     * covers hosts that call them (forces a clear even if a board
+     * pointer survives teardown). */
+    { int ab = 0;
+      if (!IsBadReadPtr((void*)0x005341E0, 4)) { int a2 = *(int*)0x005341E0;
+        if (gm_valid_ptr(a2) && !IsBadReadPtr((void*)a2, 0x600) && !IsBadReadPtr((void*)(a2+0x220), 4)) {
+          int p2 = *(int*)(a2+0x220);
+          if (gm_valid_ptr(p2) && !IsBadReadPtr((void*)p2, 0x60) && !IsBadReadPtr((void*)(p2+0x0C), 4)) {
+            int b2 = *(int*)(p2+0x0C);
+            if (gm_valid_ptr(b2) && !IsBadReadPtr((void*)b2, 0x900)) ab = b2;
+          }
+        }
+      }
+      { static int s_saw = 0; static int s_ep = -1;
+        if (s_ep != g_epoch) { s_ep = g_epoch; ab = 0; }
+        if (!ab) { if (s_saw) { s_saw = 0; g_extimeBoard = 0; g_extimeDone = 0; g_reviveBall = 0; g_reviveBoard = 0; } }
+        else s_saw = 1; } }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
      * get life back before the engine consumes the death. */
     if (g_reviveBall) {
@@ -626,6 +651,12 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             void *mw = NULL;
             static int brdChecked = 0;
             static int brdHas = 0;
+            /* S1 anchor cache: POS tables are level-static, so resolve all
+             * 10 BRANCH(A/B)-POS0i once per board instead of 10 full
+             * AthenaList walks per ball per frame. */
+            static int s_posBoard = 0;
+            static float s_posA[5][3], s_posB[5][3];
+            static unsigned s_posVA = 0, s_posVB = 0;
             if (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) {
                 mw = *(void **)(board + BOARD_MESHWORLD);
                 if (!mw || IsBadReadPtr(mw, 0x500)) mw = NULL;
@@ -634,9 +665,26 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                 int k;
                 if (board != brdChecked) {
                     float pp0[3];
+                    int f2, i2;
                     brdChecked = board;
                     brdHas = (FindS1Position(mw, "BRANCH(A)-POS01", pp0) ||
                               FindS1Position(mw, "BRANCH(B)-POS01", pp0));
+                    s_posBoard = board; s_posVA = 0; s_posVB = 0;
+                    for (f2 = 0; f2 < 2; f2++) for (i2 = 1; i2 <= 5; i2++) {
+                        char pk2[48]; float pp2[3]; int p2;
+                        const char *br2 = f2 ? "BRANCH(B)" : "BRANCH(A)";
+                        for (p2 = 0; br2[p2]; p2++) pk2[p2] = br2[p2];
+                        pk2[p2] = 0;
+                        { char *s2 = pk2 + p2;
+                          *s2++ = '-'; *s2++ = 'P'; *s2++ = 'O'; *s2++ = 'S';
+                          *s2++ = (char)('0' + i2 / 10); *s2++ = (char)('0' + i2 % 10);
+                          *s2 = 0; }
+                        if (FindS1Position(mw, pk2, pp2)) {
+                            float (*dst)[3] = f2 ? s_posB : s_posA;
+                            dst[i2-1][0] = pp2[0]; dst[i2-1][1] = pp2[1]; dst[i2-1][2] = pp2[2];
+                            if (f2) s_posVB |= (1u << (i2 - 1)); else s_posVA |= (1u << (i2 - 1));
+                        }
+                    }
                 }
                 if (brdHas) {
                 for (k = 0; k < bc; k++) {
@@ -652,21 +700,9 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                         int bit = f ? 2 : 4;
                         int i, hit = 0;
                         for (i = 1; i <= 5 && !hit; i++) {
-                            char pk[64], vk[64];
-                            float pp[3];
-                            int p, q;
-                            for (p = 0; br[p]; p++) { pk[p] = br[p]; }
-                            pk[p] = 0;
-                            /* append -POS%02d */
-                            {
-                                char *s = pk + p;
-                                *s++ = '-'; *s++ = 'P'; *s++ = 'O'; *s++ = 'S';
-                                *s++ = (char)('0' + i / 10); *s++ = (char)('0' + i % 10);
-                                *s = 0;
-                            }
-                            for (q = 0; pk[q]; q++) vk[q] = pk[q];
-                            vk[q] = 0;
-                            if (!FindS1Position(mw, pk, pp)) continue;
+                            float *pp;
+                            if (f ? !(s_posVB & (1u << (i - 1))) : !(s_posVA & (1u << (i - 1)))) continue;
+                            pp = f ? s_posB[i - 1] : s_posA[i - 1];
                             {
                                 float dx = pp[0] - bx, dy = pp[1] - by, dz = pp[2] - bz;
                                 float d2 = dx * dx + dy * dy + dz * dz;
@@ -1075,7 +1111,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X q0=0x%X ent=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0, (unsigned)gm_pair2_q0, (unsigned)gm_pair2_ent); wlog(pd, pn); }
+          /* Throttled: per-touch open/write/close here recreated the file
+           * I/O lag DebugLog was disabled for (bit 128 free, board reset
+           * via gm_throttle_board at event entry). */
+          if (gm_throttle(128)) { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X q0=0x%X ent=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0, (unsigned)gm_pair2_q0, (unsigned)gm_pair2_ent); wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
@@ -2313,8 +2352,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; }
-static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; g_epoch++; }
+static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; g_epoch++; }
 
 static void* g_vtable[17] = {
     (void*)sc_dtor,            /* [0] */

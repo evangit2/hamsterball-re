@@ -165,7 +165,25 @@ static void Pennant_Walk(void *board, int doAppend, int *pFlag, int *pPenn) {
                         if (obj && !IsBadReadPtr((void*)obj, 4)) {
                             char *name = *(char**)obj;
                             if (name && !IsBadReadPtr(name, 8)) {
-                                if (my_strnicmp(name, "PENNANT", 7) == 0) {
+                                /* SMALLFLAG first: it starts with 'S', so the FLAG
+                                 * prefix test below can never match it and the
+                                 * old inner SMALLFLAG block was dead code.
+                                 * Small flags ride the shared waver at half
+                                 * size (native SMALLFLAG x0.5). */
+                                if (my_strnicmp(name, "SMALLFLAG", 9) == 0) {
+                                    if (!doAppend || !Pennant_InList(board, (void*)obj)) {
+                                        if (doAppend)
+                                            g_AthenaListAppend(
+                                                (void*)((char*)board + BOARD_FLAG_LIST),
+                                                (int)obj);
+                                        flagCount++;
+                                    }
+                                    if (doAppend && !IsBadReadPtr((char*)obj + 0x24, 4)) {
+                                        *(float*)((char*)obj + 0x1C) *= 0.5f;
+                                        *(float*)((char*)obj + 0x20) *= 0.5f;
+                                        *(float*)((char*)obj + 0x24) *= 0.5f;
+                                    }
+                                } else if (my_strnicmp(name, "PENNANT", 7) == 0) {
                                     if (!doAppend || !Pennant_InList(board, (void*)obj)) {
                                         if (doAppend)
                                             g_AthenaListAppend(
@@ -180,14 +198,6 @@ static void Pennant_Walk(void *board, int doAppend, int *pFlag, int *pPenn) {
                                                 (void*)((char*)board + BOARD_FLAG_LIST),
                                                 (int)obj);
                                         flagCount++;
-                                    }
-                                    /* SMALLFLAG x0.5 on finals only (transient
-                                     * structs die; scaling them is pointless). */
-                                    if (doAppend && my_strnicmp(name, "SMALLFLAG", 9) == 0 &&
-                                        !IsBadReadPtr((char*)obj + 0x24, 4)) {
-                                        *(float*)((char*)obj + 0x1C) *= 0.5f;
-                                        *(float*)((char*)obj + 0x20) *= 0.5f;
-                                        *(float*)((char*)obj + 0x24) *= 0.5f;
                                     }
                                 }
                             }
