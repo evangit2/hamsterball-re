@@ -2170,29 +2170,13 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         }
                     }
                     wlog(lb2, n2);
-                    if (o && g_SquareWobblyActivate) { g_SquareWobblyActivate((void *)o, (void *)lb);
-                        /* Port-computed lean: vanilla's lean driver never fires
-                         * on these objects (0x43ACB0 holds zero lean stores),
-                         * so rates sit 0 and tilt freezes at heap garbage.
-                         * Drive rates from ball-vs-center offset; the native
-                         * integrator (slot 11) + render do the rest. */
-                        if (!IsBadReadPtr((void *)o, 0x1524)) {
-                            /* Proportional tilt: single-axis integrator has no
-                             * restoring force, so rates pin it at the stop.
-                             * Set the angle from ball offset directly; rates
-                             * zeroed so the update holds it. */
-                            float ox = *(float *)(o + 0x10D4);
-                            float tt = (bx - ox) * 0.001f;
-                            if (tt > 0.25f) tt = 0.25f; else if (tt < -0.25f) tt = -0.25f;
-                            *(float *)(o + 0x10F0) = tt;
-                            *(float *)(o + 0x10F4) = 0.0f; *(float *)(o + 0x10FC) = 0.0f;
-                        }
+                    if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
                             char tb3[96]; int tn3;
                             tn3 = wsprintfA(tb3, "[wob] POST obj=0x%X riders=%d\r\n", (unsigned)o, *(int *)(o + 0x110C));
                             wlog(tb3, tn3);
-                        } } }
+                        } }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WAVY)) && my_strnicmp(nm, "N:WAVY", 6) == 0) {
                     int o = 0;
