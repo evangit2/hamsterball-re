@@ -223,15 +223,28 @@ static void UniversalPostSetup(void *board) {
         }
     }
 
-    /* Ice badballs: bare S1 ref named ICEBALL (position ignored) styles
-     * every BadBall-vtable ball on this level via Feature_IceBalls. */
+    /* Ice badballs: any S1 ref named ICEBALL (bare) / ICEBALL1..99 is a
+     * spawn point — Feature_IceBalls spawns one icy badball at each.
+     * Native BADBALL-spawned balls are left alone. */
     {
         DWORD imw = *(DWORD *)((char *)board + BOARD_MESHWORLD);
         if (imw && !IsBadReadPtr((void *)imw, 0x430)) {
             float ip[3] = { 0.0f, 0.0f, 0.0f };
-            if (FindS1Position((void *)imw, "ICEBALL", ip)) {
+            int ii, found = 0;
+            for (ii = 0; ii <= 99 && !found; ii++) {
+                char iname[16];
+                if (ii == 0) {
+                    iname[0] = 'I'; iname[1] = 'C'; iname[2] = 'E';
+                    iname[3] = 'B'; iname[4] = 'A'; iname[5] = 'L';
+                    iname[6] = 'L'; iname[7] = '\0';
+                } else {
+                    wsprintfA(iname, "ICEBALL%d", ii);
+                }
+                if (FindS1Position((void *)imw, iname, ip)) found = 1;
+            }
+            if (found) {
                 OrBoardFeat(board, FEAT_ICEBALL);
-                DebugLog("IceBalls: ICEBALL marker present");
+                DebugLog("IceBalls: ICEBALL ref(s) present");
             }
         }
     }

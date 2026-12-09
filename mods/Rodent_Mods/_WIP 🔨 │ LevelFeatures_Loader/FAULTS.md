@@ -650,3 +650,10 @@ mark them FIXED with the version instead.
 - 2026-12-09 v5 alpha 0.75 (SHIPPED, needs Windows eyes): user-tuned value.
   Rig: 0.75 build runs to the texture stage (same pre-existing 2s race
   crash/dialogs, old+new alike).
+- 2026-12-09 v6 per-name spawns (SHIPPED, needs Windows eyes): ICEBALL /
+  ICEBALL1..99 S1 refs are now SPAWN POINTS — one native-AI badball each at
+  ref XYZ (ball-center, no +24), tagged icy at birth; native BADBALL balls
+  untouched. Old bare-marker-styles-all path removed. Spawn mirrors the Odd
+  spawner field block (ctor + v[1] init + 0x41EF8A trajectory + fields +
+  zero velocity + UNI_BALL_LIST append, one per update, 10-ball cap).
+  Rig: same pre-existing 2s race signature as all builds.

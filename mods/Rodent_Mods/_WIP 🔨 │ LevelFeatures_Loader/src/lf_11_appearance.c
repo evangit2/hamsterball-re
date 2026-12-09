@@ -10,11 +10,11 @@
  * stored ON the ball, plus an ice texture swap (see below) with strict
  * restore-first (mats + blend restored at every render entry + quit).
  *
- * Trigger: bare S1 ref named ICEBALL anywhere in the level (position
- * ignored) -> FEAT_ICEBALL -> this driver styles every BadBall-vtable ball
- * (native S1 BADBALLs and LFL-spawned ones alike) once each, tagged with
- * +0x2CD bit 7 (bits 0-2 belong to the lf_04 event edge flags; bit 7 is
- * free and +0x2CD is game-unused).
+ * Trigger: S1 refs named ICEBALL (bare) + ICEBALL1..ICEBALL99 are SPAWN
+ * POINTS: Feature_IceBalls spawns one native-AI badball at each ref XYZ
+ * (ball-center, no offset) tagged icy at birth (+0x2CD bit 7; bits 0-2
+ * belong to the lf_04 event edge flags, bit 7 is free and +0x2CD is
+ * game-unused). Native BADBALL-spawned balls are never touched.
  */
 
 #define ICE_APPEAR_TAG 0x80
@@ -43,35 +43,118 @@ static void Ball_ApplyIceAppearance(DWORD bb) {
     *(BYTE *)(bb + 0x2CD) |= (BYTE)ICE_APPEAR_TAG;
 }
 
-static void Feature_IceBalls(void *board, int level) {
-    int n, i, styled = 0;
-    DWORD *items;
-    (void)level;
-    if (*(BYTE *)((char *)board + 0x874)) return;  /* pause gate */
-    if (!g_AthenaListGetSize) return;
-    n = g_AthenaListGetSize((void *)((char *)board + UNI_BALL_LIST));
-    if (n <= 0 || n > 64) return;
-    items = *(DWORD **)((char *)board + UNI_BALL_LIST + 0x40C);
-    if (!items || IsBadReadPtr(items, (DWORD)(n * 4))) return;
-    for (i = 0; i < n; i++) {
-        DWORD bb = items[i];
-        DWORD vt;
-        if (!bb || IsBadReadPtr((void *)bb, 0xD00)) continue;
-        vt = *(DWORD *)bb;
-        if (vt != BADBALL_VTABLE) continue;
-        if ((*(BYTE *)(bb + 0x2CD)) & ICE_APPEAR_TAG) continue;
-        Ball_ApplyIceAppearance(bb);
-        styled++;
-    }
-    if (styled > 0) {
-        char ibg[64];
-        wsprintfA(ibg, "IceBalls: styled %d badball(s)", styled);
-        DebugLog(ibg);
+/* ---- Per-name icy badballs (coldball-style, 2026-12-09) ----
+ * S1 refs named ICEBALL (bare) + ICEBALL1..ICEBALL99 are SPAWN POINTS:
+ * each spawns one native-AI badball at the ref XYZ (ball-center, no offset)
+ * tagged icy at birth. Native BADBALL-spawned balls are left alone.
+ * Replaces the old bare-marker-styles-all behavior. */
+#define ICEBALL_MAX 8
+static DWORD g_iceBoard = 0;
+static float g_icePos[ICEBALL_MAX][3];
+static int g_iceN = 0;
+static int FindS1Position(void *meshWorld, const char *want, float *out);
+
+/* Collect ICEBALL* spawn positions for this board (called on board change). */
+static void IceRescan(void *board) {
+    DWORD mw;
+    int i;
+    g_iceN = 0;
+    g_iceBoard = (DWORD)board;
+    if (!board) return;
+    mw = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+    if (!mw || IsBadReadPtr((void *)mw, 0x430)) return;
+    for (i = 0; i <= 99 && g_iceN < ICEBALL_MAX; i++) {
+        char name[16];
+        float p[3];
+        if (i == 0) {
+            name[0] = 'I'; name[1] = 'C'; name[2] = 'E'; name[3] = 'B';
+            name[4] = 'A'; name[5] = 'L'; name[6] = 'L'; name[7] = '\0';
+        } else {
+            wsprintfA(name, "ICEBALL%d", i);
+        }
+        if (!FindS1Position((void *)mw, name, p)) continue;
+        g_icePos[g_iceN][0] = p[0];
+        g_icePos[g_iceN][1] = p[1];
+        g_icePos[g_iceN][2] = p[2];
+        g_iceN++;
     }
 }
 
+/* Spawn one icy badball at (x,y,z). Mirrors the Odd BadBallSpawner field
+ * block (ctor + v[1] init + trajectory + fields + zero velocity + append),
+ * except the ref XYZ is ball-center (no +24) and the ball is tagged icy. */
+static void IceSpawnOne(void *board, float x, float y, float z) {
+    void *mem;
+    void *badball;
+    int *bb;
+    DWORD physObj;
+    if (!g_operatorNew || !g_BadBallCtor) return;
+    mem = g_operatorNew(0xC64);
+    if (!mem) return;
+    badball = g_BadBallCtor(mem, (int)board);
+    if (!badball) return;
+    { DWORD *bbv = *(DWORD **)badball;
+      if (bbv && !IsBadReadPtr(bbv, 8)) {
+          void (__thiscall *bbInit)(DWORD) = (void (__thiscall *)(DWORD))bbv[1];
+          if (bbInit) bbInit((DWORD)badball);
+      } }
+    if (g_BallSetTrajectory)
+        g_BallSetTrajectory(badball, 0x41EF8A, x, y, z, 0.0f);
+    bb = (int *)badball;
+    memcpy(&bb[0x59], &x, sizeof(int));
+    memcpy(&bb[0x5A], &y, sizeof(int));
+    memcpy(&bb[0x5B], &z, sizeof(int));
+    bb[0x9E] = 0x3F000000;  /* 0.5f */
+    bb[0x9F] = 0x3DCCCCCD;  /* 0.1f */
+    bb[0xA1] = 0x41C00000;  /* 24.0f */
+    bb[0x62] = 0x40A00000;  /* 5.0f */
+    bb[6] = -1;
+    physObj = bb[0x69];
+    if (physObj && g_BallSetVec3AtOffset) {
+        float velVec[3] = { 0.0f, 0.0f, 0.0f };
+        g_BallSetVec3AtOffset((void *)physObj, velVec);
+        { DWORD *vtbl = *(DWORD **)physObj;
+          if (vtbl) {
+              void (__fastcall *fn10)(DWORD) = (void (__fastcall *)(DWORD))vtbl[0x4];
+              if (fn10) fn10((DWORD)physObj);
+          } }
+    }
+    Ball_ApplyIceAppearance((DWORD)badball);
+    if (g_AthenaListAppend)
+        g_AthenaListAppend((void *)((char *)board + UNI_BALL_LIST), (int)badball);
+}
+
+static void Feature_IceBalls(void *board, int level) {
+    int n, i, tagged = 0;
+    DWORD *items;
+    (void)level;
+    if (*(BYTE *)((char *)board + 0x874)) return;  /* pause gate */
+    if (!g_AthenaListGetSize || !g_BadBallCtor || !g_operatorNew ||
+        !g_BallSetTrajectory || !g_AthenaListAppend) return;
+    if ((DWORD)board != g_iceBoard) IceRescan(board);
+    if (g_iceN <= 0) return;
+    n = g_AthenaListGetSize((void *)((char *)board + UNI_BALL_LIST));
+    if (n < 0 || n > 64) return;
+    if (n > 0) {
+        items = *(DWORD **)((char *)board + UNI_BALL_LIST + 0x40C);
+        if (!items || IsBadReadPtr(items, (DWORD)(n * 4))) return;
+        for (i = 0; i < n; i++) {
+            DWORD bb = items[i];
+            if (!bb || IsBadReadPtr((void *)bb, 0xD00)) continue;
+            if (*(DWORD *)bb != BADBALL_VTABLE) continue;
+            if ((*(BYTE *)(bb + 0x2CD)) & ICE_APPEAR_TAG) tagged++;
+        }
+    }
+    if (tagged >= g_iceN) return;   /* all named iceballs present */
+    if (n >= 10) return;            /* Odd's ball-list cap */
+    /* Spawn the first missing one (one per update, gentle like Odd). */
+    IceSpawnOne(board, g_icePos[tagged][0], g_icePos[tagged][1],
+                g_icePos[tagged][2]);
+    { char ibg[80]; wsprintfA(ibg, "IceBalls: spawned icy badball %d/%d",
+        tagged + 1, g_iceN); DebugLog(ibg); }
+}
+
 /* ---- Ice texture swap: per-draw mat redirect, coldballs only ----
- *
  * Tint alone can't beat a near-black texture (tint multiplies it), so the
  * ice look swaps the TEXTURE: per Ball_Render draw of a tagged coldball,
  * mat[0x12] (texture object, +0x48) is redirected to a preloaded
