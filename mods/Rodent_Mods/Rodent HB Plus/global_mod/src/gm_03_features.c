@@ -31,7 +31,7 @@ static void InitBridge(void *board) {
     /* Step 1: MeshWorld — store at ext+UNI_BONK_STORE */
     void *meshMem = g_operatorNew(0x10D0);
     if (!meshMem) return;
-    void *meshWorld = g_LevelMeshWorldCtor(meshMem, gfx, "Levels\\\\Level2-Bridge");
+    void *meshWorld = g_LevelMeshWorldCtor(meshMem, gfx, "Levels\\Level2-Bridge");
     *(void **)((char *)ext + UNI_BONK_STORE) = meshWorld;
 
     /* Step 2: RenderObj — store at ext+UNI_SAW1_OBJ */
@@ -76,7 +76,7 @@ static void Feature_BridgeAnimation(void *board, int level) {
     float *anglePtr; int *statePtr; int *counterPtr; float *pivotX; float *pivotY; float *pivotZ;
     if (!ext) return;
     // UNI_* is canonical — writers (InitBridge, LoadExtraMeshes) store at ext+UNI_*.
-    renderObj = *(DWORD *)((char *)ext + UNI_BONK_STORE);
+    renderObj = *(DWORD *)((char *)ext + UNI_SAW1_OBJ);
     anglePtr = (float*)((char*)ext + UNI_BRIDGE_ANGLE);
     statePtr = (int*)((char*)ext + UNI_BRIDGE_STATE);
     counterPtr = (int*)((char*)ext + UNI_BRIDGE_COUNTER);

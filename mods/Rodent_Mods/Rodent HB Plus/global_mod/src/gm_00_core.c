@@ -1198,14 +1198,14 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_POPCYL_MESH_BASE 0xB940  /* PopCylinder meshes (2*4) */
 #define UNI_BBRIDGE1_MESH    0xB948  /* BBridge1 mesh (Master) */
 #define UNI_BBRIDGE2_MESH    0xB94C  /* BBridge2 mesh (Master) */
-#define UNI_YELLOWLINK_MESH  0xB950  /* YellowLink chain MeshNode (Tower +0x4374) */
+#define UNI_YELLOWLINK_MESH  0xBA40  /* YellowLink chain MeshNode (Tower +0x4374; was 0xB950 clobbering OFF_COLLISION_FLAGS) */
 
 /* ── Clobber-fix: dedicated slots in free tail 0xB990+ (were sharing 0x85E8/85F0/8638/863C/8640) ──
  * FALLOUT1 was storing at BRIDGE_COUNTER (0x863C), Toob Saw2 at BRIDGE_STATE (0x8638),
  * bridge pivot at WINDMILL_X (0x8640), and BadBall table at MESH_4 (0x85F0, 36B overflow
  * into MESH_5..13 which are swirl/windmill state). All now have private slots. */
-#define UNI_SAW2_TOOB_OBJ    0xB990  /* Saw2 Toob ALERTSAW3 object (was BRIDGE_STATE) */
-#define UNI_FALLOUT_OBJ      0xB994  /* Fallout1 object (was BRIDGE_COUNTER) */
+#define UNI_SAW2_TOOB_OBJ    0xBA44  /* Saw2 Toob ALERTSAW3 object (was 0xB990 overlapping COLL_FLAG_PIPECHROME/ALERTSAW4) */
+#define UNI_FALLOUT_OBJ      0xBA48  /* Fallout1 object (was 0xB994 inside collision-flag tail) */
 #define UNI_BRIDGE_PIVOT_X   0xB998  /* Bridge pivot X (was WINDMILL_X) */
 #define UNI_BRIDGE_PIVOT_Y   0xB99C  /* Bridge pivot Y */
 #define UNI_BRIDGE_PIVOT_Z   0xB9A0  /* Bridge pivot Z */

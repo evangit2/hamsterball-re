@@ -165,8 +165,8 @@ static void hbus_ring(hbus_t *b, const char *name)
     }
     if (i >= HBUS_NPULSE) {
         if (free_i < 0) return;
-        strncpy((char*)b->pulses[i].name, name, HBUS_NAMELEN - 1);
-        ((char*)b->pulses[i].name)[HBUS_NAMELEN - 1] = 0;
+        strncpy((char*)b->pulses[free_i].name, name, HBUS_NAMELEN - 1);
+        ((char*)b->pulses[free_i].name)[HBUS_NAMELEN - 1] = 0;
         i = free_i;
     }
     InterlockedIncrement((LONG*)&b->pulses[i].count);

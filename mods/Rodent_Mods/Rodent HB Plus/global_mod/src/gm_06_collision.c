@@ -622,9 +622,15 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     if ((*(BYTE*)((char*)ext + COLL_FLAG_OPENSESAME)) && my_stricmp(name, "E:OPENSESAME") == 0) {
         if (g_TrapdoorOpen) {
             int count = *(int *)((char *)ext + UNI_DRAWBRIDGE_COUNT);
-            int item = 0;
-            if (count >= 1) item = **(int **)((char *)ext + UNI_DRAWBRIDGE_DATA);
-            g_TrapdoorOpen(item);
+            int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_DRAWBRIDGE_DATA) : NULL;
+            if (data && !IsBadReadPtr(data, count * 4)) {
+                int di;
+                for (di = 0; di < count; di++) {
+                    int item = data[di];
+                    if (!item || IsBadReadPtr((void *)item, 0x10E0)) continue;
+                    g_TrapdoorOpen(item);
+                }
+            }
         }
     }
 
