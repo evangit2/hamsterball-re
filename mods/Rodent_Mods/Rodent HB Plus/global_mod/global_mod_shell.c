@@ -2141,7 +2141,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         float bp[3];
                         void *bmw = (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) ? *(void **)(board + BOARD_MESHWORLD) : NULL;
                         if (bmw && !IsBadReadPtr(bmw, 0x500) && FindS1Position(bmw, "TIMEBUTTON", bp)) {
-                            int bo = gm_exact_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f, 0);
+                            int bo = gm_exact_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f, 1);
                             if (!bo) bo = gm_nearest_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f);
                             if (bo && !IsBadReadPtr((void *)bo, 0x1100) && *(char *)(bo + 0x10E4) == 0) {
                                 char fb[96]; int fn2;
