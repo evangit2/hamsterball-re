@@ -583,29 +583,6 @@ static int gm_pair2_lookup(const char *b, int *p0, int *p1);
 
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
-    extern int wobTraceObj, wobTraceBoard, wobTraceN;
-    if (!g_api || !g_bus) return;
-    if (!g_installed) {
-        g_installed = 1;
-        PatchThread(NULL);
-        gm_pair2_install();
-        wlog("[gm] frame installed (trial v3 wobdiag)\r\n", 68);
-    }
-    /* FIRST-touch tilt trace (temporary probe): per-frame tilt+riders for
-     * 120 frames after each deck's first touch. */
-    if (wobTraceObj && wobTraceN > 0) {
-        int tboard = gm_app_board();
-        if (tboard && tboard == wobTraceBoard && gm_valid_ptr(wobTraceObj) &&
-            !IsBadReadPtr((void *)wobTraceObj, 0x1524)) {
-            char tb[128]; int tn;
-            tn = wsprintfA(tb, "[wob] TRACE obj=0x%X n=%d tilt=%d,%d riders=%d\r\n",
-                (unsigned)wobTraceObj, wobTraceN,
-                *(int *)(wobTraceObj + 0x10F0), *(int *)(wobTraceObj + 0x10F4),
-                *(int *)(wobTraceObj + 0x110C));
-            wlog(tb, tn);
-            if (--wobTraceN <= 0) wobTraceObj = 0;
-        } else { wobTraceN = 0; wobTraceObj = 0; }
-    }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
      * get life back before the engine consumes the death. */
     if (g_reviveBall) {
@@ -922,8 +899,6 @@ int gm_pair2_fires = 0;
 int gm_pair2_p0 = 0;
 int gm_pair2_q0 = 0;
 int gm_pair2_ent = 0;
-/* FIRST-touch tilt trace (temporary probe, Wobbly only). */
-int wobTraceObj = 0, wobTraceBoard = 0, wobTraceN = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
@@ -2237,33 +2212,6 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         }
                     }
                     wlog(lb2, n2);
-                    /* FIRST-touch probe (temporary): rider entries + tilt
-                     * before Activate, then a 120-frame tilt trace. */
-                    { static int wfBoard = 0, wfObj = 0;
-                    if (o && !IsBadReadPtr((void *)o, 0x1524) &&
-                        (board != wfBoard || o != wfObj)) {
-                        char fb[192]; int fn2, rc0 = *(int *)(o + 0x110C);
-                        wfBoard = board; wfObj = o;
-                        wobTraceObj = o; wobTraceBoard = board; wobTraceN = 120;
-                        fn2 = wsprintfA(fb, "[wob] FIRST obj=0x%X riders=%d tilt=%d,%d ball=%d,%d,%d\r\n",
-                            (unsigned)o, rc0, *(int *)(o + 0x10F0), *(int *)(o + 0x10F4),
-                            (int)bx, (int)by, (int)bz);
-                        wlog(fb, fn2);
-                        if (!IsBadReadPtr((void *)(o + 0x1108), 0x410)) {
-                            int rn = *(int *)(o + 0x1108 + 4);
-                            int *rit = 0;
-                            int ri, rmax;
-                            if (!IsBadReadPtr((void *)(o + 0x1108 + 0x40C), 4))
-                                rit = *(int **)(o + 0x1108 + 0x40C);
-                            rmax = rn > 3 ? 3 : rn;
-                            for (ri = 0; ri < rmax; ri++) {
-                                if (IsBadReadPtr(rit + ri * 2, 8)) break;
-                                fn2 = wsprintfA(fb, "[wob] RIDE obj=0x%X [%d] ball=0x%X t=%d\r\n",
-                                    (unsigned)o, ri, (unsigned)rit[ri * 2], rit[ri * 2 + 1]);
-                                wlog(fb, fn2);
-                            }
-                        }
-                    } }
                     if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
