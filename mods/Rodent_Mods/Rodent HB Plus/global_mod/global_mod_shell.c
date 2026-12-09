@@ -2178,12 +2178,13 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                          * integrator (slot 11) + render do the rest. */
                         if (!IsBadReadPtr((void *)o, 0x1524)) {
                             float ox = *(float *)(o + 0x10D4), oz = *(float *)(o + 0x10DC);
-                            float rx = (bx - ox) * 0.0002f, rz = (bz - oz) * 0.0002f;
+                            float rx = (bx - ox) * 0.00005f, rz = (bz - oz) * 0.00005f;
                             float tt = *(float *)(o + 0x10F0);
-                            if (rx > 0.02f) rx = 0.02f; else if (rx < -0.02f) rx = -0.02f;
-                            if (rz > 0.02f) rz = 0.02f; else if (rz < -0.02f) rz = -0.02f;
+                            if (rx > 0.005f) rx = 0.005f; else if (rx < -0.005f) rx = -0.005f;
+                            if (rz > 0.005f) rz = 0.005f; else if (rz < -0.005f) rz = -0.005f;
                             *(float *)(o + 0x10F4) = rx; *(float *)(o + 0x10FC) = rz;
-                            if (tt > 1.0f || tt < -1.0f) *(float *)(o + 0x10F0) = 0.0f;
+                            if (tt > 0.25f) *(float *)(o + 0x10F0) = 0.25f;
+                            else if (tt < -0.25f) *(float *)(o + 0x10F0) = -0.25f;
                         }
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
