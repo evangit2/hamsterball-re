@@ -891,12 +891,15 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
         "pushal\n\t"
         "pushfl\n\t"
         "incl _gm_pair2_fires\n\t"
+        "movl 0x04(%%esp), %%ecx\n\t"
+        "movl %%ecx, _gm_pair2_p0\n\t"
         "popfl\n\t"
         "popal\n\t"
         "jmp *_gm_pair2_back\n\t"
         ::: "memory");
 }
 int gm_pair2_fires = 0;
+int gm_pair2_p0 = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
@@ -923,7 +926,7 @@ static void gm_pair2_install(void) {
       if (h) fic = (void (__stdcall *)(void*,void*,unsigned))GetProcAddress(h, "FlushInstructionCache");
       if (fic) fic((void*)-1, t, 8); }
     gm_pair2_on = 1;
-    wlog("[pair2] chained counter-only\r\n", 30);
+    wlog("[pair2] chained stage2 p0\r\n", 27);
 }
 static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
     int i;
@@ -992,7 +995,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d\r\n", (const char *)b, gm_pair2_fires); wlog(pd, pn); }
+          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0); wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
