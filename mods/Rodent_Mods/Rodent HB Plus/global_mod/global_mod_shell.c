@@ -1018,7 +1018,24 @@ static int gm_exact_obj(int board, void *ext, int family,
         }
         if (!famok) return 0;
     }
-    (void)bx; (void)by; (void)bz; (void)maxR; (void)gate2;
+    /* Deck-jump motion gate (not a search): first touch on a new deck still
+     * names the old one (event runs ahead of the tap) and that stale drive
+     * tilted decks the ball had left. If the ball jumped between touches,
+     * skip this one touch (native covers it); resume when the tap catches
+     * up. 500^2 = 250000. */
+    {
+        static int mgBoard = 0;
+        static float mgPx = 0, mgPy = 0, mgPz = 0;
+        static int mgHave = 0;
+        if (board != mgBoard) { mgBoard = board; mgHave = 0; }
+        if (mgHave) {
+            float mdx = bx - mgPx, mdy = by - mgPy, mdz = bz - mgPz;
+            float md2 = mdx * mdx + mdy * mdy + mdz * mdz;
+            mgPx = bx; mgPy = by; mgPz = bz;
+            if (md2 > 250000.0f) return 0;
+        } else { mgPx = bx; mgPy = by; mgPz = bz; mgHave = 1; }
+    }
+    (void)maxR; (void)gate2;
     return ent;
 }
 
