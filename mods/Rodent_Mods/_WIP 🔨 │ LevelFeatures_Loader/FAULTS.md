@@ -629,3 +629,15 @@ mark them FIXED with the version instead.
   state, never a stranded unrecorded swap). Rig: same 2s race crash with and
   without textures on both old+new DLLs (pre-existing env issue, needs
   tagged-ball render for real coverage) — confirm on Windows.
+- 2026-12-09 v3 bisect B (emission-disarm, PARTIALLY FIXED, needs Windows
+  eyes): v2 fixed alphas but user reports level now renders as if it has no
+  light object. New prime suspect: armed emission (+0xC80=1) runs the native
+  Ball_Render emission path (SetViewportClip + PackColorRGB + gfx+0x7a8=0)
+  on every on-screen ball draw — shipped v13.42 never rendered on-screen
+  (Odd balls far away, TestPlaneIntersection early-out), so this path is
+  first executing now. This build disarms emission only
+  (+0xC80=0, +0xC88 cleared); tint + texture swap unchanged. If lighting is
+  back, emission path is the vector and glow gets re-added safely; if not,
+  swap is the vector. Rig: no-Textures boot reaches texture dialog (past
+  the 2s race — DLL runs); with Textures the pre-existing 2s race crash
+  fires on old+new DLLs alike.

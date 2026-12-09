@@ -25,7 +25,10 @@
 /* Ice preset, IEEE 754 bits (memcpy, never int-cast):
  *   tint     (0.70, 0.85, 1.00) pale diffuse (FAULTS 2026-12-08 spec,
  *            matches coldball.cpp apply_ice)
- *   emission (0.60, 0.85, 1.00) cold-blue glow, +0xC80 armed */
+ *   emission DISARMED 2026-12-09 bisect B: armed emission (+0xC80=1) runs
+ *   the native Ball_Render emission path (SetViewportClip + PackColorRGB +
+ *   gfx+0x7a8=0) on every on-screen ball draw, prime suspect for the
+ *   level-lighting break. Tint + texture swap stay on. */
 static void Ball_ApplyIceAppearance(DWORD bb) {
     float f;
     if (!bb || IsBadReadPtr((void *)bb, 0xD00)) return;
@@ -33,10 +36,10 @@ static void Ball_ApplyIceAppearance(DWORD bb) {
     f = 0.70f; memcpy((void *)(bb + 0x2AC), &f, sizeof(float));
     f = 0.85f; memcpy((void *)(bb + 0x2B0), &f, sizeof(float));
     f = 1.00f; memcpy((void *)(bb + 0x2B4), &f, sizeof(float));
-    f = 0.60f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
-    f = 0.85f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
-    f = 1.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
-    *(BYTE *)(bb + 0xC80) = 1;
+    f = 0.00f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
+    f = 0.00f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
+    f = 0.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
+    *(BYTE *)(bb + 0xC80) = 0;
     *(BYTE *)(bb + 0x2CD) |= (BYTE)ICE_APPEAR_TAG;
 }
 
