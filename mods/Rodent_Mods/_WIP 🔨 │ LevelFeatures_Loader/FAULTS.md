@@ -657,10 +657,19 @@ mark them FIXED with the version instead.
   spawner field block (ctor + v[1] init + 0x41EF8A trajectory + fields +
   zero velocity + UNI_BALL_LIST append, one per update, 10-ball cap).
   Rig: same pre-existing 2s race signature as all builds.
-- 2026-12-09 v6 test attempt BLOCKED on rig: 10+ boot attempts (old+new
-  DLLs, with/without Textures, with/without null-.asoundrc and
-  LIBGL_ALWAYS_SOFTWARE=1) all die at 0001:00069443 RUNTIME 2s or stall at
-  the stock texture dialog — App init never reaches a board, so the spawn
-  path cannot execute here. Verdict needs Windows: confirm
-  "IceBalls: spawned icy badball 1/N" log lines + icy look on the ICEBALL
-  refs, native BADBALL balls untouched.
+- 2026-12-09 v6 retest RIG-VERIFIED (spawn works): rig fixed (was testing
+  the wrong install — hamsterball_test is an incomplete shell; the real
+  rig is /tmp/icetest2 from Dec 8, boots to title). Root-caused two real
+  bugs via log forensics + objdump: (1) setup-time game-heap alloc corrupts
+  the load (postscan spawn removed — spawn belongs to updates only);
+  (2) op_new(0xC64) is 52 bytes SHORT, native CreateBadBall 0x40BCA0 uses
+  0xC98 — the +0xC88 tint writes overflowed the heap (delayed crash).
+  Fixed both (+HOME from raw S1, Odd spawner size too). Rig log proves the
+  full chain on Odd TT: postscan n=1, create, rescan n=1 (256-retry
+  iterator collect), update, ctor/traj/fields/append ok, spawned 1/1, no
+  duplicates, tagged ball renders through native ApplyMat, no crash.
+  Visual look of the ice + final lighting check needs Windows eyes. Author
+  note: put ICEBALL refs slightly offset from player/BADBALL spawns (same
+  XYZ = balls start overlapped).
+- 2026-12-09 v6 test SUPERSEDED by retest above (rig was fixed — wrong
+  install tested before; hamsterball_test lacks Textures and cannot boot).

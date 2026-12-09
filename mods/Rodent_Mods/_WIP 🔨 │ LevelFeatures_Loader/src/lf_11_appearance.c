@@ -52,47 +52,122 @@ static void Ball_ApplyIceAppearance(DWORD bb) {
 static DWORD g_iceBoard = 0;
 static float g_icePos[ICEBALL_MAX][3];
 static int g_iceN = 0;
-static int FindS1Position(void *meshWorld, const char *want, float *out);
+
+/* Bare ICEBALL, or ICEBALL + all-digit suffix (case-insensitive). */
+static int IceMatchName(const char *name) {
+    int i = 0, j, nd;
+    if (!name) return 0;
+    while (i < 7) {
+        char a = name[i];
+        const char *want = "ICEBALL";
+        if (a >= 'a' && a <= 'z') a -= ('a' - 'A');
+        if (a != want[i]) return 0;
+        i++;
+    }
+    if (name[7] == '\0') return 1;
+    j = 7; nd = 0;
+    while (name[j] >= '0' && name[j] <= '9') { j++; nd++; }
+    if (nd > 0 && name[j] == '\0') return 1;
+    return 0;
+}
+
+/* Single-pass S1 walk collecting all ICEBALL* positions.
+ * Returns -1 when no AthenaList iterator is free (counter window after
+ * big native S1 walks) — caller retries. Else the count (may be 0).
+ * One GetIterator per call: never burns 100 iterator slots like a
+ * per-name FindS1Position loop. */
+static int IceCollectRaw(void *mw, float pos[][3], int max) {
+    MEMORY_BASIC_INFORMATION mbi;
+    DWORD objDb, *array, savedIter;
+    int iter, count, idx, n = 0;
+    if (!mw || !pos || max <= 0) return -1;
+    if (!g_AthenaListGetIterator || !g_AthenaListGetSize) return -1;
+    if (!VirtualQuery(mw, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return -1;
+    objDb = *(DWORD *)((char *)mw + 0x480);
+    if (!objDb) return -1;
+    if (!VirtualQuery((void *)objDb, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return -1;
+    if (!VirtualQuery((void *)(objDb + 0x894), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return -1;
+    iter = g_AthenaListGetIterator((void *)(objDb + 0x894));
+    if (iter < 0 || iter > 16) return -1;
+    if (!VirtualQuery((void *)(objDb + 0x89C + iter * 4), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return -1;
+    savedIter = *(DWORD *)(objDb + 0x89C + iter * 4);
+    *(DWORD *)(objDb + 0x89C + iter * 4) = 0;
+    if (!VirtualQuery((void *)(objDb + 0x898), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
+        *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter; return -1;
+    }
+    count = *(int *)(objDb + 0x898);
+    if (count <= 0 || count > 8192) {
+        *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter; return -1;
+    }
+    if (!VirtualQuery((void *)(objDb + 0xCA0), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
+        *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter; return -1;
+    }
+    array = *(DWORD **)(objDb + 0xCA0);
+    if (!array || !VirtualQuery(array, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
+        *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter; return -1;
+    }
+    *(DWORD *)(objDb + 0x89C + iter * 4) = 1;
+    for (idx = 0; idx < count; idx++) {
+        DWORD *obj = (DWORD *)array[idx];
+        char *name;
+        if (!obj) continue;
+        if (!VirtualQuery(obj, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) continue;
+        name = *(char **)obj;
+        if (!name) continue;
+        if (!VirtualQuery(name, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) continue;
+        if (n < max && IceMatchName(name)) {
+            if (!VirtualQuery((void *)((char *)obj + 0x04), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+            pos[n][0] = *(float *)((char *)obj + 0x04);
+            pos[n][1] = *(float *)((char *)obj + 0x08);
+            pos[n][2] = *(float *)((char *)obj + 0x0C);
+            n++;
+        }
+    }
+    *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter;
+    return n;
+}
+
+static int IceCollect(void *mw, float pos[][3], int max) {
+    int t, r;
+    /* Up to 256 attempts: the AthenaList iterator counter wraps 255->1,
+     * so any starting window is guaranteed to reach a valid (<=16) slot.
+     * Attempts are cheap (one GetIterator) until one succeeds. */
+    for (t = 0; t < 256; t++) {
+        r = IceCollectRaw(mw, pos, max);
+        if (r >= 0) return r;
+    }
+    return 0;
+}
 
 /* Collect ICEBALL* spawn positions for this board (called on board change). */
 static void IceRescan(void *board) {
     DWORD mw;
-    int i;
     g_iceN = 0;
     g_iceBoard = (DWORD)board;
     if (!board) return;
     mw = *(DWORD *)((char *)board + BOARD_MESHWORLD);
     if (!mw || IsBadReadPtr((void *)mw, 0x430)) return;
-    for (i = 0; i <= 99 && g_iceN < ICEBALL_MAX; i++) {
-        char name[16];
-        float p[3];
-        if (i == 0) {
-            name[0] = 'I'; name[1] = 'C'; name[2] = 'E'; name[3] = 'B';
-            name[4] = 'A'; name[5] = 'L'; name[6] = 'L'; name[7] = '\0';
-        } else {
-            wsprintfA(name, "ICEBALL%d", i);
-        }
-        if (!FindS1Position((void *)mw, name, p)) continue;
-        g_icePos[g_iceN][0] = p[0];
-        g_icePos[g_iceN][1] = p[1];
-        g_icePos[g_iceN][2] = p[2];
-        g_iceN++;
-    }
+    g_iceN = IceCollect((void *)mw, g_icePos, ICEBALL_MAX);
+    { char ibg[64]; wsprintfA(ibg, "ICE rescan: board=0x%08X n=%d",
+        (DWORD)board, g_iceN); ImpDiag(ibg); }
 }
 
-/* Spawn one icy badball at (x,y,z). Mirrors the Odd BadBallSpawner field
- * block (ctor + v[1] init + trajectory + fields + zero velocity + append),
- * except the ref XYZ is ball-center (no +24) and the ball is tagged icy. */
+/* Spawn one icy badball at (x,y,z). Mirrors native CreateBadBall 0x40BCA0
+ * (objdump-verified): op_new(0xC98) + BadBall_ctor + v[1] init + pos/HOME
+ * from raw S1 floats + Odd-proven field block + zero velocity default +
+ * UNI_BALL_LIST append. 0xC98 is REQUIRED (not 0xC64): the ice tint writes
+ * ball+0xC88..0xC90 (3208..3220), past the end of a 0xC64 (3172) block —
+ * that overflow corrupted the heap and crashed minutes later. */
 static void IceSpawnOne(void *board, float x, float y, float z) {
     void *mem;
     void *badball;
     int *bb;
-    DWORD physObj;
     if (!g_operatorNew || !g_BadBallCtor) return;
-    mem = g_operatorNew(0xC64);
+    mem = g_operatorNew(0xC98);
     if (!mem) return;
     badball = g_BadBallCtor(mem, (int)board);
     if (!badball) return;
+    ImpDiag("ICE spawn: ctor ok");
     { DWORD *bbv = *(DWORD **)badball;
       if (bbv && !IsBadReadPtr(bbv, 8)) {
           void (__thiscall *bbInit)(DWORD) = (void (__thiscall *)(DWORD))bbv[1];
@@ -100,6 +175,7 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
       } }
     if (g_BallSetTrajectory)
         g_BallSetTrajectory(badball, 0x41EF8A, x, y, z, 0.0f);
+    ImpDiag("ICE spawn: traj ok");
     bb = (int *)badball;
     memcpy(&bb[0x59], &x, sizeof(int));
     memcpy(&bb[0x5A], &y, sizeof(int));
@@ -109,19 +185,17 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
     bb[0xA1] = 0x41C00000;  /* 24.0f */
     bb[0x62] = 0x40A00000;  /* 5.0f */
     bb[6] = -1;
-    physObj = bb[0x69];
-    if (physObj && g_BallSetVec3AtOffset) {
-        float velVec[3] = { 0.0f, 0.0f, 0.0f };
-        g_BallSetVec3AtOffset((void *)physObj, velVec);
-        { DWORD *vtbl = *(DWORD **)physObj;
-          if (vtbl) {
-              void (__fastcall *fn10)(DWORD) = (void (__fastcall *)(DWORD))vtbl[0x4];
-              if (fn10) fn10((DWORD)physObj);
-          } }
-    }
+    /* HOME = raw spawn XYZ (native 0x40BCA0 copies S1+4..C to +0xC60..68).
+     * No explicit velocity: native create leaves ctor defaults; the Odd
+     * spawner's physObj block is dormant-unproven and stays out. */
+    memcpy(&bb[0x318], &x, sizeof(int));  /* +0xC60 home x */
+    memcpy(&bb[0x319], &y, sizeof(int));  /* +0xC64 home y */
+    memcpy(&bb[0x31A], &z, sizeof(int));  /* +0xC68 home z */
+    ImpDiag("ICE spawn: fields ok");
     Ball_ApplyIceAppearance((DWORD)badball);
     if (g_AthenaListAppend)
         g_AthenaListAppend((void *)((char *)board + UNI_BALL_LIST), (int)badball);
+    ImpDiag("ICE spawn: appended");
 }
 
 static void Feature_IceBalls(void *board, int level) {
@@ -133,6 +207,8 @@ static void Feature_IceBalls(void *board, int level) {
         !g_BallSetTrajectory || !g_AthenaListAppend) return;
     if ((DWORD)board != g_iceBoard) IceRescan(board);
     if (g_iceN <= 0) return;
+    { char ebg[64]; wsprintfA(ebg, "ICE update: board=0x%08X n=%d",
+        (DWORD)board, g_iceN); ImpDiag(ebg); }
     n = g_AthenaListGetSize((void *)((char *)board + UNI_BALL_LIST));
     if (n < 0 || n > 64) return;
     if (n > 0) {
@@ -148,10 +224,12 @@ static void Feature_IceBalls(void *board, int level) {
     if (tagged >= g_iceN) return;   /* all named iceballs present */
     if (n >= 10) return;            /* Odd's ball-list cap */
     /* Spawn the first missing one (one per update, gentle like Odd). */
+    { char sbg[80]; wsprintfA(sbg, "ICE spawn enter %d/%d",
+        tagged + 1, g_iceN); ImpDiag(sbg); }
     IceSpawnOne(board, g_icePos[tagged][0], g_icePos[tagged][1],
                 g_icePos[tagged][2]);
-    { char ibg[80]; wsprintfA(ibg, "IceBalls: spawned icy badball %d/%d",
-        tagged + 1, g_iceN); DebugLog(ibg); }
+    { char ibg[80]; wsprintfA(ibg, "ICE spawned icy badball %d/%d",
+        tagged + 1, g_iceN); ImpDiag(ibg); }
 }
 
 /* ---- Ice texture swap: per-draw mat redirect, coldballs only ----

@@ -1263,8 +1263,9 @@ static void Feature_BadBallSpawner(void *board, int level) {
         if (snd) g_SoundPlay3D((void *)snd, spawnX, spawnY, spawnZ, 1.0f);
     }
 
-    /* Create BadBall */
-    void *mem = g_operatorNew(0xC64);
+    /* Create BadBall — 0xC98 is the native size (CreateBadBall 0x40BCA0,
+     * objdump-verified); 0xC64 overflows at +0xC88 writes. */
+    void *mem = g_operatorNew(0xC98);
     if (!mem) return;
     void *badball = g_BadBallCtor(mem, (int)board);
     if (!badball) return;
