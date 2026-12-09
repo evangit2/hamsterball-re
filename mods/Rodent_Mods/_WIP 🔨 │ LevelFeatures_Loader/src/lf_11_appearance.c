@@ -196,6 +196,17 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
     if (g_AthenaListAppend)
         g_AthenaListAppend((void *)((char *)board + UNI_BALL_LIST), (int)badball);
     ImpDiag("ICE spawn: appended");
+    /* Birth census: vtable + radius + pos as raw int bits (decode offline).
+     * Answers "broken at creation?" — garbage vt/radius here = stillborn. */
+    { char tbg[128]; int txx = 0, tyy = 0, tzz = 0, trd = 0;
+      memcpy(&txx, (char *)badball + 0x164, 4);
+      memcpy(&tyy, (char *)badball + 0x168, 4);
+      memcpy(&tzz, (char *)badball + 0x16C, 4);
+      memcpy(&trd, (char *)badball + 0x284, 4);
+      wsprintfA(tbg, "ICE birth: vt=0x%08X rad=%d x=%d y=%d z=%d",
+          *(DWORD *)badball, trd, txx, tyy, tzz);
+      ImpDiag(tbg);
+    }
 }
 
 static void Feature_IceBalls(void *board, int level) {
@@ -220,6 +231,35 @@ static void Feature_IceBalls(void *board, int level) {
             if (*(DWORD *)bb != BADBALL_VTABLE) continue;
             if ((*(BYTE *)(bb + 0x2CD)) & ICE_APPEAR_TAG) tagged++;
         }
+    }
+    /* Throttled position trace (~1/20 updates): icy vs native, raw bits.
+     * Falling = y-bits dropping between traces; roaming = x/z moving;
+     * GONE = ball left the list (death/cleanup). */
+    { static int iceTraceTick = 0;
+      if ((++iceTraceTick % 20) == 0) {
+        int i2, foundIcy = 0, foundNat = 0;
+        for (i2 = 0; i2 < n; i2++) {
+            DWORD b2 = items[i2];
+            if (!b2 || IsBadReadPtr((void *)b2, 0xD00)) continue;
+            if (*(DWORD *)b2 != BADBALL_VTABLE) continue;
+            if ((*(BYTE *)(b2 + 0x2CD)) & ICE_APPEAR_TAG) {
+                if (!foundIcy) { char gbg[96]; int gx = 0, gy = 0, gz = 0;
+                    memcpy(&gx, (void *)(b2 + 0x164), 4);
+                    memcpy(&gy, (void *)(b2 + 0x168), 4);
+                    memcpy(&gz, (void *)(b2 + 0x16C), 4);
+                    wsprintfA(gbg, "ICE trace: icy x=%d y=%d z=%d", gx, gy, gz);
+                    ImpDiag(gbg); foundIcy = 1; }
+            } else if (!foundNat) { char nbg[96]; int nx = 0, ny = 0, nz = 0;
+                memcpy(&nx, (void *)(b2 + 0x164), 4);
+                memcpy(&ny, (void *)(b2 + 0x168), 4);
+                memcpy(&nz, (void *)(b2 + 0x16C), 4);
+                wsprintfA(nbg, "ICE trace: nat x=%d y=%d z=%d", nx, ny, nz);
+                ImpDiag(nbg); foundNat = 1; }
+            if (foundIcy && foundNat) break;
+        }
+        if (!foundIcy) ImpDiag("ICE trace: icy GONE");
+        if (!foundNat) ImpDiag("ICE trace: nat none");
+      }
     }
     if (tagged >= g_iceN) return;   /* all named iceballs present */
     if (n >= 10) return;            /* Odd's ball-list cap */
