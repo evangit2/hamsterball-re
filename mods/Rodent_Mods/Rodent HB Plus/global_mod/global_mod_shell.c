@@ -2180,8 +2180,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
                     if (da || m8) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
-                    { static int stc2 = 0;
-                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stc2 % 600) == 0) {
+                    { static int stWob = 0;
+                    if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 600) == 0) {
                         char tb2[128]; int tn2;
                         tn2 = wsprintfA(tb2, "[wob] ST obj=0x%X tilt=%d,%d riders=%d\r\n", (unsigned)o, *(int *)(o + 0x10F0), *(int *)(o + 0x10F4), *(int *)(o + 0x110C));
                         wlog(tb2, tn2);
