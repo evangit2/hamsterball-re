@@ -657,19 +657,20 @@ mark them FIXED with the version instead.
   spawner field block (ctor + v[1] init + 0x41EF8A trajectory + fields +
   zero velocity + UNI_BALL_LIST append, one per update, 10-ball cap).
   Rig: same pre-existing 2s race signature as all builds.
-- 2026-12-09 v6 retest RIG-VERIFIED (spawn works): rig fixed (was testing
-  the wrong install — hamsterball_test is an incomplete shell; the real
-  rig is /tmp/icetest2 from Dec 8, boots to title). Root-caused two real
-  bugs via log forensics + objdump: (1) setup-time game-heap alloc corrupts
-  the load (postscan spawn removed — spawn belongs to updates only);
-  (2) op_new(0xC64) is 52 bytes SHORT, native CreateBadBall 0x40BCA0 uses
-  0xC98 — the +0xC88 tint writes overflowed the heap (delayed crash).
-  Fixed both (+HOME from raw S1, Odd spawner size too). Rig log proves the
-  full chain on Odd TT: postscan n=1, create, rescan n=1 (256-retry
-  iterator collect), update, ctor/traj/fields/append ok, spawned 1/1, no
-  duplicates, tagged ball renders through native ApplyMat, no crash.
-  Visual look of the ice + final lighting check needs Windows eyes. Author
-  note: put ICEBALL refs slightly offset from player/BADBALL spawns (same
-  XYZ = balls start overlapped).
+- 2026-12-09 v6 retest (Odd, RIG-VERIFIED spawn 1/1 no crash): setup-time
+  game-heap spawn corrupts load (updates-only now); op_new MUST be 0xC98
+  (native size, +0xC88 writes overflow 0xC64 → delayed crash; Odd spawner
+  fixed too); +HOME from raw S1. Full chain in code comments + git f408faa2.
+- 2026-12-09 Beginner rig test S1 AXIS LESSON (read before placing refs):
+  game XYZ = S1 file floats DIRECTLY (native 0x40BCA0: +0x164=file0 X,
+  +0x168=file1 +radius = HEIGHT, +0x16C=file2 Z). The parser's pos tuple
+  is (file0, file2, file1) — SWAPPED vs game. Placing by parser-z put the
+  Beginner ICEBALL +100 in HEIGHT (skydiving fall-loop, 5 spawns/45s).
+  Correct game-Z+100 = file (2223.81, -1016.87, -243.7). After fix: birth
+  exact, Y locked -992.74 (resting on track), X/Z roaming = alive, 3 spawns
+  /60s (2 normal AI deaths, native-parity). CameraLocus spline EXONERATED
+  (identical 5-spawn count with it renamed to XameraLocus). Bonus: stock
+  Level2.MESHWORLD already has an S1 ICEBALL ref at file-origin (0,0,0) —
+  mod-active Level2 loads spawn a stray there.
 - 2026-12-09 v6 test SUPERSEDED by retest above (rig was fixed — wrong
   install tested before; hamsterball_test lacks Textures and cannot boot).
