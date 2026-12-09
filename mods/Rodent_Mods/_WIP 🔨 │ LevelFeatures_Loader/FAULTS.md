@@ -657,3 +657,10 @@ mark them FIXED with the version instead.
   spawner field block (ctor + v[1] init + 0x41EF8A trajectory + fields +
   zero velocity + UNI_BALL_LIST append, one per update, 10-ball cap).
   Rig: same pre-existing 2s race signature as all builds.
+- 2026-12-09 v6 test attempt BLOCKED on rig: 10+ boot attempts (old+new
+  DLLs, with/without Textures, with/without null-.asoundrc and
+  LIBGL_ALWAYS_SOFTWARE=1) all die at 0001:00069443 RUNTIME 2s or stall at
+  the stock texture dialog — App init never reaches a board, so the spawn
+  path cannot execute here. Verdict needs Windows: confirm
+  "IceBalls: spawned icy badball 1/N" log lines + icy look on the ICEBALL
+  refs, native BADBALL balls untouched.
