@@ -1017,8 +1017,10 @@ static int gm_exact_obj(int board, void *ext, int family,
         }
         if (!famok) return 0;
     }
-    /* Stale-touch gate: ent must live near the touch point. */
+    /* Stale-touch gate: ent must live near the touch point. Floor 1500:
+     * big decks touch ~800 from recorded center (MISS d2=612049). */
     gate2 = maxR * maxR;
+    if (gate2 < 2250000.0f) gate2 = 2250000.0f;
     if (!IsBadReadPtr((void *)(ent + 0x10D8), 12)) {
         float dx = *(float *)(ent + 0x10D8) - bx;
         float dy = *(float *)(ent + 0x10DC) - by;
@@ -2197,7 +2199,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * leave it 0 (diag: da=0 m8=1 on every touch) while the
                      * mod-managed 0x768 reads live. Pass on either. */
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 600.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 600.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
@@ -2237,7 +2239,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     char lb2[96]; int n2;
                     int da = 0, m8 = 0;
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 140.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 140.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
                     if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {
