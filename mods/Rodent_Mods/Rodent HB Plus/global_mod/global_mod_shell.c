@@ -2171,6 +2171,20 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     }
                     wlog(lb2, n2);
                     if (o && g_SquareWobblyActivate) { g_SquareWobblyActivate((void *)o, (void *)lb);
+                        /* Port-computed lean: vanilla's lean driver never fires
+                         * on these objects (0x43ACB0 holds zero lean stores),
+                         * so rates sit 0 and tilt freezes at heap garbage.
+                         * Drive rates from ball-vs-center offset; the native
+                         * integrator (slot 11) + render do the rest. */
+                        if (!IsBadReadPtr((void *)o, 0x1524)) {
+                            float ox = *(float *)(o + 0x10D4), oz = *(float *)(o + 0x10DC);
+                            float rx = (bx - ox) * 0.0002f, rz = (bz - oz) * 0.0002f;
+                            float tt = *(float *)(o + 0x10F0);
+                            if (rx > 0.02f) rx = 0.02f; else if (rx < -0.02f) rx = -0.02f;
+                            if (rz > 0.02f) rz = 0.02f; else if (rz < -0.02f) rz = -0.02f;
+                            *(float *)(o + 0x10F4) = rx; *(float *)(o + 0x10FC) = rz;
+                            if (tt > 1.0f || tt < -1.0f) *(float *)(o + 0x10F0) = 0.0f;
+                        }
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
                             char tb3[96]; int tn3;
