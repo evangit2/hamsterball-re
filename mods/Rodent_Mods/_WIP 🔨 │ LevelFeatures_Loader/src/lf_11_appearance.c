@@ -76,7 +76,7 @@ static void Feature_IceBalls(void *board, int level) {
  * ice look swaps the TEXTURE: per Ball_Render draw of a tagged coldball,
  * mat[0x12] (texture object, +0x48) is redirected to a preloaded
  * Textures\iceball.png object (diffuse alpha forced to ICE_DIFFUSE_ALPHA,
- * currently 1.0 solid);
+ * currently 0.75 per user tuning);
  * the very next Ball_Render entry restores both before that ball draws.
  * Restore-first ordering means every ball always draws with the right
  * material — nothing shared is ever left dirty, no post-draw hook needed.
@@ -93,9 +93,8 @@ static void Feature_IceBalls(void *board, int level) {
  */
 
 #define ICEBALL_TEX_NAME "iceball.png"
-#define ICE_DIFFUSE_ALPHA 1.0f   /* solid ice: native opaque path, texture
-                                  * shows as-authored (2026-12-09: 0.55 was
-                                  * the old translucent look) */
+#define ICE_DIFFUSE_ALPHA 0.75f   /* user-tuned 2026-12-09 (was 1.0 solid,
+                                  * 0.55 before that) */
 
 void ImpDiag(const char *msg);
 void IceUnlistObject(void);

@@ -647,3 +647,6 @@ mark them FIXED with the version instead.
   texture shows as-authored until the new art lands, then alpha gets matched
   to it. Rig: 1.0 build runs past the 2s race to the texture stage like the
   others (same pre-existing dialogs/crash with/without Textures).
+- 2026-12-09 v5 alpha 0.75 (SHIPPED, needs Windows eyes): user-tuned value.
+  Rig: 0.75 build runs to the texture stage (same pre-existing 2s race
+  crash/dialogs, old+new alike).
