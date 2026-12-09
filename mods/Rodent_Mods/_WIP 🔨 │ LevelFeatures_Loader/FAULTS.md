@@ -600,3 +600,18 @@ mark them FIXED with the version instead.
   CORRECTION to earlier note: ball+0xC74 is NOT heap garbage — native render
   v[2] (0x402DE0) manages it as the on-screen visibility counter (writes
   app+0x234+1 when on-screen, decrements off-screen). Don't use it as a tag.
+- 2026-12-09 fix (PARTIALLY FIXED, needs Windows eyes): user reported glitch
+  from first 8-ball draw + menu bleed + `iceball cannot be found` dialog.
+  Root causes in lf_11 texture swap: (1) loader name passed bare `iceball`, but
+  native convention is full filename (`shadow.png` precedent) -> dialog;
+  fixed to `iceball.png`. (2) Shared global mat (App+0x268 tex+0x48/alpha+0x10)
+  + device blend (27,1/19,5/20,6) left armed across draws — restore only ran
+  on next swizzled draw, so frame-end/menu inherited ice state. Fix =
+  restore-first at every +0x2DE0 entry via new IceRestoreBlend() (opaque
+  27,0/19,2/20,1) + same in QuitIceEntry; object stays manager-listed (native
+  teardown frees it) instead of unlist-while-armed. Also restored the shipped
+  tint preset (bisect had neutralized it to white/zero/disarmed): diffuse
+  (0.70/0.85/1.00) + emission (0.60/0.85/1.00) armed, alpha 0.55 per comment.
+  Rig: new + previous DLL crash byte-identically at 0001:00069443 RUNTIME 2s
+  (known audio-init race, pre-existing, not this change); swap path needs a
+  tagged ball so no rig render coverage possible — confirm on Windows.

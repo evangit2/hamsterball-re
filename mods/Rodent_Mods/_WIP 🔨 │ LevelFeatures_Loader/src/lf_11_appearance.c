@@ -7,8 +7,8 @@
  *   - emission pass from ball+0xC88/+0xC8C/+0xC90 when ball+0xC80 != 0,
  *     plus the border/outline sprites it always draws
  * So "made of ice" = pale diffuse + cold-blue emission + outline, all
- * stored ON the ball. Nothing shared is touched (no mesh/material edits),
- * nothing is timed (no render-state save/restore around draws).
+ * stored ON the ball, plus an ice texture swap (see below) with strict
+ * restore-first (mats + blend restored at every render entry + quit).
  *
  * Trigger: bare S1 ref named ICEBALL anywhere in the level (position
  * ignored) -> FEAT_ICEBALL -> this driver styles every BadBall-vtable ball
@@ -23,21 +23,20 @@
 #endif
 
 /* Ice preset, IEEE 754 bits (memcpy, never int-cast):
- *   tint     (1.00, 1.00, 1.00) neutral white, no blue
- *   emission (0.00, 0.00, 0.00) glow off, +0xC80 disarmed
- * Ghost protocol: with the clear texture + zero material alpha the
- * ball contributes nothing and vanishes. */
+ *   tint     (0.70, 0.85, 1.00) pale diffuse (FAULTS 2026-12-08 spec,
+ *            matches coldball.cpp apply_ice)
+ *   emission (0.60, 0.85, 1.00) cold-blue glow, +0xC80 armed */
 static void Ball_ApplyIceAppearance(DWORD bb) {
     float f;
     if (!bb || IsBadReadPtr((void *)bb, 0xD00)) return;
     if ((*(BYTE *)(bb + 0x2CD)) & ICE_APPEAR_TAG) return;
-    f = 1.00f; memcpy((void *)(bb + 0x2AC), &f, sizeof(float));
-    f = 1.00f; memcpy((void *)(bb + 0x2B0), &f, sizeof(float));
+    f = 0.70f; memcpy((void *)(bb + 0x2AC), &f, sizeof(float));
+    f = 0.85f; memcpy((void *)(bb + 0x2B0), &f, sizeof(float));
     f = 1.00f; memcpy((void *)(bb + 0x2B4), &f, sizeof(float));
-    f = 0.00f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
-    f = 0.00f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
-    f = 0.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
-    *(BYTE *)(bb + 0xC80) = 0;
+    f = 0.60f; memcpy((void *)(bb + 0xC88), &f, sizeof(float));
+    f = 0.85f; memcpy((void *)(bb + 0xC8C), &f, sizeof(float));
+    f = 1.00f; memcpy((void *)(bb + 0xC90), &f, sizeof(float));
+    *(BYTE *)(bb + 0xC80) = 1;
     *(BYTE *)(bb + 0x2CD) |= (BYTE)ICE_APPEAR_TAG;
 }
 
@@ -86,8 +85,8 @@ static void Feature_IceBalls(void *board, int level) {
  * fallback, no dialog (the loader MessageBoxes on failure, so check first).
  */
 
-#define ICEBALL_TEX_NAME "iceball"
-#define ICE_DIFFUSE_ALPHA 0.0f
+#define ICEBALL_TEX_NAME "iceball.png"
+#define ICE_DIFFUSE_ALPHA 0.55f
 
 void ImpDiag(const char *msg);
 void IceUnlistObject(void);
@@ -127,20 +126,35 @@ void IceForceRestore(void) {
     }
 }
 
+/* Blend restore (render-thread only): back to native opaque
+ * (ABE 0 / SRC 2 / DST 1). Called from render entry points + quit path —
+ * never from the background patch thread. */
+static int g_iceABE = 0;   /* 1 while blend left enabled for ice draw */
+void IceRestoreBlend(void) {
+    if (!g_iceABE) return;
+    if (g_iceMyDev && !IsBadReadPtr((void *)g_iceMyDev, 8)) {
+        DWORD vt = *(DWORD *)g_iceMyDev;
+        if (vt && !IsBadReadPtr((void *)vt, 0xD0)) {
+            IceSetRS_t srs = (IceSetRS_t)(*(DWORD *)(vt + 0xC8));
+            if (srs) {
+                srs((void *)g_iceMyDev, 27, 0);
+                srs((void *)g_iceMyDev, 19, 2);
+                srs((void *)g_iceMyDev, 20, 1);
+            }
+        }
+    }
+    g_iceABE = 0;
+}
+
 /* Must be non-static: referenced from naked asm below. */
 static int g_iceProbe0 = 0;
 void BallRenderIceLogic(DWORD ball) {
     if (!g_iceProbe0) { g_iceProbe0 = 1; ImpDiag("ICE probe0: render logic entered"); }
-    /* 1. Restore any redirect armed by the previous draw, FIRST. */
-    if (g_iceSwapCount) {
-        void *dev = NULL;
+    /* 1. Restore any redirect armed by the previous draw, FIRST
+     * (mats + blend — never leak shared state into the next draw). */
+    if (g_iceSwapCount || g_iceABE) {
         IceForceRestore();
-        if (g_iceMyDev && !IsBadReadPtr((void *)g_iceMyDev, 8))
-            dev = (void *)g_iceMyDev;
-        if (dev) {
-            /* BISECT-2: restore nothing here (nothing set here anymore). */
-            (void)dev;
-        }
+        IceRestoreBlend();
     }
     if (!ball || IsBadReadPtr((void *)ball, 0xD00)) return;
     if (*(DWORD *)ball != BADBALL_VTABLE) return;
@@ -226,9 +240,9 @@ void BallRenderIceLogic(DWORD ball) {
         }
         g_iceSwapCount = count;
         if (!g_iceProbe4) { g_iceProbe4 = 1; ImpDiag("ICE probe4: swap armed"); }
-        /* Unlist immediately: draws use the raw pointer, nothing needs
-         * the manager entry after this. Teardown then never sees it. */
-        IceUnlistObject();
+        /* Keep the object listed: teardown frees it through the native
+         * manager path. Unlisting while armed left a dangling mat pointer
+         * and menu-wide glitches (2026-12-09). */
     }
 }
 
@@ -301,6 +315,7 @@ void RestoreBallRenderIceHook(void) {
         }
     }
 freetrap:
+    IceForceRestore();
     if (g_iceRenderTramp) {
         VirtualFree(g_iceRenderTramp, 0, MEM_RELEASE);
         g_iceRenderTramp = NULL;
@@ -347,7 +362,7 @@ void IceUnlistObject(void) {
  * actually use? Read-only: logs native dev + its slot-50 target once,
  * plus whether our ice mat passes through here. No device calls. */
 static int g_iceAMProbe = 0;
-static int g_iceABE = 0;   /* 1 while blend left enabled for ice draw */
+/* g_iceABE lives above (needed by IceRestoreBlend). */
 void ApplyMatProbe(DWORD gfx, DWORD mat) {
     if (!gfx || IsBadReadPtr((void *)gfx, 0x800)) return;
     if (g_iceMyDev && !g_iceAMProbe) {
@@ -500,7 +515,7 @@ amfree:
 void QuitIceEntry(void) {
     ImpDiag("ICE quit: quit hook entered");
     IceForceRestore();
-    IceUnlistObject();
+    IceRestoreBlend();
 }
 
 /* Quit-to-menu path (0x444790): force-restore the ice redirect while the
