@@ -2170,7 +2170,13 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         }
                     }
                     wlog(lb2, n2);
-                    if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
+                    if (o && g_SquareWobblyActivate) { g_SquareWobblyActivate((void *)o, (void *)lb);
+                        { static int arc = 0;
+                        if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 300) == 0) {
+                            char tb3[96]; int tn3;
+                            tn3 = wsprintfA(tb3, "[wob] POST obj=0x%X riders=%d\r\n", (unsigned)o, *(int *)(o + 0x110C));
+                            wlog(tb3, tn3);
+                        } } }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WAVY)) && my_strnicmp(nm, "N:WAVY", 6) == 0) {
                     int o = 0;
