@@ -893,6 +893,8 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
         "incl _gm_pair2_fires\n\t"
         "movl 0x04(%%esp), %%ecx\n\t"
         "movl %%ecx, _gm_pair2_p0\n\t"
+        "movl (%%ecx), %%ecx\n\t"
+        "movl %%ecx, _gm_pair2_q0\n\t"
         "popfl\n\t"
         "popal\n\t"
         "jmp *_gm_pair2_back\n\t"
@@ -900,6 +902,7 @@ __attribute__((naked)) static void gm_pair2_cave(void) {
 }
 int gm_pair2_fires = 0;
 int gm_pair2_p0 = 0;
+int gm_pair2_q0 = 0;
 static void gm_pair2_install(void) {
     unsigned char *t;
     unsigned oldP = 0;
@@ -995,7 +998,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
           int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
           if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0); wlog(pd, pn); }
+          { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X q0=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0, (unsigned)gm_pair2_q0); wlog(pd, pn); }
       } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
