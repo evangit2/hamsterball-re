@@ -1,18 +1,19 @@
 /*
  * foundry_api.h — how a brain mod hands its AI to BadballFoundry.
  *
- * The foundry owns spawning, tags, and looks. Your mod owns the behavior:
- * resolve the two exports below, register your tick function for your
- * ball type's tag bit, and the foundry calls you once per live ball per
- * tick instead of running its built-in chase/sentry driver.
+ * The foundry owns spawning and looks. Your mod owns the behavior:
+ * resolve the two exports below, register your tick function under your
+ * ball type's NAME (exact case, e.g. "RUNAWAY"), and the foundry calls
+ * you once per live ball per tick instead of the ball running native.
  *
  *   HMODULE h = GetModuleHandleA("badball_foundry.dll");
  *   freg_fn reg = (freg_fn)GetProcAddress(h, "Foundry_RegisterBrain");
- *   if (reg) reg(MY_TAG, my_tick, NULL);
+ *   if (reg) reg("RUNAWAY", my_tick, NULL);
  *
  * Tick signature: void (__cdecl *fn)(foundry_ctx_t* c).
- * c->ball / c->player are live game ball pointers (badball vtable on ball).
- * c->tick is the foundry tick; c->bus is the HamsterBus (may be NULL).
+ * c->ball / c->player are live game ball pointers (badball vtable on ball,
+ * player may be 0). c->tick is the foundry tick counter. c->bus is always
+ * NULL: brains that talk to other mods bring their own HamsterBus.
  * Same rules as every polling mod: IsBadReadPtr everything, pause/quit
  * are gated for you (you only get called in-race), no .text patches.
  */
@@ -23,12 +24,28 @@ typedef struct {
     int ball;    /* your badball */
     int player;  /* player ball (0 if none) */
     int tick;    /* foundry tick counter */
-    void* bus;   /* HamsterBus, NULL if unavailable */
+    void* bus;   /* always NULL: brains bring their own HamsterBus */
 } foundry_ctx_t;
 
+/* Body a brain mod defines for itself (no .ball file needed). Fill every
+ * field (only NaN falls back to file defaults); mesh follows the mesh=
+ * rules (shelf name or Meshes\ file, "" = 8ball). */
+typedef struct {
+    char name[32];       /* S1 prefix, exact case, mandatory */
+    float radius;
+    float chase_range;
+    float home_range;
+    float spin;
+    float tint[3];
+    float emi[3];
+    int emi_on;
+    char mesh[48];
+} foundry_body_t;
+
 typedef void (__cdecl *foundry_tick_fn)(foundry_ctx_t* c);
-typedef int (__cdecl *foundry_register_fn)(unsigned char tagmask,
+typedef int (__cdecl *foundry_register_fn)(const char* name,
     foundry_tick_fn fn, void* ctx);
+typedef int (__cdecl *foundry_body_fn)(const foundry_body_t* body);
 typedef int (__cdecl *foundry_version_fn)(void);
 
 #endif /* FOUNDRY_API_H */

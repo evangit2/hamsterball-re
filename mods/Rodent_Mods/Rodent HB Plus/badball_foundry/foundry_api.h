@@ -27,9 +27,25 @@ typedef struct {
     void* bus;   /* always NULL: brains bring their own HamsterBus */
 } foundry_ctx_t;
 
+/* Body a brain mod defines for itself (no .ball file needed). Fill every
+ * field (only NaN falls back to file defaults); mesh follows the mesh=
+ * rules (shelf name or Meshes\ file, "" = 8ball). */
+typedef struct {
+    char name[32];       /* S1 prefix, exact case, mandatory */
+    float radius;
+    float chase_range;
+    float home_range;
+    float spin;
+    float tint[3];
+    float emi[3];
+    int emi_on;
+    char mesh[48];
+} foundry_body_t;
+
 typedef void (__cdecl *foundry_tick_fn)(foundry_ctx_t* c);
 typedef int (__cdecl *foundry_register_fn)(const char* name,
     foundry_tick_fn fn, void* ctx);
+typedef int (__cdecl *foundry_body_fn)(const foundry_body_t* body);
 typedef int (__cdecl *foundry_version_fn)(void);
 
 #endif /* FOUNDRY_API_H */

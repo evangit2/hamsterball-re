@@ -184,11 +184,30 @@ static void try_register(void) {
     HMODULE h;
     foundry_version_fn ver;
     foundry_register_fn reg;
+    foundry_body_fn def;
     if (g_registered) return;
     h = GetModuleHandleA("badball_foundry.dll");
     if (!h) return;
     ver = (foundry_version_fn)GetProcAddress(h, "Foundry_Version");
-    if (!ver || ver() != 2) return;
+    if (!ver || ver() != 3) return;
+    /* Body first (self-describing: no .ball file), then the brain. */
+    def = (foundry_body_fn)GetProcAddress(h, "Foundry_DefineBody");
+    if (def) {
+        foundry_body_t b;
+        nc_memset(&b, 0, sizeof(b));
+        b.name[0]='R'; b.name[1]='U'; b.name[2]='N'; b.name[3]='A';
+        b.name[4]='W'; b.name[5]='A'; b.name[6]='Y'; b.name[7]=0;
+        b.radius = 26.0f;
+        b.chase_range = 0.0f;   /* sits HOME until the brain moves it */
+        b.home_range = 0.0f;
+        b.spin = 0.0f;
+        b.tint[0]=0.7f; b.tint[1]=1.0f; b.tint[2]=0.7f;
+        b.emi[0]=0.2f; b.emi[1]=0.6f; b.emi[2]=0.2f;
+        b.emi_on = 1;
+        b.mesh[0]='8'; b.mesh[1]='b'; b.mesh[2]='a';
+        b.mesh[3]='l'; b.mesh[4]='l'; b.mesh[5]=0;
+        def(&b);
+    }
     reg = (foundry_register_fn)GetProcAddress(h, "Foundry_RegisterBrain");
     if (!reg) return;
     if (reg("RUNAWAY", runaway_tick, NULL)) {

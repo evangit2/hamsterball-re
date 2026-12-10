@@ -1,8 +1,9 @@
 # Runaway (HB+ v3) — a foundry brain: the ball that flees you.
 
-This mod holds no spawner, no S1 scan, no looks. It hands one tick
-function to BadballFoundry (`Foundry_RegisterBrain` under the name
-`RUNAWAY`) and the
+This mod holds no spawner, no S1 scan, no looks, no `.ball` file. It hands
+one body definition plus one tick
+function to BadballFoundry (`Foundry_DefineBody` + `Foundry_RegisterBrain`
+under the name `RUNAWAY`) and the
 foundry calls it once per live RUNAWAY ball per tick. Motion: XZ-plane
 flee — nudge velocity away from the player, clamp total speed so the
 nudge can never compound. Plus `runaway.near` = 1-dist/300 while close
@@ -10,13 +11,8 @@ nudge can never compound. Plus `runaway.near` = 1-dist/300 while close
 
 ## Install
 
-HB+ v3 loader, `Mods/` folder:
-
-- `runaway.dll` next to the other mods.
-- `runaway.ball` goes into `badball_foundry/balls/` (the foundry reads
-  its own folder).
-- Reboot after adding. Without this DLL the ball still spawns and runs
-  pure native (`chase_range=0` sits HOME).
+HB+ v3 loader, `Mods/` folder: one file, `runaway.dll`. Reboot after
+adding. Without the foundry present it does nothing (no host, no spawn).
 
 ## Notes
 

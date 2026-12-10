@@ -48,7 +48,8 @@ Behavior lives in brain mods (see `foundry_api.h`): they call
 motion: chase, touch, aura, caps, bus notes (it brings its own bus).
 No brain registered for a type: the ball runs pure native.
 `runaway` (next door) is the example: it flees the player and
-publishes `runaway.near`.
+publishes `runaway.near` — and it carries its own body too
+(`Foundry_DefineBody`), so it ships as one DLL, no `.ball` file.
 
 ## Build
 

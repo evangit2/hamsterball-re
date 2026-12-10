@@ -116,6 +116,7 @@ typedef struct {
     int meshObj;             /* custom .MESH object (mesh=<file>), 0 = none */
     int meshTried;           /* custom load attempted (once per boot) */
     char meshName[64];       /* "Meshes\<file>" for the loader call */
+    int fromCode;            /* body came from Foundry_DefineBody, not a file */
     int brainLogged;
 } ftype_t;
 static ftype_t g_types[FOUNDRY_MAXTYPES];
@@ -291,6 +292,32 @@ static void type_defaults(ftype_t* t) {
     t->meshName[0] = 0;
 }
 
+/* mesh= value shared by .ball files and code-defined bodies. Shelf
+ * names borrow native shapes; anything else names a Meshes\ file. */
+static void set_mesh_value(ftype_t* t, const char* v) {
+    char ml[16];
+    int mi;
+    for (mi = 0; mi < 15 && v[mi]; mi++) {
+        char c = v[mi];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        ml[mi] = c;
+    }
+    ml[mi] = 0;
+    if (!nc_strcmp(ml, "funball")) t->meshSlot = 0x26C;
+    else if (!nc_strcmp(ml, "bell")) t->meshSlot = 0x270;
+    else if (!nc_strcmp(ml, "dizzy")) t->meshSlot = 0x274;
+    else if (!nc_strcmp(ml, "mousetrap")) t->meshSlot = 0x278;
+    else if (!nc_strcmp(ml, "8ball") || !ml[0]) t->meshSlot = 0x268;
+    else {
+        int ni = 0, vi = 0;
+        const char* pre = "Meshes\\";
+        t->meshSlot = 0;
+        while (pre[ni] && ni < 63) t->meshName[ni++] = pre[ni];
+        while (v[vi] && ni < 63) t->meshName[ni++] = v[vi++];
+        t->meshName[ni] = 0;
+    }
+}
+
 /* Parse one loaded buffer into t. Unknown keys ignored (forward-compat). */
 static void parse_ball_buf(ftype_t* t, char* buf) {
     char *line = buf, *k, *v;
@@ -317,32 +344,7 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
             else if (!nc_strcmp(k, "emi_b")) t->emi[2] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "emi_on")) t->emi_on = p_atoi(v, &ok) ? 1 : 0;
             else if (!nc_strcmp(k, "mesh")) {
-                /* body mesh. Shelf names borrow native shapes through the
-                 * per-draw gate (see below). Anything else names a file:
-                 * Meshes\<value>.MESH on disk, loaded once through the
-                 * game's own mesh loader. Unknown -> native 8-ball. */
-                char ml[16];
-                int mi;
-                for (mi = 0; mi < 15 && v[mi]; mi++) {
-                    char c = v[mi];
-                    if (c >= 'A' && c <= 'Z') c += 32;
-                    ml[mi] = c;
-                }
-                ml[mi] = 0;
-                if (!nc_strcmp(ml, "funball")) t->meshSlot = 0x26C;
-                else if (!nc_strcmp(ml, "bell")) t->meshSlot = 0x270;
-                else if (!nc_strcmp(ml, "dizzy")) t->meshSlot = 0x274;
-                else if (!nc_strcmp(ml, "mousetrap")) t->meshSlot = 0x278;
-                else if (!nc_strcmp(ml, "8ball") || !ml[0]) t->meshSlot = 0x268;
-                else {
-                    /* custom file: "Meshes\<as-written>" (case kept). */
-                    int ni = 0, vi = 0;
-                    const char* pre = "Meshes\\";
-                    t->meshSlot = 0;  /* custom path, not a shelf slot */
-                    while (pre[ni] && ni < 63) t->meshName[ni++] = pre[ni];
-                    while (v[vi] && ni < 63) t->meshName[ni++] = v[vi++];
-                    t->meshName[ni] = 0;
-                }
+                set_mesh_value(t, v);
             }
         }
         line = nl;
@@ -354,9 +356,9 @@ static int load_types(void) {
     char dir[260], pat[260];
     WIN32_FIND_DATAA fd;
     HANDLE h;
-    int i;
-    g_ntypes = 0;
-    for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].loaded = 0;
+    /* Code-defined bodies (Foundry_DefineBody at mod init) are already
+     * in the table; files append after them. A file naming an existing
+     * type is skipped below. */
     dll_dir_plus(dir, sizeof(dir), "balls");
     dll_dir_plus(pat, sizeof(pat), "balls\\*.ball");
     if (!pat[0]) return 0;
@@ -393,6 +395,19 @@ static int load_types(void) {
             parse_ball_buf(t, buf);
             nc_free(buf);
             if (!t->name[0]) continue;  /* name is mandatory */
+            {
+                int d;
+                for (d = 0; d < g_ntypes; d++) {
+                    if (brain_name_eq(g_types[d].name, t->name)) break;
+                }
+                if (d < g_ntypes) {
+                    char b[96];
+                    int m = wsprintfA(b, "[foundry] SKIP %s: name taken\r\n",
+                        t->name);
+                    flog(b, m);
+                    continue;  /* code body owns this name */
+                }
+            }
             t->loaded = 1;
             g_ntypes++;
         }
@@ -867,7 +882,54 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 
 /* ---- carrier API: brains live in other DLLs, register here ---- */
 extern "C" __declspec(dllexport) int __cdecl Foundry_Version(void) {
-    return 2;
+    return 3;
+}
+
+/* A brain mod that carries its own body: no .ball file needed. First
+ * definition wins (a .ball of the same name is skipped at load). */
+extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
+    const foundry_body_t* b) {
+    ftype_t* t;
+    int i;
+    char b2[80];
+    int n;
+    if (!b || IsBadReadPtr((void*)b, sizeof(*b))) return 0;
+    if (IsBadReadPtr((void*)b->name, 1) || !b->name[0]) return 0;
+    for (i = 0; i < g_ntypes; i++) {
+        if (brain_name_eq(g_types[i].name, b->name)) {
+            n = wsprintfA(b2, "[foundry] body %s already defined, skipped\r\n",
+                b->name);
+            flog(b2, n);
+            return 0;
+        }
+    }
+    if (g_ntypes >= FOUNDRY_MAXTYPES) return 0;
+    t = &g_types[g_ntypes];
+    type_defaults(t);
+    for (i = 0; i < 31 && b->name[i]; i++) t->name[i] = b->name[i];
+    t->name[i] = 0;
+    t->radius = (b->radius != b->radius) ? 26.0f : b->radius;
+    t->chase_range = (b->chase_range != b->chase_range) ? 4000000.0f : b->chase_range;
+    t->home_range = (b->home_range != b->home_range) ? 4000000.0f : b->home_range;
+    t->spin = (b->spin != b->spin) ? 0.0f : b->spin;
+    for (i = 0; i < 3; i++) {
+        t->tint[i] = (b->tint[i] != b->tint[i]) ? 1.0f : b->tint[i];
+        t->emi[i] = (b->emi[i] != b->emi[i]) ? 0.0f : b->emi[i];
+    }
+    t->emi_on = b->emi_on ? 1 : 0;
+    if (!IsBadReadPtr((void*)b->mesh, 1) && b->mesh[0]) {
+        char mv[48];
+        for (i = 0; i < 47 && b->mesh[i]; i++) mv[i] = b->mesh[i];
+        mv[i] = 0;
+        set_mesh_value(t, mv);
+    }
+    t->loaded = 1;
+    t->fromCode = 1;
+    t->brainLogged = 0;
+    g_ntypes++;
+    n = wsprintfA(b2, "[foundry] body defined in code: %s\r\n", t->name);
+    flog(b2, n);
+    return 1;
 }
 
 /* name = the .ball type name, exact case (e.g. "RUNAWAY"). */
