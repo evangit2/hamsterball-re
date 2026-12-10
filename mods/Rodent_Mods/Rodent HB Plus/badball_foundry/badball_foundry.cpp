@@ -7,14 +7,11 @@
  * The foundry OWNS spawning and looks and keeps its own roster
  * (ball pointer -> type) as the authority for which balls are ours.
  * The file only describes the BODY: spawn numbers (constructor args),
- * look, and tag stamp. Everything the ball DOES is brain code in OTHER
- * mods: they hand the foundry a tick function via Foundry_RegisterBrain
- * (see foundry_api.h) and the foundry calls it once per live ball per
- * tick. No brain registered -> the ball runs pure native (constructor
- * params only). One file per type: 8ball, cold, fire, glass...
- * The +0x2CD tag stamp is kept only as a compat marker (standalone
- * coldball skips 0x40, debug reads); nothing the foundry decides
- * consults it (12 types per boot, pool bits only feed the stamp).
+ * look, and mesh. Everything the ball DOES is brain code in OTHER mods:
+ * they hand the foundry a tick function via Foundry_RegisterBrain
+ * (see foundry_api.h, registered by type NAME) and the foundry calls
+ * it once per live ball per tick. No brain registered -> the ball runs
+ * pure native (constructor params only).
  *
  * File format: key=value lines, '#' comments. Keys (all optional,
  * defaults give a plain native ball):
@@ -33,14 +30,10 @@
  *                        through the game's own mesh loader. The foundry
  *                        installs the per-draw gate itself (HB+ gives mods
  *                        no per-ball-draw callback).
- *   tag=                 hex stamp for the +0x2CD compat marker, empty =
- *                        auto from the pool 0x40,0x20,0x10,0x08,0x80.
- *                        Pool spent -> roster-only (no stamp, still fully
- *                        driven). 1-6 collide with the bus ball-type enum,
- *                        bits 0-2 get rewritten by the global mod's volume
- *                        walks: override knowingly or not at all.
+ *   (unknown keys, incl. the old tag=, are ignored.)
  *
- * Requires: HB+ v3 loader, Mods/ folder. No .text patches: pure spawn +
+ * Requires: HB+ v3 loader, Mods/ folder. One verify-or-skip .text detour
+ * (the per-draw mesh gate at Ball_Render+0); everything else is spawn +
  * per-frame polling. Pause (board+0x874) and quit (App+0x159) gated.
  * Do NOT run standalone coldball.dll next to a cold.ball: both spawn from
  * the same S1 refs and you get twins.
@@ -68,7 +61,6 @@
 #define BALL_POS_X              0x164
 #define BALL_POS_Y              0x168
 #define BALL_POS_Z              0x16C
-#define BALL_TAG                0x2CD
 #define BALL_TINT               0x2AC
 #define BALL_EMI                0xC88
 #define BALL_EMI_ARM            0xC80
@@ -89,7 +81,6 @@
 #define FOUNDRY_MAXTYPES       12
 #define FOUNDRY_MAXPERSLOT     8
 #define FOUNDRY_MAXBALLS       (FOUNDRY_MAXTYPES * FOUNDRY_MAXPERSLOT)
-#define FOUNDRY_TAGPOOL_COUNT  5
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void* (__thiscall *badball_ctor_t)(void* mem, int board);
@@ -125,17 +116,10 @@ typedef struct {
     int meshObj;             /* custom .MESH object (mesh=<file>), 0 = none */
     int meshTried;           /* custom load attempted (once per boot) */
     char meshName[64];       /* "Meshes\<file>" for the loader call */
-    unsigned char tagmask;
     int brainLogged;
 } ftype_t;
 static ftype_t g_types[FOUNDRY_MAXTYPES];
 static int g_ntypes = 0;
-static unsigned int g_usedTags = 0;
-static const unsigned char g_tagPool[FOUNDRY_TAGPOOL_COUNT] = { 0x40, 0x20, 0x10, 0x08, 0x80 };
-/* Pool notes: single bits first. 0x07 is byte 7: clear of the bus 1-6 IDs
- * and of LFL's 0x80 ice bit, overlapping no auto bit. A brain mod pins its
- * type's tag in BOTH the .ball (tag=) and its own #define; the pool skips
- * pinned values automatically. */
 
 /* ---- live balls ---- */
 typedef struct {
@@ -147,11 +131,9 @@ typedef struct {
 static fslot_t g_slots[FOUNDRY_MAXBALLS];
 static int g_nslots = 0;
 
-/* ---- roster: the foundry's own ball->type memory. This (not the tag
- * byte) is the authority for "is this ball ours". The tag stamp stays
- * as a compat marker (standalone coldball skips 0x40, debug reads),
- * but nothing the foundry DECIDES consults it: adopt, calibration,
- * and brain routing all walk this table, so types are unlimited. */
+/* ---- roster: the foundry's own ball->type memory. This is the authority
+ * for "is this ball ours". Nothing is stamped on the balls; brains
+ * register by type name, so types are unlimited. */
 static int roster_type(int ball) {
     int i;
     if (!ball) return -1;
@@ -160,26 +142,40 @@ static int roster_type(int ball) {
     return -1;
 }
 
-/* ---- external brains (separate AI mods register here) ---- */
-#define FOUNDRY_MAXBRAINS 8
+/* ---- external brains (separate AI mods register here, by type name) ---- */
+#define FOUNDRY_MAXBRAINS 12
 typedef struct {
-    unsigned char tag;
+    char name[32];
     foundry_tick_fn fn;
     void* ctx;
 } brain_t;
 static brain_t g_brains[FOUNDRY_MAXBRAINS];
 static int g_nbrains = 0;
 
-static foundry_tick_fn brain_for(unsigned char tag) {
+static int brain_name_eq(const char* a, const char* b) {
     int i;
+    if (!a || !b) return 0;
+    for (i = 0; i < 32; i++) {
+        if (a[i] != b[i]) return 0;
+        if (!a[i]) return 1;
+    }
+    return 1;  /* both run past 31: our slots are 32-capped anyway */
+}
+
+static foundry_tick_fn brain_for(const char* name) {
+    int i;
+    if (!name || !name[0]) return NULL;
     for (i = 0; i < g_nbrains; i++)
-        if (g_brains[i].tag == tag && g_brains[i].fn) return g_brains[i].fn;
+        if (brain_name_eq(g_brains[i].name, name) && g_brains[i].fn)
+            return g_brains[i].fn;
     return NULL;
 }
-static void* brain_ctx(unsigned char tag) {
+static void* brain_ctx(const char* name) {
     int i;
+    if (!name || !name[0]) return NULL;
     for (i = 0; i < g_nbrains; i++)
-        if (g_brains[i].tag == tag && g_brains[i].fn) return g_brains[i].ctx;
+        if (brain_name_eq(g_brains[i].name, name) && g_brains[i].fn)
+            return g_brains[i].ctx;
     return NULL;
 }
 
@@ -213,8 +209,8 @@ static void flog1(const char* tag, int a) {
 }
 static void flogtype(const char* what, int ti) {
     char b[128];
-    int n = wsprintfA(b, "[foundry] %s type=%d name=%s tag=0x%02X\r\n",
-        what, ti, g_types[ti].name, (int)g_types[ti].tagmask);
+    int n = wsprintfA(b, "[foundry] %s type=%d name=%s\r\n",
+        what, ti, g_types[ti].name);
     flog(b, n);
 }
 
@@ -226,7 +222,7 @@ static void log_brain_status(void) {
         int m;
         if (g_types[ti].brainLogged) continue;
         g_types[ti].brainLogged = 1;
-        if (brain_for(g_types[ti].tagmask))
+        if (brain_for(g_types[ti].name))
             m = wsprintfA(b, "[foundry] brain ACTIVE for %s (external mod drives it)\r\n",
                 g_types[ti].name);
         else
@@ -293,7 +289,6 @@ static void type_defaults(ftype_t* t) {
     t->meshObj = 0;
     t->meshTried = 0;
     t->meshName[0] = 0;
-    t->tagmask = 0;
 }
 
 /* Parse one loaded buffer into t. Unknown keys ignored (forward-compat). */
@@ -348,9 +343,6 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
                     while (v[vi] && ni < 63) t->meshName[ni++] = v[vi++];
                     t->meshName[ni] = 0;
                 }
-            } else if (!nc_strcmp(k, "tag")) {
-                int tv = p_atoh(v, &ok);
-                if (ok && tv > 0 && tv < 256) t->tagmask = (unsigned char)tv;
             }
         }
         line = nl;
@@ -364,7 +356,6 @@ static int load_types(void) {
     HANDLE h;
     int i;
     g_ntypes = 0;
-    g_usedTags = 0;
     for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].loaded = 0;
     dll_dir_plus(dir, sizeof(dir), "balls");
     dll_dir_plus(pat, sizeof(pat), "balls\\*.ball");
@@ -402,25 +393,6 @@ static int load_types(void) {
             parse_ball_buf(t, buf);
             nc_free(buf);
             if (!t->name[0]) continue;  /* name is mandatory */
-            if (!t->tagmask) {
-                /* auto from pool, first free bit; pool exhausted means a
-                 * roster-only type (identity lives in our table, stamp
-                 * skipped, brain still drives it by registry key). */
-                for (i = 0; i < FOUNDRY_TAGPOOL_COUNT; i++) {
-                    if (!(g_usedTags & g_tagPool[i])) {
-                        t->tagmask = g_tagPool[i];
-                        break;
-                    }
-                }
-                if (!t->tagmask) {
-                    char b[96];
-                    int m = wsprintfA(b, "[foundry] %s: roster-only (pool spent)\r\n",
-                        t->name);
-                    flog(b, m);
-                }
-            }
-            if (g_usedTags & t->tagmask) continue;  /* collision: skip file */
-            g_usedTags |= t->tagmask;
             t->loaded = 1;
             g_ntypes++;
         }
@@ -676,8 +648,8 @@ __attribute__((noinline)) static int FoundryLoadCustomMesh(int app, ftype_t* t) 
 }
 
 /* Spawn via the loader's own CreateBadBall (slot 42): native lifecycle.
- * Adopt the new ball by proximity scan (nearest untagged-by-us badball
- * near the spawn point), stamp tag + HOME + look. */
+ * Adopt the new ball by proximity scan (nearest roster-free badball
+ * near the spawn point), write HOME + look. */
 static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
     size_t m = 0, k;
     Ball** list;
@@ -692,9 +664,7 @@ static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
         float dx, dy, dz, d;
         if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0xD00)) continue;
         if (*(int*)b != BADBALL_VTABLE) continue;
-        if (IsBadReadPtr((void*)(b + BALL_TAG), 1)) continue;
         if (roster_type(b) >= 0) continue;  /* ours already */
-        if (*((unsigned char*)(b + BALL_TAG)) & g_usedTags) continue;
         if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
         dx = *(float*)(b + BALL_POS_X) - x;
         dy = *(float*)(b + BALL_POS_Y) - y;
@@ -711,7 +681,6 @@ static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
         nc_memcpy(&b[BB_HOME_I + 2], &z, 4);
         b[BB_GATE_I] = 1;
         apply_look(best, t);
-        *(unsigned char*)(best + BALL_TAG) |= t->tagmask;
     }
     return best;
 }
@@ -844,7 +813,7 @@ static void __thiscall game_update_impl(void*) {
             continue;
         }
         {
-            foundry_tick_fn fn = brain_for(t->tagmask);
+            foundry_tick_fn fn = brain_for(t->name);
             if (fn) {
                 foundry_ctx_t c;
                 c.ball = bb;
@@ -898,15 +867,17 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 
 /* ---- carrier API: brains live in other DLLs, register here ---- */
 extern "C" __declspec(dllexport) int __cdecl Foundry_Version(void) {
-    return 1;
+    return 2;
 }
 
+/* name = the .ball type name, exact case (e.g. "RUNAWAY"). */
 extern "C" __declspec(dllexport) int __cdecl Foundry_RegisterBrain(
-    unsigned char tagmask, foundry_tick_fn fn, void* ctx) {
+    const char* name, foundry_tick_fn fn, void* ctx) {
     int i;
-    if (!tagmask || !fn) return 0;
+    if (!name || !fn) return 0;
+    if (IsBadReadPtr((void*)name, 1) || !name[0]) return 0;
     for (i = 0; i < g_nbrains; i++) {
-        if (g_brains[i].tag == tagmask) {
+        if (brain_name_eq(g_brains[i].name, name)) {
             g_brains[i].fn = fn;
             g_brains[i].ctx = ctx;
             if (g_logPath[0])
@@ -915,14 +886,14 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_RegisterBrain(
         }
     }
     if (g_nbrains >= FOUNDRY_MAXBRAINS) return 0;
-    g_brains[g_nbrains].tag = tagmask;
+    for (i = 0; i < 31 && name[i]; i++) g_brains[g_nbrains].name[i] = name[i];
+    g_brains[g_nbrains].name[i] = 0;
     g_brains[g_nbrains].fn = fn;
     g_brains[g_nbrains].ctx = ctx;
     g_nbrains++;
     if (g_logPath[0]) {
-        char b[64];
-        int n = wsprintfA(b, "[foundry] brain registered tag=0x%02X\r\n",
-            (int)tagmask);
+        char b[96];
+        int n = wsprintfA(b, "[foundry] brain registered for %s\r\n", name);
         flog(b, n);
     }
     return 1;

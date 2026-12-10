@@ -1,9 +1,9 @@
 /*
  * runaway.cpp — a foundry brain: the ball that flees the player (HB+ MinGW).
  *
- * The foundry does the spawning (runaway.ball, tag pinned 0x80 in BOTH
- * places); this mod only hands over the motion. No S1 scanning, no
- * spawning, no looks here.
+ * The foundry does the spawning (runaway.ball, S1: RUNAWAY+N); this mod
+ * only hands over the motion, registered by type name. No S1 scanning,
+ * no spawning, no looks here.
  *
  * Motion: XZ-plane flee. Each tick it nudges velocity away from the player
  * and clamps total speed, so the engine still owns integration and the
@@ -38,9 +38,7 @@
 #define BALL_VEL_X              0x17C
 #define BALL_VEL_Y              0x180
 #define BALL_VEL_Z              0x184
-#define BALL_TAG                0x2CD
 
-#define RUNAWAY_TAG             0x80
 #define RUNAWAY_NUDGE           6.0f
 #define RUNAWAY_MAXSPEED        70.0f
 #define RUNAWAY_NEAR            300.0f
@@ -190,15 +188,12 @@ static void try_register(void) {
     h = GetModuleHandleA("badball_foundry.dll");
     if (!h) return;
     ver = (foundry_version_fn)GetProcAddress(h, "Foundry_Version");
-    if (!ver || ver() != 1) return;
+    if (!ver || ver() != 2) return;
     reg = (foundry_register_fn)GetProcAddress(h, "Foundry_RegisterBrain");
     if (!reg) return;
-    if (reg(RUNAWAY_TAG, runaway_tick, NULL)) {
-        char b[64];
-        int n;
+    if (reg("RUNAWAY", runaway_tick, NULL)) {
         g_registered = 1;
-        n = wsprintfA(b, "[runaway] brain registered tag=0x%02X\r\n", RUNAWAY_TAG);
-        rlog(b, n);
+        rlog("[runaway] brain registered for RUNAWAY\r\n", 40);
     }
 }
 
@@ -218,7 +213,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     g_api = modApi;
     g_bus = hbus_init();
     dll_dir_plus(g_logPath, sizeof(g_logPath), "runaway.log");
-    rlog("[runaway] INIT log=runaway.log brain for foundry tag 0x80\r\n", 59);
+    rlog("[runaway] INIT log=runaway.log brain for foundry RUNAWAY\r\n", 58);
     try_register();
 }
 

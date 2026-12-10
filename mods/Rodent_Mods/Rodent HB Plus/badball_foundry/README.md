@@ -24,8 +24,6 @@ Shipped bodies: `8ball` (classic size, always chases natively), `cold`
   the game's own mesh loader (same call that fills the shelf) — drop
   the `.MESH` next to the game's own, reboot, the log says
   `custom obj=0x...` or falls back to the native body.
-- `tag=`: hex stamp for the compat marker, empty = auto from the pool
-  `0x40,0x20,0x10,0x08,0x80`. A brain mod pins the same tag.
 
 ## Install
 
@@ -35,20 +33,16 @@ DLL (INIT first, edges only).
 
 ## Notes
 
-- Max 12 types per boot. Types past the 5 stamp bits go roster-only
-  (no stamp, still fully driven) — the foundry's own ball list, not
-  the tag byte, is the authority for which balls are ours, so there is
-  no bit cap. The stamp is a compat marker only: never `1`-`6` (the
-  bus ball-type enum); bits 0-2 get rewritten by the global mod's
-  volume walks; `0x80` is free because LFL never runs next to the
-  foundry.
+- Max 12 types per boot. The foundry's own ball list is the authority
+  for which balls are ours — no tag byte, no stamp, no bit cap. Brains
+  register by type name.
 - Do NOT run standalone `coldball.dll` next to `cold.ball`: both spawn
   from the same S1 refs and every point gets twins.
 
 ## Brains are separate mods
 
 Behavior lives in brain mods (see `foundry_api.h`): they call
-`Foundry_RegisterBrain(tag, tick, ctx)` — in `init` plus a retry in
+`Foundry_RegisterBrain(name, tick, ctx)` — in `init` plus a retry in
 `game_update`, init order isn't guaranteed — and the foundry calls
 `tick` once per live ball per tick. A brain owns everything about the
 motion: chase, touch, aura, caps, bus notes (it brings its own bus).

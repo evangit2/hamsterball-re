@@ -1,6 +1,6 @@
 # runaway.ball — INSTALL INTO badball_foundry/balls/, not next to runaway.dll.
 # The foundry spawns it (S1: RUNAWAY+N); runaway.dll only hands over the
-# flee brain for tag 0x80 (pinned here AND in runaway.cpp). Without the
+# flee brain, registered by name. Without the
 # brain DLL the ball runs pure native (chase_range=0 sits HOME).
 name=RUNAWAY
 radius=26
@@ -15,4 +15,3 @@ emi_g=0.6
 emi_b=0.2
 emi_on=1
 mesh=8ball
-tag=0x80
