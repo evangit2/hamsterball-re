@@ -26,9 +26,13 @@
  *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
  *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
  *   emi_on=0             1 = arm emission (ball+0xC80)
- *   mesh=8ball           body mesh, borrowed from the native shelf:
- *                        8ball (default) funball bell dizzy mousetrap.
- *                        Unknown -> 8ball.
+ *   mesh=8ball           body mesh: shelf names (8ball default, funball,
+ *                        bell, dizzy, mousetrap) borrow native shapes
+ *                        through the per-draw gate. Anything else names a
+ *                        file: Meshes\<value>.MESH on disk, loaded once
+ *                        through the game's own mesh loader. The foundry
+ *                        installs the per-draw gate itself (HB+ gives mods
+ *                        no per-ball-draw callback).
  *   tag=                 hex stamp for the +0x2CD compat marker, empty =
  *                        auto from the pool 0x40,0x20,0x10,0x08,0x80.
  *                        Pool spent -> roster-only (no stamp, still fully
@@ -118,6 +122,9 @@ typedef struct {
     int meshSlot;            /* App slot offset of the borrowed body mesh
                               * (0x268 8-ball default, 0x26C funball,
                               * 0x270 bell, 0x274 dizzy, 0x278 mousetrap) */
+    int meshObj;             /* custom .MESH object (mesh=<file>), 0 = none */
+    int meshTried;           /* custom load attempted (once per boot) */
+    char meshName[64];       /* "Meshes\<file>" for the loader call */
     unsigned char tagmask;
     int brainLogged;
 } ftype_t;
@@ -283,6 +290,9 @@ static void type_defaults(ftype_t* t) {
     t->emi[0] = 0.0f; t->emi[1] = 0.0f; t->emi[2] = 0.0f;
     t->emi_on = 0;
     t->meshSlot = 0x268;  /* native 8-ball body */
+    t->meshObj = 0;
+    t->meshTried = 0;
+    t->meshName[0] = 0;
     t->tagmask = 0;
 }
 
@@ -312,9 +322,10 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
             else if (!nc_strcmp(k, "emi_b")) t->emi[2] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "emi_on")) t->emi_on = p_atoi(v, &ok) ? 1 : 0;
             else if (!nc_strcmp(k, "mesh")) {
-                /* body mesh, borrowed from the native shelf (HB+ has no
-                 * per-draw gate of its own, so the foundry installs one:
-                 * see the mesh gate below). Unknown -> native 8-ball. */
+                /* body mesh. Shelf names borrow native shapes through the
+                 * per-draw gate (see below). Anything else names a file:
+                 * Meshes\<value>.MESH on disk, loaded once through the
+                 * game's own mesh loader. Unknown -> native 8-ball. */
                 char ml[16];
                 int mi;
                 for (mi = 0; mi < 15 && v[mi]; mi++) {
@@ -327,7 +338,16 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
                 else if (!nc_strcmp(ml, "bell")) t->meshSlot = 0x270;
                 else if (!nc_strcmp(ml, "dizzy")) t->meshSlot = 0x274;
                 else if (!nc_strcmp(ml, "mousetrap")) t->meshSlot = 0x278;
-                else t->meshSlot = 0x268;
+                else if (!nc_strcmp(ml, "8ball") || !ml[0]) t->meshSlot = 0x268;
+                else {
+                    /* custom file: "Meshes\<as-written>" (case kept). */
+                    int ni = 0, vi = 0;
+                    const char* pre = "Meshes\\";
+                    t->meshSlot = 0;  /* custom path, not a shelf slot */
+                    while (pre[ni] && ni < 63) t->meshName[ni++] = pre[ni];
+                    while (v[vi] && ni < 63) t->meshName[ni++] = v[vi++];
+                    t->meshName[ni] = 0;
+                }
             } else if (!nc_strcmp(k, "tag")) {
                 int tv = p_atoh(v, &ok);
                 if (ok && tv > 0 && tv < 256) t->tagmask = (unsigned char)tv;
@@ -512,14 +532,22 @@ void FoundryMeshLogic(DWORD ball) {
     ti = roster_type((int)ball);  /* pointer compares only: no deref */
     if (ti < 0 || ti >= FOUNDRY_MAXTYPES) return;
     t = &g_types[ti];
-    if (!t->loaded || t->meshSlot == 0x268) return;  /* native body */
+    if (!t->loaded) return;
     if (IsBadReadPtr((void*)APP_PTR_VAL, 4)) return;
     app = *(int*)APP_PTR_VAL;
     if (!valid_ptr(app) || IsBadReadPtr((void*)app, 0x600)) return;
-    if (IsBadReadPtr((void*)(app + t->meshSlot), 4)) return;
     if (IsBadReadPtr((void*)(app + 0x268), 4)) return;
-    want = *(int*)(app + t->meshSlot);
-    if (!valid_ptr(want) || IsBadReadPtr((void*)want, 0x10)) return;
+    if (t->meshObj) {
+        /* custom file mesh, loaded once at level start */
+        want = t->meshObj;
+        if (!valid_ptr(want) || IsBadReadPtr((void*)want, 0x10)) return;
+    } else {
+        /* native shelf borrow; stock slot needs no swap */
+        if (t->meshSlot == 0x268) return;
+        if (IsBadReadPtr((void*)(app + t->meshSlot), 4)) return;
+        want = *(int*)(app + t->meshSlot);
+        if (!valid_ptr(want) || IsBadReadPtr((void*)want, 0x10)) return;
+    }
     saved = *(int*)(app + 0x268);
     if (!valid_ptr(saved) || IsBadReadPtr((void*)saved, 0x10)) return;
     g_meshSavedMesh = (DWORD)saved;
@@ -600,6 +628,51 @@ static void InstallFoundryMeshHook(void) {
     g_meshTrampPtr = g_meshTramp;
     n = wsprintfA(b, "[foundry] mesh hook installed at Ball_Render+0\r\n");
     flog(b, n);
+}
+
+/* Load "Meshes\<file>" through the game's own mesh loader (vtable slot
+ * 0x4C on the object at App+0x22C — the same call that fills the App
+ * shelf at boot: ecx=obj, edx=out, stack=[out, name], callee cleans 8).
+ * Called once per type per boot, at level-start scan when the board and
+ * device are live. Returns the mesh object or 0. Never crashes: every
+ * pointer is probed, and the exe prologue shape is assumed, not the
+ * loader's internals. */
+__attribute__((noinline)) static int FoundryLoadCustomMesh(int app, ftype_t* t) {
+    int obj, vtbl, fn, out = 0;
+    const char* name;
+    char b[96];
+    int n;
+    if (!valid_ptr(app) || IsBadReadPtr((void*)(app + 0x22C), 4)) return 0;
+    obj = *(int*)(app + 0x22C);
+    if (!valid_ptr(obj) || IsBadReadPtr((void*)obj, 4)) return 0;
+    vtbl = *(int*)obj;
+    if (!valid_ptr(vtbl) || IsBadReadPtr((void*)(vtbl + 0x4C), 4)) return 0;
+    fn = *(int*)(vtbl + 0x4C);
+    if (!valid_ptr(fn) || IsBadReadPtr((void*)fn, 16)) return 0;
+    if (!t->meshName[0]) return 0;
+    name = t->meshName;
+    out = 0;
+    __asm__ __volatile__(
+        "pushl %2\n\t"
+        "movl %1, %%edx\n\t"
+        "pushl %%edx\n\t"
+        "movl %0, %%ecx\n\t"
+        "call *%3\n\t"
+        : "+r"(obj)
+        : "r"(&out), "r"(name), "r"(fn)
+        : "eax", "ecx", "edx", "memory"
+    );
+    (void)obj;
+    if (!valid_ptr(out) || IsBadReadPtr((void*)out, 0x10)) {
+        n = wsprintfA(b, "[foundry] mesh %s: load failed, native body\r\n",
+            t->meshName);
+        flog(b, n);
+        return 0;
+    }
+    n = wsprintfA(b, "[foundry] mesh %s: custom obj=0x%08X\r\n",
+        t->meshName, (unsigned)out);
+    flog(b, n);
+    return out;
 }
 
 /* Spawn via the loader's own CreateBadBall (slot 42): native lifecycle.
@@ -717,6 +790,10 @@ static void __thiscall game_update_impl(void*) {
             float pos[FOUNDRY_MAXPERSLOT][3];
             int n, k;
             ftype_t* t = &g_types[ti];
+            if (t->meshSlot == 0 && !t->meshTried && t->meshName[0]) {
+                t->meshTried = 1;  /* once per boot, whatever happens */
+                t->meshObj = FoundryLoadCustomMesh(app, t);
+            }
             n = collect_refs(board, t->name, pos);
             if (n <= 0) continue;
             for (k = 0; k < n; k++) {
