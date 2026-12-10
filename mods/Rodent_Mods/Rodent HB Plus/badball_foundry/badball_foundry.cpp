@@ -78,6 +78,9 @@
 #define BALL_HOME_F             0x0C70
 #define BALL_RADIUS_F           0x0284
 #define BALL_SPIN_F             0x0C7C
+#define BALL_F188               0x0188
+#define BALL_F27C               0x027C
+#define BALL_C4C_B              0x0C4C
 
 #define FOUNDRY_MAXTYPES       12
 #define FOUNDRY_MAXPERSLOT     8
@@ -229,12 +232,6 @@ static void log_brain_status(void) {
 }
 
 static int valid_ptr(int p) { return p != 0 && p >= 0x10000; }
-
-static float fsqrtf(float x) {
-    float r;
-    __asm__ ("fsqrt" : "=t"(r) : "0"(x));
-    return r;
-}
 
 static int get_app_raw(void) {
     int app;
@@ -606,6 +603,11 @@ static int spawn_typed(int board, ftype_t* t, float x, float y, float z) {
     *(float*)(bb + BALL_HOME_F) = 4000000.0f;
     *(float*)(bb + BALL_RADIUS_F) = r;
     *(float*)(bb + BALL_SPIN_F) = 0.0f;
+    /* Native SIZE block (0x40BE6A-80): 0x188=3.0, 0x27C=0, 0xC4C=1.
+     * Init leaves 6.0/0.2/garbage; match native or physics differs. */
+    *(float*)(bb + BALL_F188) = 3.0f;
+    *(int*)(bb + BALL_F27C) = 0;
+    *(unsigned char*)(bb + BALL_C4C_B) = 1;
     {
         int* b = (int*)bb;
         nc_memcpy(&b[BB_HOME_I], &x, 4);
@@ -867,13 +869,13 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_RegisterBrain(
     const char* name, foundry_tick_fn fn, void* ctx) {
     int i;
     if (!name || !fn) return 0;
-    if (IsBadReadPtr((void*)name, 1) || !name[0]) return 0;
+    if (IsBadReadPtr((void*)name, 32) || !name[0]) return 0;
     for (i = 0; i < g_nbrains; i++) {
         if (brain_name_eq(g_brains[i].name, name)) {
             g_brains[i].fn = fn;
             g_brains[i].ctx = ctx;
             if (g_logPath[0])
-                flog("[foundry] brain re-registered (last wins)\r\n", 46);
+                flog("[foundry] brain re-registered (last wins)\r\n", 43);
             return 1;
         }
     }
