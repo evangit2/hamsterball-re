@@ -32,10 +32,7 @@ typedef struct {
  * rules (shelf name or Meshes\ file, "" = 8ball). */
 typedef struct {
     char name[32];       /* S1 prefix, exact case, mandatory */
-    float radius;
-    float chase_range;
-    float home_range;
-    float spin;
+    float radius;        /* body: size only — chase/home/spin are the brain's */
     float tint[3];
     float emi[3];
     int emi_on;

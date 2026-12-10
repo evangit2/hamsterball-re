@@ -11,9 +11,8 @@ Shipped bodies: `8ball` (classic size, always chases natively), `cold`
 
 ## The file
 
-- spawn: `name` (S1 prefix), `radius`, `chase_range` / `home_range` /
-  `spin` go straight into the loader's `CreateBadBall` (huge range =
-  always comes at you, 0 = sits).
+- spawn: `name` (S1 prefix) + `radius`. That's the whole body — chase /
+  home / spin are the brain's, not the file's (the file holds no AI).
 - look: `tint_*` diffuse + `emi_*` emission (`emi_on=1` arms it).
 - `mesh=`: shelf names borrow native shapes through the foundry's own
   per-draw gate (HB+ gives mods no per-ball-draw callback, so the

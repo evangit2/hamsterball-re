@@ -304,9 +304,6 @@ static void try_register(void) {
         bd.name[4]='B'; bd.name[5]='A'; bd.name[6]='L'; bd.name[7]='L';
         bd.name[8]=0;
         bd.radius = 26.0f;
-        bd.chase_range = 4000000.0f;  /* always comes at you */
-        bd.home_range = 4000000.0f;
-        bd.spin = 0.0f;
         bd.tint[0]=0.70f; bd.tint[1]=0.85f; bd.tint[2]=1.00f;
         bd.emi[0]=0.60f; bd.emi[1]=0.85f; bd.emi[2]=1.00f;
         bd.emi_on = 1;

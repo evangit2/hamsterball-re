@@ -2,9 +2,6 @@
 # Burn behavior lives in a brain mod, not here.
 name=FIREBALL
 radius=26
-chase_range=4000000
-home_range=4000000
-spin=0
 tint_r=1.0
 tint_g=0.45
 tint_b=0.2

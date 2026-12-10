@@ -3,9 +3,6 @@
 # Do NOT run coldball.dll alongside this: both spawn from the same S1 refs.
 name=COLDBALL
 radius=26
-chase_range=4000000
-home_range=4000000
-spin=0
 tint_r=0.70
 tint_g=0.85
 tint_b=1.0

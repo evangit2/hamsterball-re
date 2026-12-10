@@ -16,10 +16,8 @@
  * File format: key=value lines, '#' comments. Keys (all optional,
  * defaults give a plain native ball):
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
- *   radius=26            CreateBadBall radius
- *   chase_range=4000000  CreateBadBall chase distance (huge = always)
- *   home_range=4000000   CreateBadBall home distance
- *   spin=0               CreateBadBall spin distance
+ *   radius=26            CreateBadBall radius (AI fields are fixed:
+ *                        chase/home huge, spin 0 — brains own them)
  *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
  *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
  *   emi_on=0             1 = arm emission (ball+0xC80)
@@ -103,10 +101,7 @@ static int g_installed = 0;
 typedef struct {
     int loaded;
     char name[32];
-    float radius;
-    float chase_range;
-    float home_range;
-    float spin;
+    float radius;   /* body: size only — chase/home/spin are the brain's */
     float tint[3];
     float emi[3];
     int emi_on;
@@ -280,9 +275,6 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
 static void type_defaults(ftype_t* t) {
     nc_memset(t, 0, sizeof(*t));
     t->radius = 26.0f;
-    t->chase_range = 4000000.0f;
-    t->home_range = 4000000.0f;
-    t->spin = 0.0f;
     t->tint[0] = 1.0f; t->tint[1] = 1.0f; t->tint[2] = 1.0f;
     t->emi[0] = 0.0f; t->emi[1] = 0.0f; t->emi[2] = 0.0f;
     t->emi_on = 0;
@@ -333,9 +325,6 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
                 for (i = 0; i < 31 && v[i]; i++) t->name[i] = v[i];
                 t->name[i] = 0;
             } else if (!nc_strcmp(k, "radius")) t->radius = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "chase_range")) t->chase_range = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "home_range")) t->home_range = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "spin")) t->spin = p_atof(v, &ok);
             else if (!nc_strcmp(k, "tint_r")) t->tint[0] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "tint_g")) t->tint[1] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "tint_b")) t->tint[2] = p_atof(v, &ok);
@@ -671,7 +660,8 @@ static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
     int best = 0;
     float bestD = 150.0f;
     Vec3 spawn(x, y, z);
-    hb->CreateBadBall(spawn, spawn, t->home_range, t->chase_range, t->radius, t->spin);
+    /* AI fields fixed: chase/home huge, spin 0. Brains own them after. */
+    hb->CreateBadBall(spawn, spawn, 4000000.0f, 4000000.0f, t->radius, 0.0f);
     list = hb->GetEnemies(&m);
     if (!list || m == 0 || m >= 500 || IsBadReadPtr(list, 4)) return 0;
     for (k = 0; k < m; k++) {
@@ -909,9 +899,6 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
     for (i = 0; i < 31 && b->name[i]; i++) t->name[i] = b->name[i];
     t->name[i] = 0;
     t->radius = (b->radius != b->radius) ? 26.0f : b->radius;
-    t->chase_range = (b->chase_range != b->chase_range) ? 4000000.0f : b->chase_range;
-    t->home_range = (b->home_range != b->home_range) ? 4000000.0f : b->home_range;
-    t->spin = (b->spin != b->spin) ? 0.0f : b->spin;
     for (i = 0; i < 3; i++) {
         t->tint[i] = (b->tint[i] != b->tint[i]) ? 1.0f : b->tint[i];
         t->emi[i] = (b->emi[i] != b->emi[i]) ? 0.0f : b->emi[i];

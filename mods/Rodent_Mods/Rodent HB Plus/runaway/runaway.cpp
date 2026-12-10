@@ -39,6 +39,8 @@
 #define BALL_VEL_Y              0x180
 #define BALL_VEL_Z              0x184
 
+#define BB_CHASE_I              0x31B
+
 #define RUNAWAY_NUDGE           6.0f
 #define RUNAWAY_MAXSPEED        70.0f
 #define RUNAWAY_NEAR            300.0f
@@ -143,6 +145,10 @@ static void __cdecl runaway_tick(foundry_ctx_t* c) {
     if (IsBadReadPtr((void*)(bb + BALL_POS_X), 12)) return;
     if (IsBadReadPtr((void*)(player + BALL_POS_X), 12)) return;
     if (IsBadReadPtr((void*)(bb + BALL_VEL_X), 12)) return;
+    /* The brain owns chase: park it at HOME, never native-chase. */
+    if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
+        if (*(int*)(bb + BB_CHASE_I * 4)) *(int*)(bb + BB_CHASE_I * 4) = 0;
+    }
     dx = *(float*)(bb + BALL_POS_X) - *(float*)(player + BALL_POS_X);
     dz = *(float*)(bb + BALL_POS_Z) - *(float*)(player + BALL_POS_Z);
     if (dx != dx || dz != dz) return;
@@ -198,9 +204,6 @@ static void try_register(void) {
         b.name[0]='R'; b.name[1]='U'; b.name[2]='N'; b.name[3]='A';
         b.name[4]='W'; b.name[5]='A'; b.name[6]='Y'; b.name[7]=0;
         b.radius = 26.0f;
-        b.chase_range = 0.0f;   /* sits HOME until the brain moves it */
-        b.home_range = 0.0f;
-        b.spin = 0.0f;
         b.tint[0]=0.7f; b.tint[1]=1.0f; b.tint[2]=0.7f;
         b.emi[0]=0.2f; b.emi[1]=0.6f; b.emi[2]=0.2f;
         b.emi_on = 1;
