@@ -1,22 +1,11 @@
-# cold.ball — mirrors the standalone coldball mod's AI. S1: COLDBALL(+N).
-# Chases, capped at 0.75x; touch freezes (temp_mod) + retreats; cold aura.
+# cold.ball — S1: COLDBALL(+N). Body only: chases natively, icy look.
+# The chill/freeze/aura behavior lives in a brain mod, not here.
 # Do NOT run coldball.dll alongside this: both spawn from the same S1 refs.
-ai=chase
 name=COLDBALL
 radius=26
 chase_range=4000000
 home_range=4000000
 spin=0
-maxspeed=45
-touch_note=temp.chill
-touch_value=1
-touch_pulse=
-retreat=1
-freeze_secs=2
-freeze_note=temp.freeze
-cooldown=60
-aura_radius=200
-aura_note=temp.cool
 tint_r=0.70
 tint_g=0.85
 tint_b=1.0

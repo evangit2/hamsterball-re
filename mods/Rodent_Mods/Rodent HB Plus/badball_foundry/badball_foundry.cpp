@@ -6,35 +6,23 @@
  *
  * The foundry OWNS spawning and looks and keeps its own roster
  * (ball pointer -> type) as the authority for which balls are ours.
- * Brains live in OTHER mods: they hand the foundry a tick function via
- * Foundry_RegisterBrain (see foundry_api.h) and the foundry calls it
- * once per live ball per tick. No brain registered for a type ->
- * built-in chase/sentry fallback (the ai= key), so balls work
- * standalone. One file per type: 8ball, cold, fire, glass...
+ * The file only describes the BODY: spawn numbers (constructor args),
+ * look, and tag stamp. Everything the ball DOES is brain code in OTHER
+ * mods: they hand the foundry a tick function via Foundry_RegisterBrain
+ * (see foundry_api.h) and the foundry calls it once per live ball per
+ * tick. No brain registered -> the ball runs pure native (constructor
+ * params only). One file per type: 8ball, cold, fire, glass...
  * The +0x2CD tag stamp is kept only as a compat marker (standalone
  * coldball skips 0x40, debug reads); nothing the foundry decides
- * consults it, so types are unlimited (12 per boot, pool bits only
- * feed the stamp).
+ * consults it (12 types per boot, pool bits only feed the stamp).
  *
- * File format: key=value lines, '#' comments. Keys (all optional, defaults
- * give a plain native chaser):
- *   ai=chase              fallback brain if no external mod registers:
- *                            chase (full driver) or sentry (sits HOME)
+ * File format: key=value lines, '#' comments. Keys (all optional,
+ * defaults give a plain native ball):
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
  *   radius=26            CreateBadBall radius
  *   chase_range=4000000  CreateBadBall chase distance (huge = always)
  *   home_range=4000000   CreateBadBall home distance
  *   spin=0               CreateBadBall spin distance
- *   maxspeed=0           per-frame speed cap, 0 = native (no cap)
- *   touch_note=          bus LEVEL note written on touch (empty = none)
- *   touch_value=1        value written to touch_note
- *   touch_pulse=         bus PULSE bell rung on touch (empty = none)
- *   retreat=0            1 = zero CHASE on touch (retreats HOME), restore on thaw
- *   freeze_secs=0        touch lockout window; also value for freeze_note
- *   freeze_note=         bus LEVEL note written with freeze_secs on touch
- *   cooldown=60          no-retouch ticks after thaw
- *   aura_radius=0        0 = off; else drives aura_note = 1-dist/radius
- *   aura_note=           bus LEVEL note for the aura (0 written once on exit)
  *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
  *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
  *   emi_on=0             1 = arm emission (ball+0xC80)
@@ -56,7 +44,6 @@
 #include "nocrt.h"
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
-#include "hambus.h"
 #include "foundry_api.h"
 #include "parse.h"
 
@@ -74,24 +61,14 @@
 #define BALL_POS_X              0x164
 #define BALL_POS_Y              0x168
 #define BALL_POS_Z              0x16C
-#define BALL_VEL_X              0x17C
-#define BALL_VEL_Y              0x180
-#define BALL_VEL_Z              0x184
-#define BALL_RADIUS             0x284
 #define BALL_TAG                0x2CD
 #define BALL_TINT               0x2AC
 #define BALL_EMI                0xC88
 #define BALL_EMI_ARM            0xC80
 
-/* AI fields (dword indices into the ball, BadBall_Update 0x408390): */
+/* AI fields (dword indices into the ball) written once at spawn: */
 #define BB_HOME_I               0x318  /* +0xC60/+0xC64/+0xC68 home xyz */
-#define BB_CHASE_I              0x31B  /* +0xC6C chase range */
 #define BB_GATE_I               0x31D  /* +0xC74 master switch (1=active) */
-#define BB_GATE2_I              0x31C  /* +0xC70 second range gate */
-#define BB_SPIN_I               0x31E  /* +0xC78 wander angle */
-#define BB_SPINRAD_I            799    /* +0xC7C wander radius */
-#define BB_SIZE_I               0xA1   /* +0x284 size (26.0 = normal) */
-#define BB_PID_I                6      /* +0x18 (-1 = enemy) */
 
 #define OP_NEW_ADDR             0x004BA57B
 #define BADBALL_CTOR_ADDR       0x0040AFE0
@@ -122,34 +99,20 @@ static athena_getsize_t g_getsize = (athena_getsize_t)ATHENA_GETSIZE_ADDR;
 static athena_getiter_t g_getiter = (athena_getiter_t)ATHENA_GETITER_ADDR;
 
 static void* g_api = NULL;
-static hbus_t* g_bus = NULL;
 static int g_installed = 0;
 
 /* ---- type table (one entry per .ball file) ---- */
 typedef struct {
     int loaded;
     char name[32];
-    char ai[16];         /* brain: "chase" or "sentry" (see AI BRAINS below) */
     float radius;
     float chase_range;
     float home_range;
     float spin;
-    float maxspeed;      /* 0 = no cap */
-    char touch_note[48];
-    float touch_value;
-    char touch_pulse[48];
-    int retreat;
-    float freeze_secs;
-    int freeze_ticks;
-    char freeze_note[48];
-    int cooldown;
-    float aura_radius;
-    char aura_note[48];
     float tint[3];
     float emi[3];
     int emi_on;
     unsigned char tagmask;
-    int auraActive;
     int brainLogged;
 } ftype_t;
 static ftype_t g_types[FOUNDRY_MAXTYPES];
@@ -167,11 +130,6 @@ typedef struct {
     int type;
     int ball;
     float hx, hy, hz;
-    int savedChase;
-    int hasSaved;
-    int touching;
-    int freezeLeft;
-    int noTouchUntil;
 } fslot_t;
 static fslot_t g_slots[FOUNDRY_MAXBALLS];
 static int g_nslots = 0;
@@ -220,8 +178,6 @@ static void log_brain_status(void);
 static int g_lastBoard = 0;
 static int g_started = 0;
 static int g_tick = 0;
-static int g_nativeLogged = 0;
-static float g_nativeMax = 0.0f;
 static int g_filesLogged = 0;
 
 /* ---- logging (DLL dir, INIT first, edges only) ---- */
@@ -261,8 +217,8 @@ static void log_brain_status(void) {
             m = wsprintfA(b, "[foundry] brain ACTIVE for %s (external mod drives it)\r\n",
                 g_types[ti].name);
         else
-            m = wsprintfA(b, "[foundry] brain fallback for %s (built-in %s)\r\n",
-                g_types[ti].name, g_types[ti].ai);
+            m = wsprintfA(b, "[foundry] no brain for %s (runs native)\r\n",
+                g_types[ti].name);
         flog(b, m);
     }
 }
@@ -313,19 +269,10 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
 /* ---- .ball file parsing ---- */
 static void type_defaults(ftype_t* t) {
     nc_memset(t, 0, sizeof(*t));
-    t->ai[0] = 'c'; t->ai[1] = 'h'; t->ai[2] = 'a'; t->ai[3] = 's';
-    t->ai[4] = 'e'; t->ai[5] = 0;
     t->radius = 26.0f;
     t->chase_range = 4000000.0f;
     t->home_range = 4000000.0f;
     t->spin = 0.0f;
-    t->maxspeed = 0.0f;
-    t->touch_value = 1.0f;
-    t->retreat = 0;
-    t->freeze_secs = 0.0f;
-    t->freeze_ticks = 0;
-    t->cooldown = 60;
-    t->aura_radius = 0.0f;
     t->tint[0] = 1.0f; t->tint[1] = 1.0f; t->tint[2] = 1.0f;
     t->emi[0] = 0.0f; t->emi[1] = 0.0f; t->emi[2] = 0.0f;
     t->emi_on = 0;
@@ -346,39 +293,11 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
                 int i;
                 for (i = 0; i < 31 && v[i]; i++) t->name[i] = v[i];
                 t->name[i] = 0;
-            } else if (!nc_strcmp(k, "ai")) {
-                int i;
-                for (i = 0; i < 15 && v[i]; i++) {
-                    char c = v[i];
-                    if (c >= 'A' && c <= 'Z') c += 32;
-                    t->ai[i] = c;
-                }
-                t->ai[i] = 0;
             } else if (!nc_strcmp(k, "radius")) t->radius = p_atof(v, &ok);
             else if (!nc_strcmp(k, "chase_range")) t->chase_range = p_atof(v, &ok);
             else if (!nc_strcmp(k, "home_range")) t->home_range = p_atof(v, &ok);
             else if (!nc_strcmp(k, "spin")) t->spin = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "maxspeed")) t->maxspeed = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "touch_note")) {
-                int i; for (i = 0; i < 47 && v[i]; i++) t->touch_note[i] = v[i];
-                t->touch_note[i] = 0;
-            } else if (!nc_strcmp(k, "touch_value")) t->touch_value = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "touch_pulse")) {
-                int i; for (i = 0; i < 47 && v[i]; i++) t->touch_pulse[i] = v[i];
-                t->touch_pulse[i] = 0;
-            } else if (!nc_strcmp(k, "retreat")) t->retreat = p_atoi(v, &ok) ? 1 : 0;
-            else if (!nc_strcmp(k, "freeze_secs")) {
-                t->freeze_secs = p_atof(v, &ok);
-                t->freeze_ticks = (int)(t->freeze_secs * 60.0f);
-            } else if (!nc_strcmp(k, "freeze_note")) {
-                int i; for (i = 0; i < 47 && v[i]; i++) t->freeze_note[i] = v[i];
-                t->freeze_note[i] = 0;
-            } else if (!nc_strcmp(k, "cooldown")) t->cooldown = p_atoi(v, &ok);
-            else if (!nc_strcmp(k, "aura_radius")) t->aura_radius = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "aura_note")) {
-                int i; for (i = 0; i < 47 && v[i]; i++) t->aura_note[i] = v[i];
-                t->aura_note[i] = 0;
-            } else if (!nc_strcmp(k, "tint_r")) t->tint[0] = p_atof(v, &ok);
+            else if (!nc_strcmp(k, "tint_r")) t->tint[0] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "tint_g")) t->tint[1] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "tint_b")) t->tint[2] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "emi_r")) t->emi[0] = p_atof(v, &ok);
@@ -439,17 +358,10 @@ static int load_types(void) {
             parse_ball_buf(t, buf);
             nc_free(buf);
             if (!t->name[0]) continue;  /* name is mandatory */
-            if (nc_strcmp(t->ai, "chase") && nc_strcmp(t->ai, "sentry")) {
-                char b[96];
-                int m = wsprintfA(b, "[foundry] SKIP %s: unknown ai=%s\r\n",
-                    fp, t->ai);
-                flog(b, m);
-                continue;  /* unknown brain: fail loud, never weird */
-            }
             if (!t->tagmask) {
                 /* auto from pool, first free bit; pool exhausted means a
                  * roster-only type (identity lives in our table, stamp
-                 * skipped, fallback/ai brain still drives it). */
+                 * skipped, brain still drives it by registry key). */
                 for (i = 0; i < FOUNDRY_TAGPOOL_COUNT; i++) {
                     if (!(g_usedTags & g_tagPool[i])) {
                         t->tagmask = g_tagPool[i];
@@ -458,7 +370,7 @@ static int load_types(void) {
                 }
                 if (!t->tagmask) {
                     char b[96];
-                    int m = wsprintfA(b, "[foundry] %s: roster-only (pool spent)\\r\\n",
+                    int m = wsprintfA(b, "[foundry] %s: roster-only (pool spent)\r\n",
                         t->name);
                     flog(b, m);
                 }
@@ -466,7 +378,6 @@ static int load_types(void) {
             if (g_usedTags & t->tagmask) continue;  /* collision: skip file */
             g_usedTags |= t->tagmask;
             t->loaded = 1;
-            t->auraActive = 0;
             g_ntypes++;
         }
     } while (FindNextFileA(h, &fd));
@@ -586,56 +497,17 @@ static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
     return best;
 }
 
-static float ball_speed(int bb) {
-    float vx, vy, vz;
-    if (!valid_ptr(bb) || IsBadReadPtr((void*)(bb + BALL_VEL_X), 12)) return 0.0f;
-    vx = *(float*)(bb + BALL_VEL_X);
-    vy = *(float*)(bb + BALL_VEL_Y);
-    vz = *(float*)(bb + BALL_VEL_Z);
-    if (vx != vx || vy != vy || vz != vz) return 0.0f;
-    if (vx > 10000.0f || vx < -10000.0f) return 0.0f;
-    if (vy > 10000.0f || vy < -10000.0f) return 0.0f;
-    if (vz > 10000.0f || vz < -10000.0f) return 0.0f;
-    return fsqrtf(vx * vx + vy * vy + vz * vz);
-}
-
-static float ball_dist(int a, int b) {
-    float dx, dy, dz;
-    if (!valid_ptr(a) || !valid_ptr(b)) return 1e9f;
-    if (IsBadReadPtr((void*)(a + BALL_POS_X), 12)) return 1e9f;
-    if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) return 1e9f;
-    dx = *(float*)(a + BALL_POS_X) - *(float*)(b + BALL_POS_X);
-    dy = *(float*)(a + BALL_POS_Y) - *(float*)(b + BALL_POS_Y);
-    dz = *(float*)(a + BALL_POS_Z) - *(float*)(b + BALL_POS_Z);
-    if (dx != dx || dy != dy || dz != dz) return 1e9f;
-    return fsqrtf(dx * dx + dy * dy + dz * dz);
-}
-
-static float ball_radius(int bb) {
-    float r;
-    if (!valid_ptr(bb) || IsBadReadPtr((void*)(bb + BALL_RADIUS), 4)) return 26.0f;
-    r = *(float*)(bb + BALL_RADIUS);
-    if (r != r || r < 1.0f || r > 200.0f) return 26.0f;
-    return r;
-}
-
 static void reset_board_state(const char* why) {
     char b[64];
     int i, n;
     for (i = 0; i < FOUNDRY_MAXBALLS; i++) {
         g_slots[i].live = 0;
         g_slots[i].ball = 0;
-        g_slots[i].hasSaved = 0;
-        g_slots[i].touching = 0;
-        g_slots[i].freezeLeft = 0;
     }
-    for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].auraActive = 0;
     for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].brainLogged = 0;
     g_nslots = 0;
     g_started = 0;
     g_tick = 0;
-    g_nativeLogged = 0;
-    g_nativeMax = 0.0f;
     n = wsprintfA(b, "[foundry] reset (%s)\r\n", why);
     flog(b, n);
 }
@@ -654,7 +526,6 @@ static const char* __thiscall get_contributors(void*) { return "Hamsterbot"; }
 static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
-    g_bus = hbus_init();
     dll_dir_plus(g_logPath, sizeof(g_logPath), "foundry.log");
     flog("[foundry] INIT log=foundry.log balls/*.ball next to DLL\r\n", 57);
 }
@@ -662,12 +533,11 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
 static void __thiscall game_update_impl(void*) {
     HBPlusAPI hb;
     int app, board, i, ti;
-    int havePlayer = 0;
     int player = 0;
-    if (!g_api || !g_bus) return;
+    if (!g_api) return;
     if (!g_installed) {
         g_installed = 1;
-        flog("[foundry] installed (poll-only, no .text patches)\r\n", 50);
+        flog("[foundry] installed (carrier: spawn+look+roster, brains drive)\r\n", 64);
     }
     hb.ptr = g_api;
     app = get_app_raw();
@@ -715,10 +585,6 @@ static void __thiscall game_update_impl(void*) {
                     g_slots[g_nslots].hx = pos[k][0];
                     g_slots[g_nslots].hy = pos[k][1];
                     g_slots[g_nslots].hz = pos[k][2];
-                    g_slots[g_nslots].hasSaved = 0;
-                    g_slots[g_nslots].touching = 0;
-                    g_slots[g_nslots].freezeLeft = 0;
-                    g_slots[g_nslots].noTouchUntil = 0;
                     g_nslots++;
                     m = wsprintfA(b, "[foundry] SPAWN %s ball=0x%08X xyz=%d/%d/%d\r\n",
                         t->name, (unsigned)bb, (int)pos[k][0], (int)pos[k][1], (int)pos[k][2]);
@@ -733,53 +599,16 @@ static void __thiscall game_update_impl(void*) {
 
     {
         Ball* p = hb.GetPlayer();
-        if (p && !IsBadReadPtr(p, 0xD00)) {
-            player = (int)p;
-            havePlayer = 1;
-        }
+        if (p && !IsBadReadPtr(p, 0xD00)) player = (int)p;
     }
 
-    /* Native-speed calibration: watch unmarked badballs, log once. */
-    if (!g_nativeLogged && g_tick < 1200) {
-        size_t m = 0, k;
-        Ball** list = hb.GetEnemies(&m);
-        if (list && m > 0 && m < 500 && !IsBadReadPtr(list, 4)) {
-            for (k = 0; k < m; k++) {
-                int b = (int)list[k];
-                if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0xD00)) continue;
-                if (*(int*)b != BADBALL_VTABLE) continue;
-                if (IsBadReadPtr((void*)(b + BALL_TAG), 1)) continue;
-                if (roster_type(b) >= 0) continue;  /* ours: not native */
-                if (*((unsigned char*)(b + BALL_TAG)) & g_usedTags) continue;
-                {
-                    float s = ball_speed(b);
-                    if (s > g_nativeMax) g_nativeMax = s;
-                }
-            }
-        }
-        if (g_tick == 600 || g_nativeMax > 0.0f) {
-            if (g_nativeMax > 0.0f || g_tick >= 600) {
-                char b[64];
-                int n = wsprintfA(b, "[foundry] native maxspeed100=%d\r\n",
-                    (int)(g_nativeMax * 100.0f));
-                flog(b, n);
-                g_nativeLogged = 1;
-            }
-        }
-    }
-
+    /* Per live ball: brain code drives, or pure native. The foundry
+     * never touches motion, touch, or bus notes itself. */
     for (i = 0; i < g_nslots; i++) {
         int bb = g_slots[i].ball;
         ftype_t* t;
-        float d = 1e9f;
-        int isSentry;
         if (!g_slots[i].live) continue;
         t = &g_types[g_slots[i].type];
-        /* AI BRAINS live in OTHER mods (Foundry_RegisterBrain). Below is
-         * only the fallback when nobody registers for this type's tag:
-         * "chase" runs the full coldball-style driver, "sentry" skips all
-         * chase meddling (sits HOME, keeps touch/aura/look). */
-        isSentry = !nc_strcmp(t->ai, "sentry");
         if (!valid_ptr(bb) || IsBadReadPtr((void*)bb, 0xD00)) {
             g_slots[i].live = 0;
             flogtype("ball gone", g_slots[i].type);
@@ -790,11 +619,6 @@ static void __thiscall game_update_impl(void*) {
             flogtype("ball vtable changed", g_slots[i].type);
             continue;
         }
-        if (!havePlayer) continue;
-
-        /* External brain takes full ownership of this ball's behavior
-         * (touch/aura/cap/retreat are the brain's job now). No brain ->
-         * the built-in chase/sentry driver below. */
         {
             foundry_tick_fn fn = brain_for(t->tagmask);
             if (fn) {
@@ -802,98 +626,9 @@ static void __thiscall game_update_impl(void*) {
                 c.ball = bb;
                 c.player = player;
                 c.tick = g_tick;
-                c.bus = g_bus;
+                c.bus = NULL;  /* brains bring their own bus */
                 fn(&c);
-                continue;
             }
-        }
-
-        d = ball_dist(bb, player);
-        if (t->aura_radius > 0.0f && t->aura_note[0] && d < t->aura_radius && d < 1e9f) {
-            float c = 1.0f - d / t->aura_radius;
-            hbus_set(g_bus, t->aura_note, c);
-            t->auraActive = 1;
-        }
-
-        /* Freeze countdown we own (consumers mirror it on the bus). */
-        if (g_slots[i].freezeLeft > 0) {
-            g_slots[i].freezeLeft--;
-            if (g_slots[i].freezeLeft == 0 && g_slots[i].hasSaved) {
-                int* b = (int*)bb;
-                if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
-                    b[BB_CHASE_I] = g_slots[i].savedChase;
-                    flogtype("THAW chase restored", g_slots[i].type);
-                }
-                g_slots[i].hasSaved = 0;
-                g_slots[i].noTouchUntil = g_tick + t->cooldown;
-            }
-        }
-
-        /* Touch edge: notes + optional retreat. freezeLeft doubles as the
-         * no-retrigger window (30-tick minimum even when freeze_secs=0,
-         * so contact never spams the bus or the log). */
-        if (g_slots[i].freezeLeft == 0 && g_tick >= g_slots[i].noTouchUntil) {
-            float rr = ball_radius(bb) + ball_radius(player) + 4.0f;
-            if (d < rr) {
-                if (!g_slots[i].touching) {
-                    int* b = (int*)bb;
-                    if (t->touch_note[0])
-                        hbus_set(g_bus, t->touch_note, t->touch_value);
-                    if (t->touch_pulse[0])
-                        hbus_ring(g_bus, t->touch_pulse);
-                    if (t->freeze_note[0])
-                        hbus_set(g_bus, t->freeze_note, t->freeze_secs);
-                    if (t->retreat && !isSentry && !g_slots[i].hasSaved &&
-                        !IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
-                        g_slots[i].savedChase = b[BB_CHASE_I];
-                        b[BB_CHASE_I] = 0;
-                        g_slots[i].hasSaved = 1;
-                    }
-                    flogtype("TOUCH", g_slots[i].type);
-                }
-                g_slots[i].touching = 1;
-                g_slots[i].freezeLeft = t->freeze_ticks ? t->freeze_ticks : 30;
-            } else {
-                g_slots[i].touching = 0;
-            }
-        }
-
-        /* Order-safe speed cap (only trims, never compounds). Chase only:
-         * a sentry never runs, so there is nothing to cap. */
-        if (!isSentry && t->maxspeed > 0.0f) {
-            float s = ball_speed(bb);
-            if (s > t->maxspeed && s < 10000.0f) {
-                float k = t->maxspeed / s;
-                float vx, vy, vz;
-                vx = *(float*)(bb + BALL_VEL_X) * k;
-                vy = *(float*)(bb + BALL_VEL_Y) * k;
-                vz = *(float*)(bb + BALL_VEL_Z) * k;
-                nc_memcpy((void*)(bb + BALL_VEL_X), &vx, 4);
-                nc_memcpy((void*)(bb + BALL_VEL_Y), &vy, 4);
-                nc_memcpy((void*)(bb + BALL_VEL_Z), &vz, 4);
-            }
-        }
-    }
-
-    /* Aura exit: a type that wrote aura but got no refresh this tick owes
-     * one 0 (so it never stomps other drivers). */
-    for (ti = 0; ti < g_ntypes; ti++) {
-        ftype_t* t = &g_types[ti];
-        int refreshed = 0, k;
-        if (!t->aura_note[0] || t->aura_radius <= 0.0f) continue;
-        if (!t->auraActive) continue;
-        for (k = 0; k < g_nslots; k++) {
-            int bb;
-            float d;
-            if (!g_slots[k].live || g_slots[k].type != ti) continue;
-            bb = g_slots[k].ball;
-            if (!havePlayer) continue;
-            d = ball_dist(bb, player);
-            if (d < t->aura_radius && d < 1e9f) { refreshed = 1; break; }
-        }
-        if (!refreshed) {
-            hbus_set(g_bus, t->aura_note, 0.0f);
-            t->auraActive = 0;
         }
     }
 }

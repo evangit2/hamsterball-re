@@ -14,8 +14,8 @@ HB+ v3 loader, `Mods/` folder:
 - `runaway.dll` next to the other mods.
 - `runaway.ball` goes into `badball_foundry/balls/` (the foundry reads
   its own folder; the tag `0x80` is pinned in BOTH files).
-- Reboot after adding. Without this DLL the ball still spawns and sits
-  as a sentry (the `ai=` fallback).
+- Reboot after adding. Without this DLL the ball still spawns and runs
+  pure native (`chase_range=0` sits HOME).
 
 ## Notes
 

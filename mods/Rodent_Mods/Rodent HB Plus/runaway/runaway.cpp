@@ -172,10 +172,10 @@ static void __cdecl runaway_tick(foundry_ctx_t* c) {
     ti = trk_find(bb);
     if (ti >= 0 && g_bus) {
         if (d < RUNAWAY_NEAR) {
-            hbus_set((hbus_t*)c->bus, "runaway.near", 1.0f - d / RUNAWAY_NEAR);
+            hbus_set(g_bus, "runaway.near", 1.0f - d / RUNAWAY_NEAR);
             g_trkActive[ti] = 1;
         } else if (g_trkActive[ti]) {
-            hbus_set((hbus_t*)c->bus, "runaway.near", 0.0f);
+            hbus_set(g_bus, "runaway.near", 0.0f);
             g_trkActive[ti] = 0;
         }
     }
