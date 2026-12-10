@@ -624,6 +624,9 @@ static int spawn_typed(int board, ftype_t* t, float x, float y, float z) {
 static void reset_board_state(const char* why) {
     char b[64];
     int i, n;
+    /* Already clean: loader fires scene_end + level_start + new-board
+     * per transition — skip the duplicate log lines. */
+    if (g_nslots == 0 && g_tick == 0 && g_started == 0) return;
     for (i = 0; i < FOUNDRY_MAXBALLS; i++) {
         g_slots[i].live = 0;
         g_slots[i].ball = 0;
