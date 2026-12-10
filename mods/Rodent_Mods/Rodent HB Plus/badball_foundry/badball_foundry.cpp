@@ -2,12 +2,19 @@
  * badball_foundry.cpp — data-driven custom badballs as one HB+ mod (MinGW).
  *
  * Drop a .ball file in balls/ next to the DLL and any level with matching
- * S1 refs (NAME, NAME1..NAME9) spawns that ball type: native chase AI with
- * per-file tuning. One file per type: 8ball, cold, fire, glass...
+ * S1 refs (NAME, NAME1..NAME9) spawns that ball type.
+ *
+ * The foundry OWNS spawning, tags, and looks. Brains live in OTHER mods:
+ * they hand the foundry a tick function via Foundry_RegisterBrain
+ * (see foundry_api.h) and the foundry calls it once per live ball per
+ * tick. No brain registered for a type -> built-in chase/sentry fallback
+ * (the ai= key), so balls work standalone. One file per type: 8ball,
+ * cold, fire, glass...
  *
  * File format: key=value lines, '#' comments. Keys (all optional, defaults
  * give a plain native chaser):
- *   ai=chase              brain: chase (full driver) or sentry (sits HOME)
+ *   ai=chase              fallback brain if no external mod registers:
+ *                            chase (full driver) or sentry (sits HOME)
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
  *   radius=26            CreateBadBall radius
  *   chase_range=4000000  CreateBadBall chase distance (huge = always)
@@ -43,6 +50,7 @@
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
 #include "hambus.h"
+#include "foundry_api.h"
 #include "parse.h"
 
 /* ---- exe addresses / board+ball offsets (LFL-verified) ---- */
@@ -90,7 +98,7 @@
 #define FOUNDRY_MAXTYPES       5
 #define FOUNDRY_MAXPERSLOT     8
 #define FOUNDRY_MAXBALLS       (FOUNDRY_MAXTYPES * FOUNDRY_MAXPERSLOT)
-#define FOUNDRY_TAGPOOL_COUNT  4
+#define FOUNDRY_TAGPOOL_COUNT  5
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void* (__thiscall *badball_ctor_t)(void* mem, int board);
@@ -135,11 +143,16 @@ typedef struct {
     int emi_on;
     unsigned char tagmask;
     int auraActive;
+    int brainLogged;
 } ftype_t;
 static ftype_t g_types[FOUNDRY_MAXTYPES];
 static int g_ntypes = 0;
 static unsigned int g_usedTags = 0;
-static const unsigned char g_tagPool[FOUNDRY_TAGPOOL_COUNT] = { 0x40, 0x20, 0x10, 0x08 };
+static const unsigned char g_tagPool[FOUNDRY_TAGPOOL_COUNT] = { 0x40, 0x20, 0x10, 0x08, 0x07 };
+/* Pool notes: single bits first. 0x07 is byte 7: clear of the bus 1-6 IDs
+ * and of LFL's 0x80 ice bit, overlapping no auto bit. A brain mod pins its
+ * type's tag in BOTH the .ball (tag=) and its own #define; the pool skips
+ * pinned values automatically. */
 
 /* ---- live balls ---- */
 typedef struct {
@@ -155,6 +168,33 @@ typedef struct {
 } fslot_t;
 static fslot_t g_slots[FOUNDRY_MAXBALLS];
 static int g_nslots = 0;
+
+/* ---- external brains (separate AI mods register here) ---- */
+#define FOUNDRY_MAXBRAINS 8
+typedef struct {
+    unsigned char tag;
+    foundry_tick_fn fn;
+    void* ctx;
+} brain_t;
+static brain_t g_brains[FOUNDRY_MAXBRAINS];
+static int g_nbrains = 0;
+
+static foundry_tick_fn brain_for(unsigned char tag) {
+    int i;
+    for (i = 0; i < g_nbrains; i++)
+        if (g_brains[i].tag == tag && g_brains[i].fn) return g_brains[i].fn;
+    return NULL;
+}
+static void* brain_ctx(unsigned char tag) {
+    int i;
+    for (i = 0; i < g_nbrains; i++)
+        if (g_brains[i].tag == tag && g_brains[i].fn) return g_brains[i].ctx;
+    return NULL;
+}
+
+/* Brains are per-process (DLLs stay loaded); types reload per boot.
+ * Defined after flog (needs the log). */
+static void log_brain_status(void);
 
 /* ---- per-board state ---- */
 static int g_lastBoard = 0;
@@ -187,6 +227,24 @@ static void flogtype(const char* what, int ti) {
     int n = wsprintfA(b, "[foundry] %s type=%d name=%s tag=0x%02X\r\n",
         what, ti, g_types[ti].name, (int)g_types[ti].tagmask);
     flog(b, n);
+}
+
+/* Brains are per-process (DLLs stay loaded); types reload per boot. */
+static void log_brain_status(void) {
+    int ti;
+    for (ti = 0; ti < g_ntypes; ti++) {
+        char b[128];
+        int m;
+        if (g_types[ti].brainLogged) continue;
+        g_types[ti].brainLogged = 1;
+        if (brain_for(g_types[ti].tagmask))
+            m = wsprintfA(b, "[foundry] brain ACTIVE for %s (external mod drives it)\r\n",
+                g_types[ti].name);
+        else
+            m = wsprintfA(b, "[foundry] brain fallback for %s (built-in %s)\r\n",
+                g_types[ti].name, g_types[ti].ai);
+        flog(b, m);
+    }
 }
 
 static int valid_ptr(int p) { return p != 0 && p >= 0x10000; }
@@ -544,6 +602,7 @@ static void reset_board_state(const char* why) {
         g_slots[i].freezeLeft = 0;
     }
     for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].auraActive = 0;
+    for (i = 0; i < FOUNDRY_MAXTYPES; i++) g_types[i].brainLogged = 0;
     g_nslots = 0;
     g_started = 0;
     g_tick = 0;
@@ -642,6 +701,7 @@ static void __thiscall game_update_impl(void*) {
             }
         }
     }
+    log_brain_status();
 
     {
         Ball* p = hb.GetPlayer();
@@ -686,10 +746,10 @@ static void __thiscall game_update_impl(void*) {
         int isSentry;
         if (!g_slots[i].live) continue;
         t = &g_types[g_slots[i].type];
-        /* AI BRAINS: "chase" runs the full coldball-style driver below
-         * (retreat save/restore + speed cap). "sentry" skips all chase
-         * meddling: it sits HOME, keeps touch/aura/look. New brain = new
-         * else-if here + its per-tick block + README row. */
+        /* AI BRAINS live in OTHER mods (Foundry_RegisterBrain). Below is
+         * only the fallback when nobody registers for this type's tag:
+         * "chase" runs the full coldball-style driver, "sentry" skips all
+         * chase meddling (sits HOME, keeps touch/aura/look). */
         isSentry = !nc_strcmp(t->ai, "sentry");
         if (!valid_ptr(bb) || IsBadReadPtr((void*)bb, 0xD00)) {
             g_slots[i].live = 0;
@@ -702,6 +762,22 @@ static void __thiscall game_update_impl(void*) {
             continue;
         }
         if (!havePlayer) continue;
+
+        /* External brain takes full ownership of this ball's behavior
+         * (touch/aura/cap/retreat are the brain's job now). No brain ->
+         * the built-in chase/sentry driver below. */
+        {
+            foundry_tick_fn fn = brain_for(t->tagmask);
+            if (fn) {
+                foundry_ctx_t c;
+                c.ball = bb;
+                c.player = player;
+                c.tick = g_tick;
+                c.bus = g_bus;
+                fn(&c);
+                continue;
+            }
+        }
 
         d = ball_dist(bb, player);
         if (t->aura_radius > 0.0f && t->aura_note[0] && d < t->aura_radius && d < 1e9f) {
@@ -830,4 +906,36 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
     *(void**)obj = g_vtable;
     *(void**)((char*)obj + 4) = NULL;
     return (HamsterballAPI*)obj;
+}
+
+/* ---- carrier API: brains live in other DLLs, register here ---- */
+extern "C" __declspec(dllexport) int __cdecl Foundry_Version(void) {
+    return 1;
+}
+
+extern "C" __declspec(dllexport) int __cdecl Foundry_RegisterBrain(
+    unsigned char tagmask, foundry_tick_fn fn, void* ctx) {
+    int i;
+    if (!tagmask || !fn) return 0;
+    for (i = 0; i < g_nbrains; i++) {
+        if (g_brains[i].tag == tagmask) {
+            g_brains[i].fn = fn;
+            g_brains[i].ctx = ctx;
+            if (g_logPath[0])
+                flog("[foundry] brain re-registered (last wins)\r\n", 46);
+            return 1;
+        }
+    }
+    if (g_nbrains >= FOUNDRY_MAXBRAINS) return 0;
+    g_brains[g_nbrains].tag = tagmask;
+    g_brains[g_nbrains].fn = fn;
+    g_brains[g_nbrains].ctx = ctx;
+    g_nbrains++;
+    if (g_logPath[0]) {
+        char b[64];
+        int n = wsprintfA(b, "[foundry] brain registered tag=0x%02X\r\n",
+            (int)tagmask);
+        flog(b, n);
+    }
+    return 1;
 }

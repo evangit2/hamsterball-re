@@ -40,13 +40,26 @@ DLL (INIT first, edges only).
 
 ## Notes
 
-- Max 4 auto types (tag pool `0x40,0x20,0x10,0x08`); a 5th needs an
+- Max 5 auto types (tag pool `0x40,0x20,0x10,0x08,0x07`); a 6th needs an
   explicit `tag=`. Never use `0x80` (the LFL ice bit) or `1`-`6` (the
-  bus ball-type enum) unless you know exactly what reads them.
+  bus ball-type enum) unless you know exactly what reads them. A brain
+  mod pins its type's tag in BOTH the `.ball` (`tag=`) and its own
+  `#define`; the pool skips pinned values on its own.
 - Do NOT run standalone `coldball.dll` next to `cold.ball`: both spawn
   from the same S1 refs and every point gets twins.
 - `heat.*` / `glass.*` notes have no consumer yet: they log, and any
   bus mod can pick them up like temp_mod does for `temp.*`.
+
+## Brains are separate mods
+
+The foundry only spawns, tags, and looks. Behavior lives in brain mods
+(see `foundry_api.h`): they call `Foundry_RegisterBrain(tag, tick, ctx)`
+— in `init` plus a retry in `game_update`, init order isn't guaranteed —
+and the foundry calls `tick` once per live ball per tick instead of its
+built-in driver. A brain owns everything about the motion: touch, aura,
+caps. No brain registered for a type: the `ai=` fallback drives it, so
+balls work with the foundry alone. `runaway` (next door) is the example:
+it flees the player and publishes `runaway.near`.
 
 ## Build
 

@@ -1,0 +1,28 @@
+# runaway.ball — INSTALL INTO badball_foundry/balls/, not next to runaway.dll.
+# The foundry spawns it (S1: RUNAWAY+N); runaway.dll only hands over the
+# flee brain for tag 0x07 (pinned here AND in runaway.cpp). Without the
+# brain DLL this falls back to a harmless sentry (chase_range=0 sits HOME).
+name=RUNAWAY
+ai=sentry
+radius=26
+chase_range=0
+home_range=0
+spin=0
+maxspeed=0
+touch_note=runaway.touch
+touch_value=1
+touch_pulse=
+retreat=0
+freeze_secs=0
+freeze_note=
+cooldown=30
+aura_radius=0
+aura_note=
+tint_r=0.7
+tint_g=1.0
+tint_b=0.7
+emi_r=0.2
+emi_g=0.6
+emi_b=0.2
+emi_on=1
+tag=0x07
