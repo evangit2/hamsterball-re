@@ -109,7 +109,7 @@ typedef struct {
                               * (0x268 8-ball default, 0x26C funball,
                               * 0x270 bell, 0x274 dizzy, 0x278 mousetrap) */
     int meshObj;             /* custom .MESH object (mesh=<file>), 0 = none */
-    int meshTried;           /* custom load attempted (once per boot) */
+    int meshTried;           /* custom load succeeded (retries each board until then) */
     char meshName[64];       /* "Meshes\<file>" for the loader call */
     int fromCode;            /* body came from Foundry_DefineBody, not a file */
     int brainLogged;
@@ -701,8 +701,8 @@ static void __thiscall game_update_impl(void*) {
             int n, k;
             ftype_t* t = &g_types[ti];
             if (t->meshSlot == 0 && !t->meshTried && t->meshName[0]) {
-                t->meshTried = 1;  /* once per boot, whatever happens */
-                t->meshObj = FoundryLoadCustomMesh(app, t);
+                int mobj = FoundryLoadCustomMesh(app, t);
+                if (mobj) { t->meshObj = mobj; t->meshTried = 1; }
             }
             n = collect_refs(board, t->name, pos);
             if (n <= 0) continue;
