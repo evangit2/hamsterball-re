@@ -18,8 +18,8 @@
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
  *   radius=26            CreateBadBall radius (AI fields are fixed:
  *                        chase/home huge, spin 0 — brains own them)
- *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
- *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
+ *   tint_r/tint_g/tint_b diffuse preset (absent = mesh keeps its own)
+ *   emi_r/emi_g/emi_b    emission preset (absent = no emission touch)
  *   emi_on=0             1 = arm emission (ball+0xC80)
  *   mesh=8ball           body mesh: shelf names (8ball default, funball,
  *                        bell, dizzy, mousetrap) borrow native shapes
@@ -272,11 +272,21 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
 }
 
 /* ---- .ball file parsing ---- */
+/* Quiet NaN (no fp lib, noinput dependency): presence marker. */
+static float f_nan_val(void) {
+    unsigned u = 0x7FC00000u;
+    float f;
+    nc_memcpy(&f, &u, 4);
+    return f;
+}
+#define F_NAN (f_nan_val())
+
 static void type_defaults(ftype_t* t) {
     nc_memset(t, 0, sizeof(*t));
     t->radius = 26.0f;
-    t->tint[0] = 1.0f; t->tint[1] = 1.0f; t->tint[2] = 1.0f;
-    t->emi[0] = 0.0f; t->emi[1] = 0.0f; t->emi[2] = 0.0f;
+    /* Unpainted until keys/body say otherwise: NaN = leave the mesh alone. */
+    t->tint[0] = F_NAN; t->tint[1] = F_NAN; t->tint[2] = F_NAN;
+    t->emi[0] = F_NAN; t->emi[1] = F_NAN; t->emi[2] = F_NAN;
     t->emi_on = 0;
     t->meshSlot = 0x268;  /* native 8-ball body */
     t->meshObj = 0;
@@ -465,15 +475,23 @@ static int collect_refs(int board, const char* prefix, float out[FOUNDRY_MAXPERS
     return n;
 }
 
+/* Paint is opt-in per group: a full triple present = stamp it, anything
+ * less = the mesh keeps its own materials (custom meshes arrive painted). */
 static void apply_look(int bb, ftype_t* t) {
     if (!valid_ptr(bb) || IsBadReadPtr((void*)bb, 0xD00)) return;
-    nc_memcpy((void*)(bb + BALL_TINT), &t->tint[0], 4);
-    nc_memcpy((void*)(bb + BALL_TINT + 4), &t->tint[1], 4);
-    nc_memcpy((void*)(bb + BALL_TINT + 8), &t->tint[2], 4);
-    nc_memcpy((void*)(bb + BALL_EMI), &t->emi[0], 4);
-    nc_memcpy((void*)(bb + BALL_EMI + 4), &t->emi[1], 4);
-    nc_memcpy((void*)(bb + BALL_EMI + 8), &t->emi[2], 4);
-    if (t->emi_on) *(unsigned char*)(bb + BALL_EMI_ARM) = 1;
+    if (t->tint[0] == t->tint[0] && t->tint[1] == t->tint[1]
+        && t->tint[2] == t->tint[2]) {
+        nc_memcpy((void*)(bb + BALL_TINT), &t->tint[0], 4);
+        nc_memcpy((void*)(bb + BALL_TINT + 4), &t->tint[1], 4);
+        nc_memcpy((void*)(bb + BALL_TINT + 8), &t->tint[2], 4);
+    }
+    if (t->emi[0] == t->emi[0] && t->emi[1] == t->emi[1]
+        && t->emi[2] == t->emi[2]) {
+        nc_memcpy((void*)(bb + BALL_EMI), &t->emi[0], 4);
+        nc_memcpy((void*)(bb + BALL_EMI + 4), &t->emi[1], 4);
+        nc_memcpy((void*)(bb + BALL_EMI + 8), &t->emi[2], 4);
+        if (t->emi_on) *(unsigned char*)(bb + BALL_EMI_ARM) = 1;
+    }
 }
 
 /* ---- per-draw mesh gate (the path). Ball_Render v[2] at 0x402DE0 draws
@@ -900,8 +918,15 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
     t->name[i] = 0;
     t->radius = (b->radius != b->radius) ? 26.0f : b->radius;
     for (i = 0; i < 3; i++) {
-        t->tint[i] = (b->tint[i] != b->tint[i]) ? 1.0f : b->tint[i];
-        t->emi[i] = (b->emi[i] != b->emi[i]) ? 0.0f : b->emi[i];
+        t->tint[i] = b->tint[i];
+        t->emi[i] = b->emi[i];
+    }
+    /* A zeroed body means "no opinion": all-zero triple = unpainted. */
+    if (t->tint[0] == 0.0f && t->tint[1] == 0.0f && t->tint[2] == 0.0f) {
+        t->tint[0] = F_NAN; t->tint[1] = F_NAN; t->tint[2] = F_NAN;
+    }
+    if (t->emi[0] == 0.0f && t->emi[1] == 0.0f && t->emi[2] == 0.0f) {
+        t->emi[0] = F_NAN; t->emi[1] = F_NAN; t->emi[2] = F_NAN;
     }
     t->emi_on = b->emi_on ? 1 : 0;
     if (!IsBadReadPtr((void*)b->mesh, 1) && b->mesh[0]) {

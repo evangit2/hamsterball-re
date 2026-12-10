@@ -27,9 +27,9 @@ typedef struct {
     void* bus;   /* always NULL: brains bring their own HamsterBus */
 } foundry_ctx_t;
 
-/* Body a brain mod defines for itself (no .ball file needed). Fill every
- * field (only NaN falls back to file defaults); mesh follows the mesh=
- * rules (shelf name or Meshes\ file, "" = 8ball). */
+/* Body a brain mod defines for itself (no .ball file needed). Fill name +
+ * radius + mesh; paint is opt-in per triple — leave a triple all-zero
+ * (or NaN) and the mesh keeps its own materials there. */
 typedef struct {
     char name[32];       /* S1 prefix, exact case, mandatory */
     float radius;        /* body: size only — chase/home/spin are the brain's */
