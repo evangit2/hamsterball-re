@@ -688,3 +688,11 @@ mark them FIXED with the version instead.
   spawn, birth exact, Y stable/roaming, swap armed, nat none.
   Nav lesson: TT list Down = single 0.4s press per row (holds auto-repeat
   into Expert); verify highlight by vision, never by hash.
+- 2026-12-10 logging off by default + icy radius 26.0:
+  ImpDiag early-returns unless imp_diag_on.txt sits next to the DLL
+  (one attribute check at first call, zero I/O when absent) — kills the
+  per-frame trace flushes + 128-line S1X2 load dump that lagged the game.
+  Rig-proven silent (boot, no imp_diag.txt) and verbose with sentinel
+  (spawn + birth logged). Icy radius 24.0 -> 26.0 native (birth bits
+  1104150528 = 0x41D00000, rig-verified). chomper/toob diags are
+  event-throttled (1/600f, touches only), not per-frame — left on.

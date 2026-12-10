@@ -852,6 +852,18 @@ void ImpDiag(const char *msg) {
     static int impTried = 0;
     if (!hImp && !impTried) {
         impTried = 1;
+        /* Logging is OFF by default (per-frame file flushes lagged the game
+         * 2026-12-10). To re-enable, drop an empty imp_diag_on.txt next to
+         * the DLL / game exe and reboot: one attribute check, zero cost
+         * when absent. */
+        {
+            char onPath[MAX_PATH];
+            if (g_configPath[0]) {
+                strcpy(onPath, g_configPath);
+                { char *p = strrchr(onPath, '\\'); if (p) strcpy(p + 1, "imp_diag_on.txt"); else strcpy(onPath, "imp_diag_on.txt"); }
+            } else strcpy(onPath, "imp_diag_on.txt");
+            if (GetFileAttributesA(onPath) == (DWORD)-1) return;
+        }
         char logPath[MAX_PATH];
         if (g_configPath[0]) {
             strcpy(logPath, g_configPath);
