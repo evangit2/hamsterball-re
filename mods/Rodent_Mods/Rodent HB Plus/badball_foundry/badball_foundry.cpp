@@ -16,7 +16,7 @@
  * File format: key=value lines, '#' comments. Keys (all optional,
  * defaults give a plain native ball):
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
- *   radius=26            CreateBadBall radius (AI fields are fixed:
+ *   radius=35            CreateBadBall radius (AI fields are fixed:
  *                        chase/home huge, spin 0 — brains own them)
  *   tint_r/tint_g/tint_b diffuse preset (absent = mesh keeps its own)
  *   emi_r/emi_g/emi_b    emission preset (absent = no emission touch)
@@ -282,7 +282,7 @@ static float f_nan_val(void) {
 
 static void type_defaults(ftype_t* t) {
     nc_memset(t, 0, sizeof(*t));
-    t->radius = 26.0f;
+    t->radius = 35.0f;
     /* Unpainted until keys/body say otherwise: NaN = leave the mesh alone. */
     t->tint[0] = F_NAN; t->tint[1] = F_NAN; t->tint[2] = F_NAN;
     t->emi[0] = F_NAN; t->emi[1] = F_NAN; t->emi[2] = F_NAN;
@@ -586,7 +586,7 @@ static int spawn_typed(int board, ftype_t* t, float x, float y, float z) {
     if (!valid_ptr(board) || IsBadReadPtr((void*)board, 0x3000)) return 0;
     if (!t) return 0;
     r = t->radius;
-    if (r != r) r = 26.0f;
+    if (r != r) r = 35.0f;
     if (r < 5.0f) r = 5.0f;
     if (r > 100.0f) r = 100.0f;
     mem = g_op_new(BADBALL_ALLOC);
@@ -831,7 +831,7 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
     type_defaults(t);
     for (i = 0; i < 31 && b->name[i]; i++) t->name[i] = b->name[i];
     t->name[i] = 0;
-    t->radius = (b->radius != b->radius) ? 26.0f : b->radius;
+    t->radius = (b->radius != b->radius) ? 35.0f : b->radius;
     for (i = 0; i < 3; i++) {
         t->tint[i] = b->tint[i];
         t->emi[i] = b->emi[i];
