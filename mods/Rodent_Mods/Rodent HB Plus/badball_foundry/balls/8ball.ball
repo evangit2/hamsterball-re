@@ -1,5 +1,6 @@
 # 8ball.ball — the classic chaser. S1 refs: 8BALL, 8BALL1..8BALL9.
 # Native 8-ball behavior: always chases, no tricks, stock look.
+ai=chase
 name=8BALL
 radius=35
 chase_range=4000000

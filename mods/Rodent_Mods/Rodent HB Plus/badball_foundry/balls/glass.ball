@@ -1,5 +1,6 @@
 # glass.ball — small ambusher that never chases (chase_range=0 sits HOME).
 # Touch cracks it: pulse + note, no lockout beyond the 30-tick minimum.
+ai=sentry
 name=GLASSBALL
 radius=20
 chase_range=0

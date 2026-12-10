@@ -10,6 +10,13 @@ retreats), `glass` (small ambusher, never chases).
 
 ## The AI in a file
 
+`ai=` picks the brain; the rest of the file tunes it. Two brains now:
+
+- chase: the full coldball-style driver (retreat save/restore + speed
+  cap). The ball hunts via native chase and the mod meddles with it.
+- sentry: no chase meddling at all. It sits HOME, keeps touch/aura/look.
+  Pair with `chase_range=0` (glass does this).
+
 Every behavior the coldball mod hardcodes is a knob here:
 
 - chase: `chase_range` / `home_range` / `spin` go straight into the

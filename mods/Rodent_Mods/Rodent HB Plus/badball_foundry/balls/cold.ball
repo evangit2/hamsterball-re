@@ -1,6 +1,7 @@
 # cold.ball — mirrors the standalone coldball mod's AI. S1: COLDBALL(+N).
 # Chases, capped at 0.75x; touch freezes (temp_mod) + retreats; cold aura.
 # Do NOT run coldball.dll alongside this: both spawn from the same S1 refs.
+ai=chase
 name=COLDBALL
 radius=26
 chase_range=4000000

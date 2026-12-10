@@ -7,6 +7,7 @@
  *
  * File format: key=value lines, '#' comments. Keys (all optional, defaults
  * give a plain native chaser):
+ *   ai=chase              brain: chase (full driver) or sentry (sits HOME)
  *   name=COLDBALL        S1 prefix (bare + trailing digits)
  *   radius=26            CreateBadBall radius
  *   chase_range=4000000  CreateBadBall chase distance (huge = always)
@@ -113,6 +114,7 @@ static int g_installed = 0;
 typedef struct {
     int loaded;
     char name[32];
+    char ai[16];         /* brain: "chase" or "sentry" (see AI BRAINS below) */
     float radius;
     float chase_range;
     float home_range;
@@ -233,6 +235,8 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
 /* ---- .ball file parsing ---- */
 static void type_defaults(ftype_t* t) {
     nc_memset(t, 0, sizeof(*t));
+    t->ai[0] = 'c'; t->ai[1] = 'h'; t->ai[2] = 'a'; t->ai[3] = 's';
+    t->ai[4] = 'e'; t->ai[5] = 0;
     t->radius = 26.0f;
     t->chase_range = 4000000.0f;
     t->home_range = 4000000.0f;
@@ -264,6 +268,14 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
                 int i;
                 for (i = 0; i < 31 && v[i]; i++) t->name[i] = v[i];
                 t->name[i] = 0;
+            } else if (!nc_strcmp(k, "ai")) {
+                int i;
+                for (i = 0; i < 15 && v[i]; i++) {
+                    char c = v[i];
+                    if (c >= 'A' && c <= 'Z') c += 32;
+                    t->ai[i] = c;
+                }
+                t->ai[i] = 0;
             } else if (!nc_strcmp(k, "radius")) t->radius = p_atof(v, &ok);
             else if (!nc_strcmp(k, "chase_range")) t->chase_range = p_atof(v, &ok);
             else if (!nc_strcmp(k, "home_range")) t->home_range = p_atof(v, &ok);
@@ -349,6 +361,13 @@ static int load_types(void) {
             parse_ball_buf(t, buf);
             nc_free(buf);
             if (!t->name[0]) continue;  /* name is mandatory */
+            if (nc_strcmp(t->ai, "chase") && nc_strcmp(t->ai, "sentry")) {
+                char b[96];
+                int m = wsprintfA(b, "[foundry] SKIP %s: unknown ai=%s\r\n",
+                    fp, t->ai);
+                flog(b, m);
+                continue;  /* unknown brain: fail loud, never weird */
+            }
             if (!t->tagmask) {
                 /* auto from pool, first free bit */
                 for (i = 0; i < FOUNDRY_TAGPOOL_COUNT; i++) {
@@ -664,8 +683,14 @@ static void __thiscall game_update_impl(void*) {
         int bb = g_slots[i].ball;
         ftype_t* t;
         float d = 1e9f;
+        int isSentry;
         if (!g_slots[i].live) continue;
         t = &g_types[g_slots[i].type];
+        /* AI BRAINS: "chase" runs the full coldball-style driver below
+         * (retreat save/restore + speed cap). "sentry" skips all chase
+         * meddling: it sits HOME, keeps touch/aura/look. New brain = new
+         * else-if here + its per-tick block + README row. */
+        isSentry = !nc_strcmp(t->ai, "sentry");
         if (!valid_ptr(bb) || IsBadReadPtr((void*)bb, 0xD00)) {
             g_slots[i].live = 0;
             flogtype("ball gone", g_slots[i].type);
@@ -713,7 +738,7 @@ static void __thiscall game_update_impl(void*) {
                         hbus_ring(g_bus, t->touch_pulse);
                     if (t->freeze_note[0])
                         hbus_set(g_bus, t->freeze_note, t->freeze_secs);
-                    if (t->retreat && !g_slots[i].hasSaved &&
+                    if (t->retreat && !isSentry && !g_slots[i].hasSaved &&
                         !IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
                         g_slots[i].savedChase = b[BB_CHASE_I];
                         b[BB_CHASE_I] = 0;
@@ -728,8 +753,9 @@ static void __thiscall game_update_impl(void*) {
             }
         }
 
-        /* Order-safe speed cap (only trims, never compounds). Skip if 0. */
-        if (t->maxspeed > 0.0f) {
+        /* Order-safe speed cap (only trims, never compounds). Chase only:
+         * a sentry never runs, so there is nothing to cap. */
+        if (!isSentry && t->maxspeed > 0.0f) {
             float s = ball_speed(bb);
             if (s > t->maxspeed && s < 10000.0f) {
                 float k = t->maxspeed / s;

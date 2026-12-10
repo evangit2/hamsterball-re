@@ -1,5 +1,6 @@
 # fire.ball — fast, never retreats, burns on touch. S1: FIREBALL(+N).
 # touch_note heat.burn has no consumer yet: wire one up or watch the log.
+ai=chase
 name=FIREBALL
 radius=26
 chase_range=4000000
