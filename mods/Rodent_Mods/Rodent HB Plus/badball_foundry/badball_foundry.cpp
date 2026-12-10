@@ -148,7 +148,7 @@ typedef struct {
 static ftype_t g_types[FOUNDRY_MAXTYPES];
 static int g_ntypes = 0;
 static unsigned int g_usedTags = 0;
-static const unsigned char g_tagPool[FOUNDRY_TAGPOOL_COUNT] = { 0x40, 0x20, 0x10, 0x08, 0x07 };
+static const unsigned char g_tagPool[FOUNDRY_TAGPOOL_COUNT] = { 0x40, 0x20, 0x10, 0x08, 0x80 };
 /* Pool notes: single bits first. 0x07 is byte 7: clear of the bus 1-6 IDs
  * and of LFL's 0x80 ice bit, overlapping no auto bit. A brain mod pins its
  * type's tag in BOTH the .ball (tag=) and its own #define; the pool skips

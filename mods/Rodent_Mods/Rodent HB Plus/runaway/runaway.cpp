@@ -1,7 +1,7 @@
 /*
  * runaway.cpp — a foundry brain: the ball that flees the player (HB+ MinGW).
  *
- * The foundry does the spawning (runaway.ball, tag pinned 0x07 in BOTH
+ * The foundry does the spawning (runaway.ball, tag pinned 0x80 in BOTH
  * places); this mod only hands over the motion. No S1 scanning, no
  * spawning, no looks here.
  *
@@ -40,7 +40,7 @@
 #define BALL_VEL_Z              0x184
 #define BALL_TAG                0x2CD
 
-#define RUNAWAY_TAG             0x07
+#define RUNAWAY_TAG             0x80
 #define RUNAWAY_NUDGE           6.0f
 #define RUNAWAY_MAXSPEED        70.0f
 #define RUNAWAY_NEAR            300.0f
@@ -218,7 +218,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     g_api = modApi;
     g_bus = hbus_init();
     dll_dir_plus(g_logPath, sizeof(g_logPath), "runaway.log");
-    rlog("[runaway] INIT log=runaway.log brain for foundry tag 0x07\r\n", 59);
+    rlog("[runaway] INIT log=runaway.log brain for foundry tag 0x80\r\n", 59);
     try_register();
 }
 
