@@ -674,3 +674,18 @@ mark them FIXED with the version instead.
   mod-active Level2 loads spawn a stray there.
 - 2026-12-09 v6 test SUPERSEDED by retest above (rig was fixed — wrong
   install tested before; hamsterball_test lacks Textures and cannot boot).
+- 2026-12-09 ball-type registry (754 gate, SHIPPED type10 build):
+  754 is render-only (all 5 exe readers draw: 0x4019DA shadow->0x244,
+  0x4024B8/0x402512 dizzy/ctor->0x244, 0x4043B3 cmp, 0x40442D/0x40466A
+  body->0x244/0x250; gameplay never reads it). New types >= 10 take the
+  >=3 path (App+0x250[754]); native slots all occupied (0x268=8Ball...),
+  so each type BORROWS its slot: gate swaps mats per-draw restore-first.
+  Two entry hooks share one swap state: existing 0x402DE0 (App+0x268) +
+  new 0x403DC0 JMP (14B prologue, ECX=ball live, want14 verified) for the
+  0x250 path. Gate tag-gated (native same-value balls draw native).
+  IceSpawnOne sets 754=10 (bb[0x1D5]); fireball row 11 ready pending
+  asset. Rig-verified Beginner: 3 spawns/75s (2 natural AI deaths),
+  birth exact, Y stable/roaming, BOTH hooks live-confirmed via
+  /proc/PID/mem (0xE9 at 0x403DC0 + 0x402DE0). Dizzy-immunity pass
+  (0x4025DC) reads 0x250[10]=MouseTrap unswapped: valid object, benign,
+  gate later only if a flash is ever spotted.

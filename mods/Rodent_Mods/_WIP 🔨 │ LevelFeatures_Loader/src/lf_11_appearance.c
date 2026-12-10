@@ -21,6 +21,9 @@
 #ifndef BADBALL_VTABLE
 #define BADBALL_VTABLE 0x4CF3A0  /* BadBall vtable (slot 4 = chase AI) */
 #endif
+/* New 754 body types (registry below): render-only, behavior-safe. */
+#define BALLTYPE_ICE 10
+#define BALLTYPE_FIRE 11
 
 /* Ice preset, IEEE 754 bits (memcpy, never int-cast):
  *   tint     (0.70, 0.85, 1.00) pale diffuse (FAULTS 2026-12-08 spec,
@@ -191,6 +194,10 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
     memcpy(&bb[0x318], &x, sizeof(int));  /* +0xC60 home x */
     memcpy(&bb[0x319], &y, sizeof(int));  /* +0xC64 home y */
     memcpy(&bb[0x31A], &z, sizeof(int));  /* +0xC68 home z */
+    /* New-type routing: physics/AI never read 754 (render-only), so the
+     * icy renders through the type-registry gate (Path A +0x268, Path B
+     * +0x250[10]) while staying a native badball everywhere else. */
+    bb[0x1D5] = BALLTYPE_ICE;            /* +0x754 body type = 10 */
     ImpDiag("ICE spawn: fields ok");
     Ball_ApplyIceAppearance((DWORD)badball);
     if (g_AthenaListAppend)
@@ -316,6 +323,9 @@ typedef DWORD (__thiscall *IceLoadTex_t)(void *mgr, const char *name, int useCac
 typedef DWORD (__stdcall *IceSetRS_t)(void *dev, DWORD state, DWORD val);
 typedef DWORD (__stdcall *IceGetRS_t)(void *dev, DWORD state, DWORD *val);
 
+static DWORD g_iceArmedTex = 0;  /* texObj currently in swapped slots */
+static int g_icePathB = 0;       /* 1 while servicing the 0x403DB8 hook */
+
 /* Restore armed swap if (and only if) our ice texture is still in the
  * slot. Safe to call any time the race board is alive; after level
  * teardown the slot check fails and nothing is written. */
@@ -325,7 +335,7 @@ void IceForceRestore(void) {
         for (k = 0; k < g_iceSwapCount && k < 8; k++) {
             DWORD m = g_iceSwapMats[k];
             if (m && !IsBadReadPtr((void *)m, 0x50)) {
-                if (*(DWORD *)(m + 0x48) == g_iceTexObj && g_iceTexObj) {
+                if (*(DWORD *)(m + 0x48) == g_iceArmedTex && g_iceArmedTex) {
                     memcpy((void *)(m + 0x48), &g_iceSwapTex[k], 4);
                     memcpy((void *)(m + 0x10), &g_iceSwapAlpha[k], 4);
                 }
@@ -338,6 +348,30 @@ void IceForceRestore(void) {
 /* No mod-side device writes in the render path: native ApplyMat derives
  * blend/TSS from the material+texture flags through its gfx+0x700 cache,
  * so a swapped-in stock-loaded texture behaves like any stock texture. */
+
+/* ---- Ball-type registry: new 754 values (2026-12-09) ----
+ * ball+0x754 is render-only (all 5 exe readers draw; gameplay never reads
+ * it), so new values are behavior-safe. Values >= 3 render App+0x250[754]
+ * via v[0x1C]; the shadow pass reads App+0x244[754] (valid object required,
+ * no null check at 0x4019E0). Native slots are all occupied (0x268=8Ball,
+ * 0x26C=FunBall, 0x270=Bell, 0x274=Dizzy, 0x278=MouseTrap...), so each type
+ * BORROWS its resolved slot: the gate swaps that slot's mats to the type
+ * texture per draw, restore-first (same discipline as the ice swap).
+ * The gate ALSO requires the tag bit: a native ball that ever carries the
+ * same value renders native, never custom. */
+static struct { int type; const char *texName; DWORD texObj; int listed; } g_typeRows[] = {
+    { BALLTYPE_ICE, "iceball.png", 0, 0 },
+    { BALLTYPE_FIRE, "fireball.png", 0, 0 },
+};
+static int BallTypeRow(int type) {
+    int i;
+    for (i = 0; i < 2; i++) if (g_typeRows[i].type == type) return i;
+    return -1;
+}
+/* "Textures\<name>" without a backslash literal (patch-safe): 92 = '\'. */
+static void BallTypeCheckPath(int row, char *out) {
+    wsprintfA(out, "%s%c%s", "Textures", 92, g_typeRows[row].texName);
+}
 
 /* Must be non-static: referenced from naked asm below. */
 static int g_iceProbe0 = 0;
@@ -354,16 +388,29 @@ void BallRenderIceLogic(DWORD ball) {
     if (!g_iceProbe1) { g_iceProbe1 = 1; ImpDiag("ICE probe1: tagged ball reaches render logic"); }
     {
         DWORD app, mesh, mw, matarr, items;
-        int look, count, k;
+        int look, count, k, row;
         void *dev;
         float a;
         app = *(DWORD *)(ball + 0x10);
         if (!app || IsBadReadPtr((void *)app, 0x400)) return;
         look = *(int *)(ball + 0x754);
-        if (look < 0 || look > 2) return;
-        /* The slot-2 render draws the App+0x268 mesh (NOT App+0x244[look],
-         * which is the Ball_Render path). Swap what THIS draw uses. */
-        mesh = *(DWORD *)(app + 0x268);
+        if (g_icePathB) {
+            /* 0x403DB8 path: 754>=3 bodies come from App+0x250[754]
+             * (0x40466A, no null check). Native values draw native. */
+            if (look < 10) return;
+            row = BallTypeRow(look);
+            if (row < 0) return;
+            mesh = *(DWORD *)(app + 0x250 + (DWORD)look * 4);
+        } else {
+            row = BallTypeRow(look);
+            if (row < 0) {
+                /* Legacy tagged balls still carry native 0..2 values. */
+                if (look >= 0 && look <= 2) row = 0; else return;
+            }
+            /* The slot-2 render draws the App+0x268 mesh (NOT App+0x244[look],
+             * which is the Ball_Render path). Swap what THIS draw uses. */
+            mesh = *(DWORD *)(app + 0x268);
+        }
         if (!mesh || IsBadReadPtr((void *)mesh, 0x10)) return;
         mw = *(DWORD *)(mesh + 8);
         if (!mw || IsBadReadPtr((void *)mw, 0x460)) return;
@@ -394,24 +441,30 @@ void BallRenderIceLogic(DWORD ball) {
                 if (!dev || IsBadReadPtr(dev, 8)) return;
                 g_iceMyDev = (DWORD)dev;  /* ground-truth compare for probe */
                 if (!g_iceProbe2) { g_iceProbe2 = 1; ImpDiag("ICE probe2: mgr/dev resolve ok"); }
-                if (g_iceTexObj && IsBadReadPtr((void *)g_iceTexObj, 0x24))
-                    g_iceTexObj = 0;  /* manager flushed it: reload */
-                if (!g_iceTexObj) {
+                if (g_typeRows[row].texObj && IsBadReadPtr((void *)g_typeRows[row].texObj, 0x24))
+                    g_typeRows[row].texObj = 0;  /* manager flushed it: reload */
+                if (!g_typeRows[row].texObj) {
                     DWORD fa = GetFileAttributesA("Textures\\iceball.png");
                     IceLoadTex_t lt;
                     if (!g_iceProbe3) { g_iceProbe3 = 1; ImpDiag("ICE probe3: file check runs"); }
                     if (fa == 0xFFFFFFFFu || (fa & 0x10))
                         return;  /* absent: tint-only */
+                    { char tpath[64]; BallTypeCheckPath(row, tpath);
+                      if (GetFileAttributesA(tpath) == 0xFFFFFFFFu) return; }
                     lt = (IceLoadTex_t)(g_moduleBase + 0x00055C50);
-                    g_iceTexObj = lt((void *)mgr, ICEBALL_TEX_NAME, 1);
-                    { char txb[64]; wsprintfA(txb, "ICE probe3b: loader returned 0x%08X", g_iceTexObj); ImpDiag(txb); }
-                    if (!g_iceTexObj || IsBadReadPtr((void *)g_iceTexObj, 0x24)) {
-                        g_iceTexObj = 0;
+                    g_typeRows[row].texObj = lt((void *)mgr, g_typeRows[row].texName, 1);
+                    { char txb[64]; wsprintfA(txb, "ICE probe3b: loader returned 0x%08X", g_typeRows[row].texObj); ImpDiag(txb); }
+                    if (!g_typeRows[row].texObj || IsBadReadPtr((void *)g_typeRows[row].texObj, 0x24)) {
+                        g_typeRows[row].texObj = 0;
                         return;
                     }
-                    g_iceListed = 1;
+                    g_typeRows[row].listed = 1;
                     g_iceMgr = mgr;
+                    g_iceTexObj = g_typeRows[row].texObj;
+                    g_iceArmedTex = g_iceTexObj;
                 }
+                g_iceTexObj = g_typeRows[row].texObj;
+                g_iceArmedTex = g_iceTexObj;
                 g_iceMgr = mgr;
                 /* Blend/TSS come from native ApplyMat: it derives them from
                  * (texture+0x1C | matAlphaHighByte) through its gfx+0x700
@@ -435,6 +488,96 @@ void BallRenderIceLogic(DWORD ball) {
         /* Keep the object listed: teardown frees it through the native
          * manager path. Unlisting while armed left a dangling mat pointer
          * and menu-wide glitches (2026-12-09). */
+    }
+}
+
+/* Path-B gate (Ball_Render 0x403DB8 region): this path draws the body from
+ * App+0x250[754] (0x40466A, no null check), so the shared BallRenderIceLogic
+ * runs with g_icePathB=1 and swaps that slot's mesh instead of App+0x268.
+ * Hook at 0x403DC0: the 8 NOP pad + 14-byte prologue (push -1; mov
+ * eax,fs:[0]; push imm32; push eax) gives a boundary-clean 14-byte JMP site
+ * with ECX=ball still live (mov ebp,ecx comes later at 0x403DDD). */
+void BallRenderIceLogicB(DWORD ball) {
+    g_icePathB = 1;
+    BallRenderIceLogic(ball);
+    g_icePathB = 0;
+}
+
+__attribute__((naked)) static void Hook_BallRenderB(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl %%ecx\n\t"
+        "call  _BallRenderIceLogicB\n\t"
+        "addl  $4, %%esp\n\t"
+        "popal\n\t"
+        "jmpl  *_g_iceRenderTrampB\n\t"
+        ::: "memory"
+    );
+}
+
+static unsigned char *g_iceRenderTrampB = NULL;
+
+/* Must be non-static: called from lf_08 PatchThread. */
+void InstallBallRenderHookB(void) {
+    DWORD targetAddr = g_moduleBase + 0x00003DC0;
+    unsigned char *orig = (unsigned char *)targetAddr;
+    static const unsigned char want14[14] =
+        { 0x6A,0xFF, 0x64,0xA1,0x00,0x00,0x00,0x00, 0x68,0xAA,0x93,0x4C,0x00, 0x50 };
+    int i;
+    DWORD oldProtect;
+    if (g_iceRenderTrampB) return;
+    for (i = 0; i < 14; i++) if (orig[i] != want14[i]) {
+        DebugLog("BallRenderHookB: prologue mismatch, skipping");
+        return;
+    }
+    g_iceRenderTrampB = VirtualAlloc(NULL, 24,
+                        MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_iceRenderTrampB) return;
+    memcpy(g_iceRenderTrampB, orig, 14);
+    g_iceRenderTrampB[14] = 0xE9;  /* JMP back to original+14 */
+    *(DWORD *)(g_iceRenderTrampB + 15) =
+        (targetAddr + 14) - ((DWORD)g_iceRenderTrampB + 19);
+    if (!VirtualProtect(orig, 14, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        VirtualFree(g_iceRenderTrampB, 0, MEM_RELEASE);
+        g_iceRenderTrampB = NULL;
+        return;
+    }
+    orig[0] = 0xE9;
+    *(DWORD *)(orig + 1) = (DWORD)&Hook_BallRenderB - (targetAddr + 5);
+    { int nz; for (nz = 5; nz < 14; nz++) orig[nz] = 0x90; }
+    VirtualProtect(orig, 14, oldProtect, &oldProtect);
+    FlushInstructionCache(GetCurrentProcess(), orig, 14);
+    DebugLog("BallRenderHookB: installed at renderB");
+}
+
+/* Must be non-static: called from lf_08 RestoreAllHooks. */
+void RestoreBallRenderHookB(void) {
+    if (!g_moduleBase) goto freetrapB;
+    {
+        unsigned char *orig = (unsigned char *)(g_moduleBase + 0x00003DC0);
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(orig, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+            goto freetrapB;
+        if (IsBadReadPtr(orig, 14)) goto freetrapB;
+        if (orig[0] == 0xE9) {
+            DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+            if (cur == (DWORD)&Hook_BallRenderB) {
+                static const unsigned char orig14[14] =
+                    { 0x6A,0xFF, 0x64,0xA1,0x00,0x00,0x00,0x00, 0x68,0xAA,0x93,0x4C,0x00, 0x50 };
+                DWORD oldProtect;
+                if (VirtualProtect(orig, 14, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                    memcpy(orig, orig14, 14);
+                    VirtualProtect(orig, 14, oldProtect, &oldProtect);
+                    FlushInstructionCache(GetCurrentProcess(), orig, 14);
+                }
+            }
+        }
+    }
+freetrapB:
+    IceForceRestore();
+    if (g_iceRenderTrampB) {
+        VirtualFree(g_iceRenderTrampB, 0, MEM_RELEASE);
+        g_iceRenderTrampB = NULL;
     }
 }
 
@@ -521,31 +664,35 @@ freetrap:
  * 0x455C50: count at +0x2e8, items pointer at +0x6f0). The object
  * itself leaks (0x74 + D3D texture) — negligible. */
 void IceUnlistObject(void) {
-    if (g_iceTexObj && g_iceListed && g_iceMgr && !IsBadReadPtr((void *)g_iceMgr, 0x800)) {
-        DWORD count, itemsPtr, i;
-        if (IsBadReadPtr((void *)(g_iceMgr + 0x2e8), 4)) return;
-        count = *(DWORD *)(g_iceMgr + 0x2e8);
-        if (count == 0 || count > 100000) return;
-        if (IsBadReadPtr((void *)(g_iceMgr + 0x6f0), 4)) return;
-        itemsPtr = *(DWORD *)(g_iceMgr + 0x6f0);
-        if (!itemsPtr || IsBadReadPtr((void *)itemsPtr, 4)) return;
-        for (i = 0; i < count; i++) {
-            DWORD slot = itemsPtr + i * 4;
-            DWORD val;
-            if (IsBadReadPtr((void *)slot, 4)) break;
-            val = *(DWORD *)slot;
-            if (val == g_iceTexObj) {
-                DWORD j;
-                for (j = i; j + 1 < count; j++) {
-                    DWORD s2 = itemsPtr + (j + 1) * 4;
-                    if (IsBadReadPtr((void *)s2, 4)) break;
-                    *(DWORD *)(itemsPtr + j * 4) = *(DWORD *)s2;
+    int r;
+    for (r = 0; r < 2; r++) {
+        if (g_typeRows[r].texObj && g_typeRows[r].listed && g_iceMgr && !IsBadReadPtr((void *)g_iceMgr, 0x800)) {
+            DWORD count, itemsPtr, i;
+            if (IsBadReadPtr((void *)(g_iceMgr + 0x2e8), 4)) continue;
+            count = *(DWORD *)(g_iceMgr + 0x2e8);
+            if (count == 0 || count > 100000) continue;
+            if (IsBadReadPtr((void *)(g_iceMgr + 0x6f0), 4)) continue;
+            itemsPtr = *(DWORD *)(g_iceMgr + 0x6f0);
+            if (!itemsPtr || IsBadReadPtr((void *)itemsPtr, 4)) continue;
+            for (i = 0; i < count; i++) {
+                DWORD slot = itemsPtr + i * 4;
+                DWORD val;
+                if (IsBadReadPtr((void *)slot, 4)) break;
+                val = *(DWORD *)slot;
+                if (val == g_typeRows[r].texObj) {
+                    DWORD j;
+                    for (j = i; j + 1 < count; j++) {
+                        DWORD s2 = itemsPtr + (j + 1) * 4;
+                        if (IsBadReadPtr((void *)s2, 4)) break;
+                        *(DWORD *)(itemsPtr + j * 4) = *(DWORD *)s2;
+                    }
+                    *(DWORD *)(g_iceMgr + 0x2e8) = count - 1;
+                    { char qbg[64]; wsprintfA(qbg, "ICE quit: unlisted type %d object", g_typeRows[r].type); ImpDiag(qbg); }
+                    break;
                 }
-                *(DWORD *)(g_iceMgr + 0x2e8) = count - 1;
-                ImpDiag("ICE quit: unlisted ice object");
-                break;
             }
         }
+        g_typeRows[r].listed = 0;
     }
     g_iceListed = 0;
 }

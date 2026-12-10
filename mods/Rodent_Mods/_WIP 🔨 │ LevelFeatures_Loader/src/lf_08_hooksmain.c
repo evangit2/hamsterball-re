@@ -8,7 +8,9 @@ void RestoreBoardCtorHooks(void);
 void RestoreAllocSizes(void);
 void RestoreFlagRenderHook(void);
 void InstallBallRenderIceHook(void);
+void InstallBallRenderHookB(void);
 void RestoreBallRenderIceHook(void);
+void RestoreBallRenderHookB(void);
 void InstallQuitIceHook(void);
 void RestoreQuitIceHook(void);
 void InstallApplyMatProbe(void);
@@ -1167,6 +1169,8 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     DebugLog("InstallUniversalConstructorHook done");
     InstallBallRenderIceHook();
     DebugLog("InstallBallRenderIceHook done");
+    InstallBallRenderHookB();
+    DebugLog("InstallBallRenderHookB done");
     InstallQuitIceHook();
     DebugLog("InstallQuitIceHook done");
     InstallApplyMatProbe();
@@ -1343,6 +1347,7 @@ static void RestoreAllHooks(void) {
     RestoreFileFallbackHook();
     RestoreFlagRenderHook();
     RestoreBallRenderIceHook();
+    RestoreBallRenderHookB();
     RestoreQuitIceHook();
     RestoreApplyMatProbe();
     RestoreBoardCtorHooks();
