@@ -334,7 +334,7 @@ static int collect_refs(int board, const char* prefix, float out[FOUNDRY_MAXPERS
     if (!VirtualQuery((void*)objDb, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
     if (!VirtualQuery((void*)(objDb + 0x894), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
     iter = g_getiter((void*)(objDb + 0x894));
-    if (iter < 0 || iter > 16) return 0;
+    if (iter <= 0 || iter > 255) return 0;
     if (!VirtualQuery((void*)(objDb + 0x89C + iter * 4), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return 0;
     savedIter = *(int*)(objDb + 0x89C + iter * 4);
     *(int*)(objDb + 0x89C + iter * 4) = 0;
