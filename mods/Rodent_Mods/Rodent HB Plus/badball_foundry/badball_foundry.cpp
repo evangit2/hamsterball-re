@@ -68,12 +68,16 @@
 
 #define OP_NEW_ADDR             0x004BA57B
 #define BADBALL_CTOR_ADDR       0x0040AFE0
-#define BALL_SETTRAJ_ADDR       0x00003850
 #define ATHENA_APPEND_ADDR      0x00453810
-#define ATHENA_GETSIZE_ADDR     0x000536A0
 #define ATHENA_GETITER_ADDR     0x004532B0
 #define BADBALL_VTABLE          0x4CF3A0
-#define BADBALL_ALLOC           0x0C64
+#define BADBALL_ALLOC           0x0C98
+
+#define BOARD_ALL_LIST          0x2DEC
+#define BALL_CHASE_F            0x0C6C
+#define BALL_HOME_F             0x0C70
+#define BALL_RADIUS_F           0x0284
+#define BALL_SPIN_F             0x0C7C
 
 #define FOUNDRY_MAXTYPES       12
 #define FOUNDRY_MAXPERSLOT     8
@@ -81,16 +85,13 @@
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void* (__thiscall *badball_ctor_t)(void* mem, int board);
-typedef void (__thiscall *settraj_t)(void* ball, int unk, float x, float y, float z, float f);
+typedef void (__thiscall *ball_init_t)(void* ball);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
-typedef int (__thiscall *athena_getsize_t)(void* list);
 typedef int (__thiscall *athena_getiter_t)(void* list);
 
 static operator_new_t g_op_new = (operator_new_t)OP_NEW_ADDR;
 static badball_ctor_t g_ctor = (badball_ctor_t)BADBALL_CTOR_ADDR;
-static settraj_t g_settraj = (settraj_t)BALL_SETTRAJ_ADDR;
 static athena_append_t g_append = (athena_append_t)ATHENA_APPEND_ADDR;
-static athena_getsize_t g_getsize = (athena_getsize_t)ATHENA_GETSIZE_ADDR;
 static athena_getiter_t g_getiter = (athena_getiter_t)ATHENA_GETITER_ADDR;
 
 static void* g_api = NULL;
@@ -572,43 +573,52 @@ __attribute__((noinline)) static int FoundryLoadCustomMesh(int app, ftype_t* t) 
     return out;
 }
 
-/* Spawn via the loader's own CreateBadBall (slot 42): native lifecycle.
- * Adopt the new ball by proximity scan (nearest roster-free badball
- * near the spawn point), write HOME + look. */
-static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
-    size_t m = 0, k;
-    Ball** list;
-    int best = 0;
-    float bestD = 150.0f;
-    Vec3 spawn(x, y, z);
-    /* AI fields fixed: chase/home huge, spin 0. Brains own them after. */
-    hb->CreateBadBall(spawn, spawn, 4000000.0f, 4000000.0f, t->radius, 0.0f);
-    list = hb->GetEnemies(&m);
-    if (!list || m == 0 || m >= 500 || IsBadReadPtr(list, 4)) return 0;
-    for (k = 0; k < m; k++) {
-        int b = (int)list[k];
-        float dx, dy, dz, d;
-        if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0xD00)) continue;
-        if (*(int*)b != BADBALL_VTABLE) continue;
-        if (roster_type(b) >= 0) continue;  /* ours already */
-        if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
-        dx = *(float*)(b + BALL_POS_X) - x;
-        dy = *(float*)(b + BALL_POS_Y) - y;
-        dz = *(float*)(b + BALL_POS_Z) - z;
-        if (dx != dx || dy != dy || dz != dz) continue;
-        d = fsqrtf(dx * dx + dy * dy + dz * dz);
-        if (d < bestD) { bestD = d; best = b; }
-    }
-    if (!best) return 0;
+/* Spawn via the native path directly (no slot-42, no scan):
+ * op_new(0xC98) + BadBall_ctor(0x40AFE0, board) + vtable[1] init,
+ * exact S1 pos, chase/home huge, radius, spin 0, HOME xyz + gate + look,
+ * append to both board lists. Returns the newborn pointer (EAX). */
+static int spawn_typed(int board, ftype_t* t, float x, float y, float z) {
+    void* mem;
+    int bb;
+    void** vtbl;
+    ball_init_t init_fn;
+    float r;
+    if (!valid_ptr(board) || IsBadReadPtr((void*)board, 0x3000)) return 0;
+    if (!t) return 0;
+    r = t->radius;
+    if (r != r) r = 26.0f;
+    if (r < 5.0f) r = 5.0f;
+    if (r > 100.0f) r = 100.0f;
+    mem = g_op_new(BADBALL_ALLOC);
+    if (!mem || IsBadReadPtr(mem, 0x20)) return 0;
+    bb = (int)g_ctor(mem, board);
+    if (!bb || IsBadReadPtr((void*)bb, 0xD00)) return 0;
+    if (*(int*)bb != BADBALL_VTABLE) return 0;
+    vtbl = *(void***)bb;
+    if (!valid_ptr((int)vtbl) || IsBadReadPtr(vtbl, 8)) return 0;
+    init_fn = (ball_init_t)vtbl[1];
+    if (!valid_ptr((int)init_fn) || IsBadReadPtr((void*)init_fn, 16)) return 0;
+    init_fn((void*)bb);
+    *(float*)(bb + BALL_POS_X) = x;
+    *(float*)(bb + BALL_POS_Y) = y;
+    *(float*)(bb + BALL_POS_Z) = z;
+    *(float*)(bb + BALL_CHASE_F) = 4000000.0f;
+    *(float*)(bb + BALL_HOME_F) = 4000000.0f;
+    *(float*)(bb + BALL_RADIUS_F) = r;
+    *(float*)(bb + BALL_SPIN_F) = 0.0f;
     {
-        int* b = (int*)best;
+        int* b = (int*)bb;
         nc_memcpy(&b[BB_HOME_I], &x, 4);
         nc_memcpy(&b[BB_HOME_I + 1], &y, 4);
         nc_memcpy(&b[BB_HOME_I + 2], &z, 4);
         b[BB_GATE_I] = 1;
-        apply_look(best, t);
+        apply_look(bb, t);
     }
-    return best;
+    if (IsBadReadPtr((void*)(board + UNI_BALL_LIST), 4)) return 0;
+    if (IsBadReadPtr((void*)(board + BOARD_ALL_LIST), 4)) return 0;
+    g_append((void*)(board + UNI_BALL_LIST), (void*)bb);
+    g_append((void*)(board + BOARD_ALL_LIST), (void*)bb);
+    return bb;
 }
 
 static void reset_board_state(const char* why) {
@@ -696,7 +706,7 @@ static void __thiscall game_update_impl(void*) {
             for (k = 0; k < n; k++) {
                 int bb;
                 if (g_nslots >= FOUNDRY_MAXBALLS) break;
-                bb = spawn_typed(&hb, t, pos[k][0], pos[k][1], pos[k][2]);
+                bb = spawn_typed(board, t, pos[k][0], pos[k][1], pos[k][2]);
                 if (bb) {
                     char b[96];
                     int m;
