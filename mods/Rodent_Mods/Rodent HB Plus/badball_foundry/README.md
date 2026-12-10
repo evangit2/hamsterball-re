@@ -40,12 +40,14 @@ DLL (INIT first, edges only).
 
 ## Notes
 
-- Max 5 auto types (tag pool `0x40,0x20,0x10,0x08,0x80`); a 6th needs an
-  explicit `tag=`. Never use `0x80` (the LFL ice bit) or `1`-`6` (the
-  bus ball-type enum) unless you know exactly what reads them. Bits 0-2
-  are owned by the global mod's volume walks (branch/hammer edge bits
-  flip on every ball in the list), so tags stay on high bits. 0x80 is
-  free because LFL never runs next to the foundry. A brain
+- Max 12 types per boot; 5 auto stamps (tag pool `0x40,0x20,0x10,0x08,0x80`); a 6th needs an
+  explicit `tag=`. Types past the pool go roster-only (no stamp, still
+  fully driven) — the foundry's own ball list, not the tag byte, is the
+  authority for which balls are ours, so there is no bit cap (12 types
+  per boot). The stamp stays as a compat marker: never `1`-`6` (the
+  bus ball-type enum); bits 0-2 get rewritten by the global mod's
+  volume walks; `0x80` is free because LFL never runs next to the
+  foundry. A brain
   mod pins its type's tag in BOTH the `.ball` (`tag=`) and its own
   `#define`; the pool skips pinned values on its own.
 - Do NOT run standalone `coldball.dll` next to `cold.ball`: both spawn
@@ -55,7 +57,7 @@ DLL (INIT first, edges only).
 
 ## Brains are separate mods
 
-The foundry only spawns, tags, and looks. Behavior lives in brain mods
+The foundry only spawns, looks, and tracks its roster. Behavior lives in brain mods
 (see `foundry_api.h`): they call `Foundry_RegisterBrain(tag, tick, ctx)`
 — in `init` plus a retry in `game_update`, init order isn't guaranteed —
 and the foundry calls `tick` once per live ball per tick instead of its

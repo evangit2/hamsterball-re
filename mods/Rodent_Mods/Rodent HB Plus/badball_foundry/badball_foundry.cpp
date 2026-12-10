@@ -4,12 +4,17 @@
  * Drop a .ball file in balls/ next to the DLL and any level with matching
  * S1 refs (NAME, NAME1..NAME9) spawns that ball type.
  *
- * The foundry OWNS spawning, tags, and looks. Brains live in OTHER mods:
- * they hand the foundry a tick function via Foundry_RegisterBrain
- * (see foundry_api.h) and the foundry calls it once per live ball per
- * tick. No brain registered for a type -> built-in chase/sentry fallback
- * (the ai= key), so balls work standalone. One file per type: 8ball,
- * cold, fire, glass...
+ * The foundry OWNS spawning and looks and keeps its own roster
+ * (ball pointer -> type) as the authority for which balls are ours.
+ * Brains live in OTHER mods: they hand the foundry a tick function via
+ * Foundry_RegisterBrain (see foundry_api.h) and the foundry calls it
+ * once per live ball per tick. No brain registered for a type ->
+ * built-in chase/sentry fallback (the ai= key), so balls work
+ * standalone. One file per type: 8ball, cold, fire, glass...
+ * The +0x2CD tag stamp is kept only as a compat marker (standalone
+ * coldball skips 0x40, debug reads); nothing the foundry decides
+ * consults it, so types are unlimited (12 per boot, pool bits only
+ * feed the stamp).
  *
  * File format: key=value lines, '#' comments. Keys (all optional, defaults
  * give a plain native chaser):
@@ -33,10 +38,12 @@
  *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
  *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
  *   emi_on=0             1 = arm emission (ball+0xC80)
- *   tag=                 hex override for the +0x2CD tag bit, empty = auto
- *                        from the pool 0x40,0x20,0x10,0x08. 0x80 is the LFL
- *                        ice bit (shared look hook!), 1-6 collide with the
- *                        bus ball-type enum: override knowingly or not at all.
+ *   tag=                 hex stamp for the +0x2CD compat marker, empty =
+ *                        auto from the pool 0x40,0x20,0x10,0x08,0x80.
+ *                        Pool spent -> roster-only (no stamp, still fully
+ *                        driven). 1-6 collide with the bus ball-type enum,
+ *                        bits 0-2 get rewritten by the global mod's volume
+ *                        walks: override knowingly or not at all.
  *
  * Requires: HB+ v3 loader, Mods/ folder. No .text patches: pure spawn +
  * per-frame polling. Pause (board+0x874) and quit (App+0x159) gated.
@@ -95,7 +102,7 @@
 #define BADBALL_VTABLE          0x4CF3A0
 #define BADBALL_ALLOC           0x0C64
 
-#define FOUNDRY_MAXTYPES       5
+#define FOUNDRY_MAXTYPES       12
 #define FOUNDRY_MAXPERSLOT     8
 #define FOUNDRY_MAXBALLS       (FOUNDRY_MAXTYPES * FOUNDRY_MAXPERSLOT)
 #define FOUNDRY_TAGPOOL_COUNT  5
@@ -168,6 +175,19 @@ typedef struct {
 } fslot_t;
 static fslot_t g_slots[FOUNDRY_MAXBALLS];
 static int g_nslots = 0;
+
+/* ---- roster: the foundry's own ball->type memory. This (not the tag
+ * byte) is the authority for "is this ball ours". The tag stamp stays
+ * as a compat marker (standalone coldball skips 0x40, debug reads),
+ * but nothing the foundry DECIDES consults it: adopt, calibration,
+ * and brain routing all walk this table, so types are unlimited. */
+static int roster_type(int ball) {
+    int i;
+    if (!ball) return -1;
+    for (i = 0; i < g_nslots; i++)
+        if (g_slots[i].live && g_slots[i].ball == ball) return g_slots[i].type;
+    return -1;
+}
 
 /* ---- external brains (separate AI mods register here) ---- */
 #define FOUNDRY_MAXBRAINS 8
@@ -427,14 +447,21 @@ static int load_types(void) {
                 continue;  /* unknown brain: fail loud, never weird */
             }
             if (!t->tagmask) {
-                /* auto from pool, first free bit */
+                /* auto from pool, first free bit; pool exhausted means a
+                 * roster-only type (identity lives in our table, stamp
+                 * skipped, fallback/ai brain still drives it). */
                 for (i = 0; i < FOUNDRY_TAGPOOL_COUNT; i++) {
                     if (!(g_usedTags & g_tagPool[i])) {
                         t->tagmask = g_tagPool[i];
                         break;
                     }
                 }
-                if (!t->tagmask) continue;  /* pool exhausted */
+                if (!t->tagmask) {
+                    char b[96];
+                    int m = wsprintfA(b, "[foundry] %s: roster-only (pool spent)\\r\\n",
+                        t->name);
+                    flog(b, m);
+                }
             }
             if (g_usedTags & t->tagmask) continue;  /* collision: skip file */
             g_usedTags |= t->tagmask;
@@ -536,6 +563,7 @@ static int spawn_typed(HBPlusAPI* hb, ftype_t* t, float x, float y, float z) {
         if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0xD00)) continue;
         if (*(int*)b != BADBALL_VTABLE) continue;
         if (IsBadReadPtr((void*)(b + BALL_TAG), 1)) continue;
+        if (roster_type(b) >= 0) continue;  /* ours already */
         if (*((unsigned char*)(b + BALL_TAG)) & g_usedTags) continue;
         if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
         dx = *(float*)(b + BALL_POS_X) - x;
@@ -721,6 +749,7 @@ static void __thiscall game_update_impl(void*) {
                 if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0xD00)) continue;
                 if (*(int*)b != BADBALL_VTABLE) continue;
                 if (IsBadReadPtr((void*)(b + BALL_TAG), 1)) continue;
+                if (roster_type(b) >= 0) continue;  /* ours: not native */
                 if (*((unsigned char*)(b + BALL_TAG)) & g_usedTags) continue;
                 {
                     float s = ball_speed(b);
