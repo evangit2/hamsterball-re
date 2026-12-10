@@ -697,3 +697,14 @@ mark them FIXED with the version instead.
   1104150528 = 0x41D00000, rig-verified). chomper/toob diags are
   event-throttled (1/600f, touches only), not per-frame — left on.
 - 2026-12-10 icy radius 35.0 (0x420C0000): 26.0 is the PLAYER ball, native 8-balls are 35.0 (user correction). Single-imm change, binary-verified (one 0x420C0000 site in the DLL).
+- 2026-12-10 icy borrows the BELL mesh (App+0x270 parked in 0x268 per
+  icy draw, restore-first with the mats). Mgr + ice texture resolve from
+  the NATIVE 8Ball mat0: bell mats are untextured (tex0 null, was the
+  silent killer: old code required tex0 and bailed before arming, so the
+  swap never fired). Textureless bell submats get alpha-only + no tex
+  write; restore splits tex-conditional vs alpha-always. Rig-verified:
+  swap armed, spawn ok, Beginner stable 60s+, screenshot shows cream
+  bell-icy + native black badball side by side (iceball.png can't land:
+  bell has no texture slots). nt: one rig boot froze its display while
+  the race kept running in the logs; fresh boot was fine (boot quirk,
+  not the DLL).

@@ -320,6 +320,9 @@ static int g_iceSwapCount = 0;         /* submats redirected (restore pending) *
 static DWORD g_iceSwapMats[8];        /* mat ptrs currently redirected */
 static DWORD g_iceSwapTex[8];         /* mat[0x12] values before redirect */
 static float g_iceSwapAlpha[8];        /* mat+0x10 values before dimming */
+static int g_iceMeshSwapped = 0;       /* App+0x268 points at bell (restore pending) */
+static DWORD g_iceSavedMesh = 0;       /* native App+0x268 object (8Ball) */
+static DWORD g_iceMeshSlot = 0;        /* address of the App+0x268 slot */
 static DWORD g_iceSavedRS[3] = { 0, 2, 1 }; /* ABE/SRC/DST before forcing */
 static unsigned char *g_iceRenderTramp = NULL;
 
@@ -339,13 +342,21 @@ void IceForceRestore(void) {
         for (k = 0; k < g_iceSwapCount && k < 8; k++) {
             DWORD m = g_iceSwapMats[k];
             if (m && !IsBadReadPtr((void *)m, 0x50)) {
-                if (*(DWORD *)(m + 0x48) == g_iceArmedTex && g_iceArmedTex) {
+                if (*(DWORD *)(m + 0x48) == g_iceArmedTex && g_iceArmedTex)
                     memcpy((void *)(m + 0x48), &g_iceSwapTex[k], 4);
-                    memcpy((void *)(m + 0x10), &g_iceSwapAlpha[k], 4);
-                }
+                /* Alpha is written on every armed mat (even textureless
+                 * bell submats), so it restores unconditionally. */
+                memcpy((void *)(m + 0x10), &g_iceSwapAlpha[k], 4);
             }
         }
         g_iceSwapCount = 0;
+    }
+    if (g_iceMeshSwapped) {
+        g_iceMeshSwapped = 0;
+        if (g_iceMeshSlot && !IsBadReadPtr((void *)g_iceMeshSlot, 4) && g_iceSavedMesh)
+            *(DWORD *)g_iceMeshSlot = g_iceSavedMesh;
+        g_iceMeshSlot = 0;
+        g_iceSavedMesh = 0;
     }
 }
 
@@ -383,7 +394,7 @@ void BallRenderIceLogic(DWORD ball) {
     if (!g_iceProbe0) { g_iceProbe0 = 1; ImpDiag("ICE probe0: render logic entered"); }
     /* 1. Restore any redirect armed by the previous draw, FIRST —
      * never leak the shared ball mesh into the next draw. */
-    if (g_iceSwapCount) {
+    if (g_iceSwapCount || g_iceMeshSwapped) {
         IceForceRestore();
     }
     if (!ball || IsBadReadPtr((void *)ball, 0xD00)) return;
@@ -407,33 +418,33 @@ void BallRenderIceLogic(DWORD ball) {
                 if (look >= 0 && look <= 2) row = 0; else return;
             }
             /* The slot-2 render draws the App+0x268 mesh (NOT App+0x244[look],
-             * which is the Ball_Render path). Swap what THIS draw uses. */
+             * which is the Ball_Render path). Icy draws borrow the BELL
+             * shape (App+0x270): park it in 0x268 for this draw, ice its
+             * mats below, restore-first on the next entry. Bell missing ->
+             * plain 8-ball draw (no swap, graceful). Mgr + ice texture
+             * come from the NATIVE 8Ball mats (always textured): bell
+             * mats may be untextured and can't supply the manager. */
             mesh = *(DWORD *)(app + 0x268);
-        }
-        if (!mesh || IsBadReadPtr((void *)mesh, 0x10)) return;
-        mw = *(DWORD *)(mesh + 8);
-        if (!mw || IsBadReadPtr((void *)mw, 0x460)) return;
-        if (*(BYTE *)(mw + 0x459) != 1) return;
-        /* Material index comes from the RenderFull submesh cursor
-         * (*(item+4)), NOT from mw+4: walk every submesh. */
-        count = *(int *)(mw + 0x30);
-        if (count < 1 || count > 8) return;
-        items = *(DWORD *)(mw + 0x438);
-        if (!items || IsBadReadPtr((void *)items, (DWORD)count * 4)) return;
-        matarr = *(DWORD *)(mw + 0x28);
-        if (!matarr || IsBadReadPtr((void *)matarr, 0x50)) return;
-        for (k = 0; k < count; k++) {
-            DWORD it = *(DWORD *)(items + (DWORD)k * 4);
-            DWORD mat, tex0, mgr;
-            if (!it || IsBadReadPtr((void *)it, 8)) return;
-            mat = *(DWORD *)(it + 4) * 0x50 + matarr;
-            if (IsBadReadPtr((void *)mat, 0x50)) return;
-            tex0 = *(DWORD *)(mat + 0x48);
-            if (!tex0 || IsBadReadPtr((void *)tex0, 0x24)) return;
-            if (k == 0) {
-                DWORD gfx;
-                mgr = *(DWORD *)(tex0 + 0xC);
-                if (!mgr || IsBadReadPtr((void *)mgr, 0x800)) return;
+            if (!mesh || IsBadReadPtr((void *)mesh, 0x10)) return;
+            {
+                DWORD nmw, nitems, nmatarr, nmat, ntex0, nmgr, gfx, nit;
+                int ncount;
+                nmw = *(DWORD *)(mesh + 8);
+                if (!nmw || IsBadReadPtr((void *)nmw, 0x460)) return;
+                ncount = *(int *)(nmw + 0x30);
+                if (ncount < 1 || ncount > 8) return;
+                nitems = *(DWORD *)(nmw + 0x438);
+                if (!nitems || IsBadReadPtr((void *)nitems, 4)) return;
+                nmatarr = *(DWORD *)(nmw + 0x28);
+                if (!nmatarr || IsBadReadPtr((void *)nmatarr, 0x50)) return;
+                nit = *(DWORD *)nitems;
+                if (!nit || IsBadReadPtr((void *)nit, 8)) return;
+                nmat = *(DWORD *)(nit + 4) * 0x50 + nmatarr;
+                if (IsBadReadPtr((void *)nmat, 0x50)) return;
+                ntex0 = *(DWORD *)(nmat + 0x48);
+                if (!ntex0 || IsBadReadPtr((void *)ntex0, 0x24)) return;
+                nmgr = *(DWORD *)(ntex0 + 0xC);
+                if (!nmgr || IsBadReadPtr((void *)nmgr, 0x800)) return;
                 gfx = *(DWORD *)(app + 0x174);
                 if (!gfx || IsBadReadPtr((void *)gfx, 0x800)) return;
                 dev = *(void **)((char *)gfx + 0x154);
@@ -451,38 +462,77 @@ void BallRenderIceLogic(DWORD ball) {
                     { char tpath[64]; BallTypeCheckPath(row, tpath);
                       if (GetFileAttributesA(tpath) == 0xFFFFFFFFu) return; }
                     lt = (IceLoadTex_t)(g_moduleBase + 0x00055C50);
-                    g_typeRows[row].texObj = lt((void *)mgr, g_typeRows[row].texName, 1);
+                    g_typeRows[row].texObj = lt((void *)nmgr, g_typeRows[row].texName, 1);
                     { char txb[64]; wsprintfA(txb, "ICE probe3b: loader returned 0x%08X", g_typeRows[row].texObj); ImpDiag(txb); }
                     if (!g_typeRows[row].texObj || IsBadReadPtr((void *)g_typeRows[row].texObj, 0x24)) {
                         g_typeRows[row].texObj = 0;
                         return;
                     }
                     g_typeRows[row].listed = 1;
-                    g_iceMgr = mgr;
+                    g_iceMgr = nmgr;
                     g_iceTexObj = g_typeRows[row].texObj;
                     g_iceArmedTex = g_iceTexObj;
                 }
                 g_iceTexObj = g_typeRows[row].texObj;
                 g_iceArmedTex = g_iceTexObj;
-                g_iceMgr = mgr;
+                g_iceMgr = nmgr;
                 /* Blend/TSS come from native ApplyMat: it derives them from
                  * (texture+0x1C | matAlphaHighByte) through its gfx+0x700
                  * cache, so the ice texture + alpha blend natively with
                  * no mod-side device writes. */
                 if (!g_iceProbe4) { ImpDiag("ICE probe3c: ready, native derives blend"); }
             }
-            g_iceSwapMats[k] = mat;
-            g_iceSwapTex[k] = tex0;
-            memcpy(&g_iceSwapAlpha[k], (void *)(mat + 0x10), 4);
-            memcpy((void *)(mat + 0x48), &g_iceTexObj, 4);
+            {
+                DWORD bell = *(DWORD *)(app + 0x270);
+                DWORD bmw;
+                if (!bell || IsBadReadPtr((void *)bell, 0x10)) return;
+                bmw = *(DWORD *)(bell + 8);
+                if (!bmw || IsBadReadPtr((void *)bmw, 0x460)) return;
+                if (*(BYTE *)(bmw + 0x459) != 1) return;
+                g_iceSavedMesh = mesh;
+                g_iceMeshSlot = app + 0x268;
+                *(DWORD *)(app + 0x268) = bell;
+                g_iceMeshSwapped = 1;
+                mesh = bell;
+            }
+        }
+        if (!mesh || IsBadReadPtr((void *)mesh, 0x10)) return;
+        mw = *(DWORD *)(mesh + 8);
+        if (!mw || IsBadReadPtr((void *)mw, 0x460)) return;
+        if (*(BYTE *)(mw + 0x459) != 1) return;
+        /* Material index comes from the RenderFull submesh cursor
+         * (*(item+4)), NOT from mw+4: walk every submesh. */
+        count = *(int *)(mw + 0x30);
+        if (count < 1 || count > 8) return;
+        items = *(DWORD *)(mw + 0x438);
+        if (!items || IsBadReadPtr((void *)items, (DWORD)count * 4)) return;
+        matarr = *(DWORD *)(mw + 0x28);
+        if (!matarr || IsBadReadPtr((void *)matarr, 0x50)) return;
+        /* Bell mats may be untextured (tex0 == 0): shape still swaps,
+         * tex writes only where a texture slot exists. Alpha always. */
+        { int j = 0;
+        for (k = 0; k < count; k++) {
+            DWORD it = *(DWORD *)(items + (DWORD)k * 4);
+            DWORD mat, tex0;
+            if (!it || IsBadReadPtr((void *)it, 8)) return;
+            mat = *(DWORD *)(it + 4) * 0x50 + matarr;
+            if (IsBadReadPtr((void *)mat, 0x50)) return;
+            tex0 = *(DWORD *)(mat + 0x48);
+            if (tex0 && IsBadReadPtr((void *)tex0, 0x24)) return;
+            g_iceSwapMats[j] = mat;
+            g_iceSwapTex[j] = tex0;
+            memcpy(&g_iceSwapAlpha[j], (void *)(mat + 0x10), 4);
+            if (tex0 && g_iceTexObj)
+                memcpy((void *)(mat + 0x48), &g_iceTexObj, 4);
             a = ICE_DIFFUSE_ALPHA;
             memcpy((void *)(mat + 0x10), &a, 4);
             /* Publish incrementally: any later early-return inside this
              * loop leaves restorable state for the next entry's
              * restore-first instead of a stranded unrecorded swap. */
-            g_iceSwapCount = k + 1;
+            j++;
+            g_iceSwapCount = j;
         }
-        g_iceSwapCount = count;
+        }
         if (!g_iceProbe4) { g_iceProbe4 = 1; ImpDiag("ICE probe4: swap armed"); }
         /* Keep the object listed: teardown frees it through the native
          * manager path. Unlisting while armed left a dangling mat pointer
