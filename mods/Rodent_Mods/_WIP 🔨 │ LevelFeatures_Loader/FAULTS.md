@@ -674,18 +674,17 @@ mark them FIXED with the version instead.
   mod-active Level2 loads spawn a stray there.
 - 2026-12-09 v6 test SUPERSEDED by retest above (rig was fixed — wrong
   install tested before; hamsterball_test lacks Textures and cannot boot).
-- 2026-12-09 ball-type registry (754 gate, SHIPPED type10 build):
-  754 is render-only (all 5 exe readers draw: 0x4019DA shadow->0x244,
-  0x4024B8/0x402512 dizzy/ctor->0x244, 0x4043B3 cmp, 0x40442D/0x40466A
-  body->0x244/0x250; gameplay never reads it). New types >= 10 take the
-  >=3 path (App+0x250[754]); native slots all occupied (0x268=8Ball...),
-  so each type BORROWS its slot: gate swaps mats per-draw restore-first.
-  Two entry hooks share one swap state: existing 0x402DE0 (App+0x268) +
-  new 0x403DC0 JMP (14B prologue, ECX=ball live, want14 verified) for the
-  0x250 path. Gate tag-gated (native same-value balls draw native).
-  IceSpawnOne sets 754=10 (bb[0x1D5]); fireball row 11 ready pending
-  asset. Rig-verified Beginner: 3 spawns/75s (2 natural AI deaths),
-  birth exact, Y stable/roaming, BOTH hooks live-confirmed via
-  /proc/PID/mem (0xE9 at 0x403DC0 + 0x402DE0). Dizzy-immunity pass
-  (0x4025DC) reads 0x250[10]=MouseTrap unswapped: valid object, benign,
-  gate later only if a flash is ever spotted.
+- 2026-12-10 ball-type registry CORRECTED (754=9 + tag, Path B retired):
+  Slot-2 render (0x402DE0, decomp line 70) draws App+0x268 for EVERY ball
+  with no 754 read, so the body is ALWAYS the 8Ball mesh and Path A swaps
+  it directly - the icy IS a native 8-ball (754=9) + tag bit. The old
+  754=10 / 0x250[754] theory was wrong: 0x40466A's 0x250[(int)+0x150] draw
+  is the hamster-inside animation (+0x150 is a float phase timer, fadd at
+  0x4034F7), and 0x278 is past the shelf end (shelf = 0x244:Sphere,
+  SphereBreak1/2 + 0x250:Hamster-Waiting,trot1-3,RBGlare,Sphere+Tar,8Ball,
+  FunBall,Bell,Dizzy; MouseTrap/Secret go elsewhere, not the shelf).
+  HookB retired (Install no-op, lf_08 unwired, 0x403DC0 verified stock in
+  live mem); 0x402DE0 hook live. Rig-verified Beginner: 1 S1 ICEBALL, 1 icy
+  spawn, birth exact, Y stable/roaming, swap armed, nat none.
+  Nav lesson: TT list Down = single 0.4s press per row (holds auto-repeat
+  into Expert); verify highlight by vision, never by hash.

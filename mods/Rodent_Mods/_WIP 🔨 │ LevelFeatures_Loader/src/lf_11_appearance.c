@@ -21,8 +21,13 @@
 #ifndef BADBALL_VTABLE
 #define BADBALL_VTABLE 0x4CF3A0  /* BadBall vtable (slot 4 = chase AI) */
 #endif
-/* New 754 body types (registry below): render-only, behavior-safe. */
-#define BALLTYPE_ICE 10
+/* Icy = native 8-ball value (754=9) + tag bit. The slot-2 body path
+ * (0x402DE0:63-70) draws App+0x268 for EVERY ball with no 754 read, so
+ * Path A swaps the 8Ball mesh itself; the tag picks icy vs native.
+ * (2026-12-10: the old 754=10 "borrow slot 0x278" idea was wrong —
+ * 0x250[(int)ball+0x150] is the hamster-inside animation, not the body,
+ * and 0x278 is past the shelf end. Path B retired.) */
+#define BALLTYPE_ICE 9   /* native 8-ball value + tag (body always App+0x268) */
 #define BALLTYPE_FIRE 11
 
 /* Ice preset, IEEE 754 bits (memcpy, never int-cast):
@@ -194,10 +199,9 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
     memcpy(&bb[0x318], &x, sizeof(int));  /* +0xC60 home x */
     memcpy(&bb[0x319], &y, sizeof(int));  /* +0xC64 home y */
     memcpy(&bb[0x31A], &z, sizeof(int));  /* +0xC68 home z */
-    /* New-type routing: physics/AI never read 754 (render-only), so the
-     * icy renders through the type-registry gate (Path A +0x268, Path B
-     * +0x250[10]) while staying a native badball everywhere else. */
-    bb[0x1D5] = BALLTYPE_ICE;            /* +0x754 body type = 10 */
+    /* Icy = 754=9 (native 8-ball) + tag: body draws App+0x268 for every
+     * ball, Path A swaps the 8Ball mesh per icy draw. Render-only. */
+    bb[0x1D5] = BALLTYPE_ICE;            /* +0x754 = 9, tag carries the type */
     ImpDiag("ICE spawn: fields ok");
     Ball_ApplyIceAppearance((DWORD)badball);
     if (g_AthenaListAppend)
@@ -395,12 +399,7 @@ void BallRenderIceLogic(DWORD ball) {
         if (!app || IsBadReadPtr((void *)app, 0x400)) return;
         look = *(int *)(ball + 0x754);
         if (g_icePathB) {
-            /* 0x403DB8 path: 754>=3 bodies come from App+0x250[754]
-             * (0x40466A, no null check). Native values draw native. */
-            if (look < 10) return;
-            row = BallTypeRow(look);
-            if (row < 0) return;
-            mesh = *(DWORD *)(app + 0x250 + (DWORD)look * 4);
+            return;  /* Path B retired 2026-12-10 (hamster-anim, not body). */
         } else {
             row = BallTypeRow(look);
             if (row < 0) {
@@ -491,12 +490,11 @@ void BallRenderIceLogic(DWORD ball) {
     }
 }
 
-/* Path-B gate (Ball_Render 0x403DB8 region): this path draws the body from
- * App+0x250[754] (0x40466A, no null check), so the shared BallRenderIceLogic
- * runs with g_icePathB=1 and swaps that slot's mesh instead of App+0x268.
- * Hook at 0x403DC0: the 8 NOP pad + 14-byte prologue (push -1; mov
- * eax,fs:[0]; push imm32; push eax) gives a boundary-clean 14-byte JMP site
- * with ECX=ball still live (mov ebp,ecx comes later at 0x403DDD). */
+/* Path-B gate RETIRED 2026-12-10: Ball_Render's 0x40466A 0x250[(int)+0x150]
+ * draw is the hamster-inside animation (+0x150 is a float phase timer),
+ * not the body — 0x278 was past the shelf end and nothing reads it.
+ * Kept for reference; InstallBallRenderHookB is a no-op and lf_08 no
+ * longer calls it. Body swaps go through Path A (App+0x268) only. */
 void BallRenderIceLogicB(DWORD ball) {
     g_icePathB = 1;
     BallRenderIceLogic(ball);
@@ -519,6 +517,7 @@ static unsigned char *g_iceRenderTrampB = NULL;
 
 /* Must be non-static: called from lf_08 PatchThread. */
 void InstallBallRenderHookB(void) {
+    return;  /* RETIRED 2026-12-10 (see Path-B note above). */
     DWORD targetAddr = g_moduleBase + 0x00003DC0;
     unsigned char *orig = (unsigned char *)targetAddr;
     static const unsigned char want14[14] =
