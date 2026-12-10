@@ -8,10 +8,12 @@
  *
  * Behavior (8-ball states: patrol / chase / return):
  * - Patrol: circles HOME at SPIN_CIRCLE (45); chase trigger 300.
- * - Chase: hamster within 300 and cooldown expired -> CHASE huge,
- *   relentless until contact.
+ * - Chase: hamster within 300 and separation passed -> CHASE huge,
+ *   relentless until contact (retriggerable mid-return, away from home).
  * - Return: on touch (dist < r1+r2+4): bus temp.chill=1 + temp.freeze=2,
- *   CHASE back to 0 (circles again), 2s cooldown before retrigger.
+ *   CHASE back to 0 (circles again). Trigger stays live mid-return
+ *   (follows the ball, not home) after a 1s separation gap so the same
+ *   touch can't instant-retrigger; native gets TRIGGER back after 3s.
  * - Aura: within 200u, bus temp.cool = 1-dist/200 per ball (single 0 on
  *   exit so it never stomps other drivers).
  * - Speed cap 45 (~0.75x a normal badball): order-safe trim, never
@@ -63,7 +65,8 @@
 #define CHASE_TRIGGER           300.0f
 #define SPIN_CIRCLE             45.0f
 #define CHASE_HUGE              4000000.0f
-#define COOLDOWN_TICKS          120
+#define COOLDOWN_TICKS          180
+#define SEPARATION_TICKS        60
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
@@ -77,7 +80,8 @@ static char g_logPath[260];
 typedef struct {
     int ball;
     int state;          /* PATROL=circle home, CHASE=relentless */
-    int cooldownUntil;  /* patrol-only window: tick when chase may retrigger */
+    int cooldownUntil;  /* return window: tick when native gets TRIGGER back */
+    int noTouchUntil;   /* separation gap: same touch can't instant-retrigger */
     int tuned;          /* SPIN + TRIGGER written once at birth */
     int coolActive;   /* we currently hold temp.cool for this ball */
 } cold_t;
@@ -155,6 +159,7 @@ static cold_t* cold_slot(int ball) {
         g_colds[free_i].ball = ball;
         g_colds[free_i].state = COLD_PATROL;
         g_colds[free_i].cooldownUntil = 0;
+        g_colds[free_i].noTouchUntil = 0;
         g_colds[free_i].tuned = 0;
         g_colds[free_i].coolActive = 0;
         return &g_colds[free_i];
@@ -171,6 +176,7 @@ static void cold_clear(void) {
         g_colds[i].ball = 0;
         g_colds[i].state = COLD_PATROL;
         g_colds[i].cooldownUntil = 0;
+        g_colds[i].noTouchUntil = 0;
         g_colds[i].tuned = 0;
         g_colds[i].coolActive = 0;
     }
@@ -256,22 +262,22 @@ static void __cdecl cold_tick(foundry_ctx_t* c) {
 
     /* 8-ball states: patrol circles, chase is relentless, touch returns. */
     if (st->state == COLD_PATROL) {
-        if (tick < st->cooldownUntil) {
-            /* cooling down: keep circling, trigger locked out (CHASE is 0) */
-        } else {
-            /* re-arm the trigger once (touch parked it at 0) */
+        if (tick >= st->cooldownUntil) {
+            /* return window over: hand native the trigger (touch parked it at 0) */
             if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)
                 && b[BB_CHASE_I] == 0) {
                 float tg = CHASE_TRIGGER;
                 nc_memcpy(&b[BB_CHASE_I], &tg, 4);
             }
-            if (d < CHASE_TRIGGER) {
-                float huge = CHASE_HUGE;
-                if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4))
-                    nc_memcpy(&b[BB_CHASE_I], &huge, 4);
-                st->state = COLD_CHASE;
-                log1("CHASE relentless", bb & 0xFFFF);
-            }
+        }
+        /* trigger follows the ball, not home: live even mid-return,
+         * once the separation gap has passed */
+        if (tick >= st->noTouchUntil && d < CHASE_TRIGGER) {
+            float huge = CHASE_HUGE;
+            if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4))
+                nc_memcpy(&b[BB_CHASE_I], &huge, 4);
+            st->state = COLD_CHASE;
+            log1("CHASE relentless", bb & 0xFFFF);
         }
     } else {
         /* CHASE: closing until contact, then back to circling. */
@@ -286,7 +292,8 @@ static void __cdecl cold_tick(foundry_ctx_t* c) {
                 nc_memcpy(&b[BB_CHASE_I], &z, 4);
             st->state = COLD_PATROL;
             st->cooldownUntil = tick + COOLDOWN_TICKS;
-            log1("TOUCH return+cooldown", bb & 0xFFFF);
+            st->noTouchUntil = tick + SEPARATION_TICKS;
+            log1("TOUCH return 3s", bb & 0xFFFF);
         }
     }
 
@@ -387,6 +394,7 @@ static void __thiscall game_update_impl(void*) {
             g_colds[i].ball = 0;
             g_colds[i].state = COLD_PATROL;
             g_colds[i].cooldownUntil = 0;
+            g_colds[i].noTouchUntil = 0;
             g_colds[i].tuned = 0;
             g_colds[i].coolActive = 0;
         }
