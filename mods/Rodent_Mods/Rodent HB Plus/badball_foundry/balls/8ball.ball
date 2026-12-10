@@ -1,0 +1,24 @@
+# 8ball.ball — the classic chaser. S1 refs: 8BALL, 8BALL1..8BALL9.
+# Native 8-ball behavior: always chases, no tricks, stock look.
+name=8BALL
+radius=35
+chase_range=4000000
+home_range=4000000
+spin=0
+maxspeed=0
+touch_note=
+touch_value=1
+touch_pulse=
+retreat=0
+freeze_secs=0
+freeze_note=
+cooldown=60
+aura_radius=0
+aura_note=
+tint_r=1.0
+tint_g=1.0
+tint_b=1.0
+emi_r=0
+emi_g=0
+emi_b=0
+emi_on=0

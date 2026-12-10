@@ -1,0 +1,24 @@
+# fire.ball — fast, never retreats, burns on touch. S1: FIREBALL(+N).
+# touch_note heat.burn has no consumer yet: wire one up or watch the log.
+name=FIREBALL
+radius=26
+chase_range=4000000
+home_range=4000000
+spin=0
+maxspeed=60
+touch_note=heat.burn
+touch_value=1
+touch_pulse=heat.touched
+retreat=0
+freeze_secs=0
+freeze_note=
+cooldown=30
+aura_radius=150
+aura_note=heat.warm
+tint_r=1.0
+tint_g=0.45
+tint_b=0.2
+emi_r=1.0
+emi_g=0.3
+emi_b=0.1
+emi_on=1

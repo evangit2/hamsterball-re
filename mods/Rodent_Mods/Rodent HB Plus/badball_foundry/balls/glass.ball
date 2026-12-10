@@ -1,0 +1,24 @@
+# glass.ball — small ambusher that never chases (chase_range=0 sits HOME).
+# Touch cracks it: pulse + note, no lockout beyond the 30-tick minimum.
+name=GLASSBALL
+radius=20
+chase_range=0
+home_range=0
+spin=0
+maxspeed=0
+touch_note=glass.crack
+touch_value=1
+touch_pulse=glass.cracked
+retreat=0
+freeze_secs=0
+freeze_note=
+cooldown=30
+aura_radius=0
+aura_note=
+tint_r=0.9
+tint_g=0.95
+tint_b=1.0
+emi_r=0
+emi_g=0
+emi_b=0
+emi_on=0
