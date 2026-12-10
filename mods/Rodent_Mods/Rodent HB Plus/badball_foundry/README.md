@@ -1,20 +1,25 @@
 # BadballFoundry (HB+ v3)
 
-One mod, many badballs. Each `balls/*.ball` file describes a ball's
-BODY (spawn numbers, look); add S1 ref points with that name (`NAME`,
-`NAME1`..`NAME9`) to any level and each one spawns that ball. What the
-ball DOES is brain code in a separate mod (see below) — the file holds
-no AI, no knobs for it, just the constructor args and the paint.
+One mod, many badballs. Each ball is a small DLL: a body (name, size,
+look) plus optionally a brain (whatever it does). Add S1 ref points
+with the ball's name (`NAME`, `NAME1`..`NAME9`) to any level and each
+one spawns that ball.
 
-Shipped bodies: `8ball` (classic size, always chases natively), `cold`
-(icy paint), `fire` (ember paint), `glass` (small, sits HOME).
+Shipped balls: `stock` (8BALL / FIREBALL / GLASSBALL, native behavior),
+`runaway` (flees you), `coldball` (chill / freeze / cool aura).
 
-## The file
+## The body
 
-- spawn: `name` (S1 prefix) + `radius`. That's the whole body — chase /
-  home / spin are the brain's, not the file's (the file holds no AI).
+A brain mod hands the foundry a `foundry_body_t` (see `foundry_api.h`)
+via `Foundry_DefineBody`, in `init` plus a retry in `game_update`:
+
+- identity: `name` (S1 prefix) + `radius`. Chase / home / spin are the
+  brain's, not the body's — the foundry spawns every ball with chase
+  and home wide and spin zero, and brains adjust from there.
 - look: `tint_*` diffuse + `emi_*` emission (`emi_on=1` arms it).
-- `mesh=`: shelf names borrow native shapes through the foundry's own
+  Paint is opt-in per triple: leave one out and the mesh keeps its own
+  materials there, so a custom mesh can arrive fully painted.
+- `mesh`: shelf names borrow native shapes through the foundry's own
   per-draw gate (HB+ gives mods no per-ball-draw callback, so the
   foundry installs a verify-or-skip detour at the ball render prologue:
   each draw parks the type's mesh for that one ball and restores). Bell
@@ -24,10 +29,12 @@ Shipped bodies: `8ball` (classic size, always chases natively), `cold`
   the `.MESH` next to the game's own, reboot, the log says
   `custom obj=0x...` or falls back to the native body.
 
+Two definers, one name: first wins, second is logged and skipped.
+
 ## Install
 
-HB+ v3 loader, `Mods/` folder: `badball_foundry.dll` + `balls/` next to
-it. Reboot the game after adding files. Log: `foundry.log` next to the
+HB+ v3 loader, `Mods/` folder: `badball_foundry.dll` plus the ball
+DLLs next to it. Reboot after adding. Log: `foundry.log` next to the
 DLL (INIT first, edges only).
 
 ## Notes
@@ -35,22 +42,9 @@ DLL (INIT first, edges only).
 - Max 12 types per boot. The foundry's own ball list is the authority
   for which balls are ours — no tag byte, no stamp, no bit cap. Brains
   register by type name.
-- Do NOT run standalone `coldball.dll` next to `cold.ball`: both spawn
-  from the same S1 refs and every point gets twins.
-
-## Brains are separate mods
-
-Behavior lives in brain mods (see `foundry_api.h`): they call
-`Foundry_RegisterBrain(name, tick, ctx)` — in `init` plus a retry in
-`game_update`, init order isn't guaranteed — and the foundry calls
-`tick` once per live ball per tick. A brain owns everything about the
-motion: chase, touch, aura, caps, bus notes (it brings its own bus).
-No brain registered for a type: the ball runs pure native.
-`runaway` (next door) is the example: it flees the player and
-publishes `runaway.near` — and it carries its own body too
-(`Foundry_DefineBody`), so it ships as one DLL, no `.ball` file.
+- No brain registered for a type: the ball runs pure native.
 
 ## Build
 
 `build.sh` (MinGW, 17-entry vtable, nocrt — same recipe as coldball).
-Ship: `badball_foundry.dll` + `balls/` + this README.
+Ship: `badball_foundry.dll` + this README.

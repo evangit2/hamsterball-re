@@ -1,8 +1,8 @@
 /*
- * badball_foundry.cpp — data-driven custom badballs as one HB+ mod (MinGW).
+ * badball_foundry.cpp — custom badballs as one HB+ carrier mod (MinGW).
  *
- * Drop a .ball file in balls/ next to the DLL and any level with matching
- * S1 refs (NAME, NAME1..NAME9) spawns that ball type.
+ * Brain mods define bodies in code (Foundry_DefineBody); any level with
+ * matching S1 refs (NAME, NAME1..NAME9) spawns that ball type.
  *
  * The foundry OWNS spawning and looks and keeps its own roster
  * (ball pointer -> type) as the authority for which balls are ours.
@@ -33,8 +33,7 @@
  * Requires: HB+ v3 loader, Mods/ folder. One verify-or-skip .text detour
  * (the per-draw mesh gate at Ball_Render+0); everything else is spawn +
  * per-frame polling. Pause (board+0x874) and quit (App+0x159) gated.
- * Do NOT run standalone coldball.dll next to a cold.ball: both spawn from
- * the same S1 refs and you get twins.
+ * Two definers, one name: first wins, second is logged and skipped.
  *
  * Log: foundry.log next to the DLL. INIT first. Edges only, no per-frame
  * file writes.
@@ -97,7 +96,7 @@ static athena_getiter_t g_getiter = (athena_getiter_t)ATHENA_GETITER_ADDR;
 static void* g_api = NULL;
 static int g_installed = 0;
 
-/* ---- type table (one entry per .ball file) ---- */
+/* ---- type table (one entry per defined body) ---- */
 typedef struct {
     int loaded;
     char name[32];
@@ -271,7 +270,6 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
     out[n] = 0;
 }
 
-/* ---- .ball file parsing ---- */
 /* Quiet NaN (no fp lib, noinput dependency): presence marker. */
 static float f_nan_val(void) {
     unsigned u = 0x7FC00000u;
@@ -294,7 +292,7 @@ static void type_defaults(ftype_t* t) {
     t->meshName[0] = 0;
 }
 
-/* mesh= value shared by .ball files and code-defined bodies. Shelf
+/* mesh= value shared by every defined body. Shelf
  * names borrow native shapes; anything else names a Meshes\ file. */
 static void set_mesh_value(ftype_t* t, const char* v) {
     char ml[16];
@@ -318,101 +316,6 @@ static void set_mesh_value(ftype_t* t, const char* v) {
         while (v[vi] && ni < 63) t->meshName[ni++] = v[vi++];
         t->meshName[ni] = 0;
     }
-}
-
-/* Parse one loaded buffer into t. Unknown keys ignored (forward-compat). */
-static void parse_ball_buf(ftype_t* t, char* buf) {
-    char *line = buf, *k, *v;
-    int ok;
-    while (line && *line) {
-        char *nl = line;
-        while (*nl && *nl != '\n') nl++;
-        if (*nl) { *nl = 0; nl++; } else nl = NULL;
-        if (line[0] != '#' && p_split_kv(line, &k, &v)) {
-            p_tolower(k);
-            if (!nc_strcmp(k, "name")) {
-                int i;
-                for (i = 0; i < 31 && v[i]; i++) t->name[i] = v[i];
-                t->name[i] = 0;
-            } else if (!nc_strcmp(k, "radius")) t->radius = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "tint_r")) t->tint[0] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "tint_g")) t->tint[1] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "tint_b")) t->tint[2] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "emi_r")) t->emi[0] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "emi_g")) t->emi[1] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "emi_b")) t->emi[2] = p_atof(v, &ok);
-            else if (!nc_strcmp(k, "emi_on")) t->emi_on = p_atoi(v, &ok) ? 1 : 0;
-            else if (!nc_strcmp(k, "mesh")) {
-                set_mesh_value(t, v);
-            }
-        }
-        line = nl;
-    }
-}
-
-/* Load balls/*.ball next to the DLL. Returns type count. */
-static int load_types(void) {
-    char dir[260], pat[260];
-    WIN32_FIND_DATAA fd;
-    HANDLE h;
-    /* Code-defined bodies (Foundry_DefineBody at mod init) are already
-     * in the table; files append after them. A file naming an existing
-     * type is skipped below. */
-    dll_dir_plus(dir, sizeof(dir), "balls");
-    dll_dir_plus(pat, sizeof(pat), "balls\\*.ball");
-    if (!pat[0]) return 0;
-    h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    do {
-        char fp[260];
-        HANDLE hf;
-        DWORD rd = 0, sz;
-        char *buf;
-        int di, bi;
-        if (g_ntypes >= FOUNDRY_MAXTYPES) break;
-        if (fd.cFileName[0] == '.') continue;
-        /* dir + "\\" + name */
-        for (di = 0; dir[di] && di < 200; di++) fp[di] = dir[di];
-        fp[di++] = '\\';
-        for (bi = 0; fd.cFileName[bi] && di < 250; bi++, di++) fp[di] = fd.cFileName[bi];
-        fp[di] = 0;
-        hf = CreateFileA(fp, GENERIC_READ, FILE_SHARE_READ, NULL,
-            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (hf == INVALID_HANDLE_VALUE) continue;
-        sz = GetFileSize(hf, NULL);
-        if (sz == 0 || sz > 4096) { CloseHandle(hf); continue; }
-        buf = (char*)nc_malloc(sz + 1);
-        if (!buf) { CloseHandle(hf); continue; }
-        if (!ReadFile(hf, buf, sz, &rd, NULL) || rd != sz) {
-            nc_free(buf); CloseHandle(hf); continue;
-        }
-        CloseHandle(hf);
-        buf[sz] = 0;
-        {
-            ftype_t* t = &g_types[g_ntypes];
-            type_defaults(t);
-            parse_ball_buf(t, buf);
-            nc_free(buf);
-            if (!t->name[0]) continue;  /* name is mandatory */
-            {
-                int d;
-                for (d = 0; d < g_ntypes; d++) {
-                    if (brain_name_eq(g_types[d].name, t->name)) break;
-                }
-                if (d < g_ntypes) {
-                    char b[96];
-                    int m = wsprintfA(b, "[foundry] SKIP %s: name taken\r\n",
-                        t->name);
-                    flog(b, m);
-                    continue;  /* code body owns this name */
-                }
-            }
-            t->loaded = 1;
-            g_ntypes++;
-        }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-    return g_ntypes;
 }
 
 /* Collect S1 positions for one name prefix (LFL FindS1Position walk shape). */
@@ -738,7 +641,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     dll_dir_plus(g_logPath, sizeof(g_logPath), "foundry.log");
-    flog("[foundry] INIT log=foundry.log balls/*.ball next to DLL\r\n", 57);
+    flog("[foundry] INIT log=foundry.log bodies via DefineBody\r\n", 54);
     InstallFoundryMeshHook();  /* verify-or-skip; the per-draw mesh gate */
 }
 
@@ -770,12 +673,14 @@ static void __thiscall game_update_impl(void*) {
     if (!g_started) {
         g_started = 1;  /* every branch sets it: no rescan spam */
         if (!g_filesLogged) {
-            int n = load_types();
-            char b[64];
-            int m = wsprintfA(b, "[foundry] loaded %d ball type(s)\r\n", n);
-            int t;
-            flog(b, m);
-            for (t = 0; t < n; t++) flogtype("type", t);
+            /* Bodies arrive only via Foundry_DefineBody now (.ball retired):
+             * list what the brains defined so the log shows the roster. */
+            char lb[64];
+            int lt, lm;
+            lm = wsprintfA(lb, "[foundry] %d bodies defined in code\r\n",
+                g_ntypes);
+            flog(lb, lm);
+            for (lt = 0; lt < g_ntypes; lt++) flogtype("body", lt);
             g_filesLogged = 1;
         }
         for (ti = 0; ti < g_ntypes; ti++) {
@@ -893,8 +798,8 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_Version(void) {
     return 3;
 }
 
-/* A brain mod that carries its own body: no .ball file needed. First
- * definition wins (a .ball of the same name is skipped at load). */
+/* A mod defines its body in code. First definition wins; a second
+ * definer of the same name is logged and skipped. */
 extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
     const foundry_body_t* b) {
     ftype_t* t;
@@ -944,7 +849,7 @@ extern "C" __declspec(dllexport) int __cdecl Foundry_DefineBody(
     return 1;
 }
 
-/* name = the .ball type name, exact case (e.g. "RUNAWAY"). */
+/* name = the body type name, exact case (e.g. "RUNAWAY"). */
 extern "C" __declspec(dllexport) int __cdecl Foundry_RegisterBrain(
     const char* name, foundry_tick_fn fn, void* ctx) {
     int i;
