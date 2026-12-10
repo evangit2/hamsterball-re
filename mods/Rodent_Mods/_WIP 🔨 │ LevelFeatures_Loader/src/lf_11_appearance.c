@@ -190,7 +190,7 @@ static void IceSpawnOne(void *board, float x, float y, float z) {
     memcpy(&bb[0x5B], &z, sizeof(int));
     bb[0x9E] = 0x3F000000;  /* 0.5f */
     bb[0x9F] = 0x3DCCCCCD;  /* 0.1f */
-    bb[0xA1] = 0x41D00000;  /* 26.0f native badball radius (was 24.0) */
+    bb[0xA1] = 0x420C0000;  /* 35.0f native 8-ball radius (was 24.0) */
     bb[0x62] = 0x40A00000;  /* 5.0f */
     bb[6] = -1;
     /* HOME = raw spawn XYZ (native 0x40BCA0 copies S1+4..C to +0xC60..68).

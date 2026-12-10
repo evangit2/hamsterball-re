@@ -696,3 +696,4 @@ mark them FIXED with the version instead.
   (spawn + birth logged). Icy radius 24.0 -> 26.0 native (birth bits
   1104150528 = 0x41D00000, rig-verified). chomper/toob diags are
   event-throttled (1/600f, touches only), not per-frame — left on.
+- 2026-12-10 icy radius 35.0 (0x420C0000): 26.0 is the PLAYER ball, native 8-balls are 35.0 (user correction). Single-imm change, binary-verified (one 0x420C0000 site in the DLL).
