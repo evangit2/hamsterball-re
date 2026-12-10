@@ -68,7 +68,14 @@ int nc_snprintf(char* buf, size_t size, const char* fmt, ...) {
 
 } // extern "C"
 
-BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
+static HMODULE g_ncModule = NULL;
+HMODULE nc_module(void) { return g_ncModule; }
+
+BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_ncModule = h;
+        DisableThreadLibraryCalls(h);
+    }
     return TRUE;
 }
 

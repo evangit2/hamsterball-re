@@ -19,6 +19,7 @@ size_t nc_strlen(const char* s);
 int nc_strcmp(const char* a, const char* b);
 char* nc_strncpy(char* dst, const char* src, size_t n);
 int nc_snprintf(char* buf, size_t size, const char* fmt, ...);
+HMODULE nc_module(void);
 
 #ifdef __cplusplus
 }

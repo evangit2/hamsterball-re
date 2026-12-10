@@ -1,42 +1,29 @@
-# Coldball (HB+ v3)
+# Coldball (HB+ v3) — a foundry brain: the cold ball.
 
-A custom badball variant. Add S1 ref points named `COLDBALL` (plus
-`COLDBALL1`..`COLDBALL9` for more than one) to any level — each spawns a
-badball with native chase AI that behaves cold.
+This is the hb+ `coldball`, rehoused as a foundry brain in a single
+file: same S1 name (`COLDBALL`, `COLDBALL1..`), same body (size
+26, chase/home huge, ice tint `0.70/0.85/1.00` + cold-blue emission
+`0.60/0.85/1.00`), same behavior — but the foundry owns spawning and
+looks while this DLL hands over the body definition plus the tick
+function (`Foundry_DefineBody` + `Foundry_RegisterBrain` under the name
+`COLDBALL`).
 
-## Behavior
+Behavior per tick per ball: touch writes bus `temp.chill=1` +
+`temp.freeze=2.0` and parks CHASE at 0 so it retreats HOME (restored on
+thaw, 60-tick no-retouch so the freeze can't softlock); aura writes
+`temp.cool = 1-dist/200` within 200u (single 0 on exit); speed capped
+at 45. Requires `temp_mod` for the freeze/chill to do anything, same as
+before — harmless without it.
 
-- Chases you like a normal 8-ball (loader `CreateBadBall`, chase range
-  huge), capped at `COLDBALL_MAXSPEED` (45.0, ~0.75x) by an order-safe
-  per-frame trim — it only ever slows, never compounds.
-- Touch (edge-triggered + 60-tick no-retouch window so it can't softlock):
-  writes `temp.chill=1` (instant max-chill, pinned while frozen) and
-  `temp.freeze=2` on the HamsterBus, saves its CHASE range to 0 so it
-  retreats to its HOME, restores on thaw.
-- Aura: within 200u it drives `temp.cool = 1-dist/200` (slow chill gain);
-  writes 0 once on exit so it never stomps other drivers.
-- Look: the ice preset (pale diffuse + cold-blue emission) stamped on the
-  ball, no shared state touched.
+## Install
 
-## Requires
+HB+ v3 loader, `Mods/` folder: one file, `coldball.dll`, next to
+`badball_foundry.dll`. Reboot after adding.
 
-- `temp_mod` (same `Mods/` folder) for freeze/chill to do anything.
-  Without it the coldball still chases, retreats, and looks icy.
-- A level with `COLDBALL` S1 refs. Position = spawn + HOME.
+## Notes
 
-## Tuning
-
-- `COLDBALL_MAXSPEED` in `coldball.cpp` (default 45.0). The log prints
-  `native maxspeed100` measured from real badballs — report it and the
-  cap gets set exactly.
-- `AURA_RADIUS`, `FREEZE_SECS`, `RETOUCH_COOLDOWN` are `#define`s.
-
-## Log
-
-`coldball.log` next to the DLL: INIT, per-board resets, SPAWN lines with
-spawn xyz, TOUCH/THAW edges, coldball-gone notes.
-
-## Build
-
-`build.sh` (MinGW, 17-entry vtable, nocrt — same recipe as size_carry).
-Ship: `coldball.dll` + `README.md`.
+- Log: `coldball.log` next to this DLL (`INIT`, `TOUCH`, `THAW` lines).
+- Board changes are detected by the foundry tick restarting at 0; owed
+  `temp.cool` notes are zeroed on the way out.
+- The old per-boot native-speed calibration log is gone — the 45 cap it
+  measured is baked in.

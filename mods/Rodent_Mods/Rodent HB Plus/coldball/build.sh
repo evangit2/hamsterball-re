@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build coldball (HB+ v3, MinGW 17-entry vtable, nocrt)
+# Build coldball brain (HB+ v3, MinGW 17-entry vtable, nocrt)
 cd "$(dirname "$0")"
 cp HamsterballAPI.h HamsterballAPI.h.bak
 sed -i 's/static_assert(/\/\/ static_assert(/g' HamsterballAPI.h
