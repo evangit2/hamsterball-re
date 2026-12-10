@@ -26,6 +26,9 @@
  *   tint_r/tint_g/tint_b diffuse preset (default 1/1/1)
  *   emi_r/emi_g/emi_b    emission preset (default 0/0/0)
  *   emi_on=0             1 = arm emission (ball+0xC80)
+ *   mesh=8ball           body mesh, borrowed from the native shelf:
+ *                        8ball (default) funball bell dizzy mousetrap.
+ *                        Unknown -> 8ball.
  *   tag=                 hex stamp for the +0x2CD compat marker, empty =
  *                        auto from the pool 0x40,0x20,0x10,0x08,0x80.
  *                        Pool spent -> roster-only (no stamp, still fully
@@ -112,6 +115,9 @@ typedef struct {
     float tint[3];
     float emi[3];
     int emi_on;
+    int meshSlot;            /* App slot offset of the borrowed body mesh
+                              * (0x268 8-ball default, 0x26C funball,
+                              * 0x270 bell, 0x274 dizzy, 0x278 mousetrap) */
     unsigned char tagmask;
     int brainLogged;
 } ftype_t;
@@ -276,6 +282,7 @@ static void type_defaults(ftype_t* t) {
     t->tint[0] = 1.0f; t->tint[1] = 1.0f; t->tint[2] = 1.0f;
     t->emi[0] = 0.0f; t->emi[1] = 0.0f; t->emi[2] = 0.0f;
     t->emi_on = 0;
+    t->meshSlot = 0x268;  /* native 8-ball body */
     t->tagmask = 0;
 }
 
@@ -304,7 +311,24 @@ static void parse_ball_buf(ftype_t* t, char* buf) {
             else if (!nc_strcmp(k, "emi_g")) t->emi[1] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "emi_b")) t->emi[2] = p_atof(v, &ok);
             else if (!nc_strcmp(k, "emi_on")) t->emi_on = p_atoi(v, &ok) ? 1 : 0;
-            else if (!nc_strcmp(k, "tag")) {
+            else if (!nc_strcmp(k, "mesh")) {
+                /* body mesh, borrowed from the native shelf (HB+ has no
+                 * per-draw gate of its own, so the foundry installs one:
+                 * see the mesh gate below). Unknown -> native 8-ball. */
+                char ml[16];
+                int mi;
+                for (mi = 0; mi < 15 && v[mi]; mi++) {
+                    char c = v[mi];
+                    if (c >= 'A' && c <= 'Z') c += 32;
+                    ml[mi] = c;
+                }
+                ml[mi] = 0;
+                if (!nc_strcmp(ml, "funball")) t->meshSlot = 0x26C;
+                else if (!nc_strcmp(ml, "bell")) t->meshSlot = 0x270;
+                else if (!nc_strcmp(ml, "dizzy")) t->meshSlot = 0x274;
+                else if (!nc_strcmp(ml, "mousetrap")) t->meshSlot = 0x278;
+                else t->meshSlot = 0x268;
+            } else if (!nc_strcmp(k, "tag")) {
                 int tv = p_atoh(v, &ok);
                 if (ok && tv > 0 && tv < 256) t->tagmask = (unsigned char)tv;
             }
@@ -456,6 +480,128 @@ static void apply_look(int bb, ftype_t* t) {
     if (t->emi_on) *(unsigned char*)(bb + BALL_EMI_ARM) = 1;
 }
 
+/* ---- per-draw mesh gate (the path). Ball_Render v[2] at 0x402DE0 draws
+ * the App+0x268 mesh for EVERY ball with no per-ball read, and HB+ hands
+ * mods no per-ball-draw callback — so the foundry installs its own 14-byte
+ * detour at the render prologue (verify-or-skip, same recipe the LFL ice
+ * driver uses). Per draw: restore-first, roster lookup by ball pointer
+ * (compare only, safe for any ball), park the type's borrowed shelf mesh
+ * in 0x268 for that one draw. No restore needed at quit: the exe image
+ * is fresh every launch. If the site is already hooked, skip. */
+static DWORD g_meshSavedMesh = 0;
+static int g_meshSlotAddr = 0;   /* App+0x268 while a borrow is parked */
+static int g_meshSwapped = 0;
+static unsigned char* g_meshTramp = NULL;
+extern "C" unsigned char* g_meshTrampPtr = NULL;  /* plain symbol for asm */
+
+extern "C" void FoundryMeshLogic(DWORD ball);
+void FoundryMeshLogic(DWORD ball) {
+    int app, ti;
+    ftype_t* t;
+    int want, saved;
+    /* restore-first: unpark whatever the previous draw borrowed */
+    if (g_meshSwapped && g_meshSlotAddr) {
+        if (!IsBadReadPtr((void*)g_meshSlotAddr, 4)) {
+            if (*(DWORD*)g_meshSlotAddr != g_meshSavedMesh)
+                *(DWORD*)g_meshSlotAddr = g_meshSavedMesh;
+        }
+        g_meshSwapped = 0;
+        g_meshSavedMesh = 0;
+        g_meshSlotAddr = 0;
+    }
+    ti = roster_type((int)ball);  /* pointer compares only: no deref */
+    if (ti < 0 || ti >= FOUNDRY_MAXTYPES) return;
+    t = &g_types[ti];
+    if (!t->loaded || t->meshSlot == 0x268) return;  /* native body */
+    if (IsBadReadPtr((void*)APP_PTR_VAL, 4)) return;
+    app = *(int*)APP_PTR_VAL;
+    if (!valid_ptr(app) || IsBadReadPtr((void*)app, 0x600)) return;
+    if (IsBadReadPtr((void*)(app + t->meshSlot), 4)) return;
+    if (IsBadReadPtr((void*)(app + 0x268), 4)) return;
+    want = *(int*)(app + t->meshSlot);
+    if (!valid_ptr(want) || IsBadReadPtr((void*)want, 0x10)) return;
+    saved = *(int*)(app + 0x268);
+    if (!valid_ptr(saved) || IsBadReadPtr((void*)saved, 0x10)) return;
+    g_meshSavedMesh = (DWORD)saved;
+    *(DWORD*)(app + 0x268) = (DWORD)want;
+    g_meshSlotAddr = app + 0x268;
+    g_meshSwapped = 1;
+}
+
+__attribute__((naked)) static void Hook_FoundryMesh(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl %%ecx\n\t"
+        "call _FoundryMeshLogic\n\t"
+        "addl $4, %%esp\n\t"
+        "popal\n\t"
+        "jmpl *_g_meshTrampPtr\n\t"
+        ::: "memory"
+    );
+}
+
+static void InstallFoundryMeshHook(void) {
+    static const unsigned char want14[14] =
+        { 0x6A,0xFF, 0x68,0x73,0x92,0x4C,0x00,
+          0x64,0xA1,0x00,0x00,0x00,0x00, 0x50 };
+    HMODULE exe = GetModuleHandleA(NULL);
+    unsigned char* orig;
+    int i;
+    DWORD oldProtect;
+    char b[80];
+    int n;
+    if (g_meshTramp) return;
+    if (!exe) {
+        n = wsprintfA(b, "[foundry] mesh hook: no exe handle, skipped\r\n");
+        flog(b, n);
+        return;
+    }
+    orig = (unsigned char*)exe + 0x2DE0;
+    if (IsBadReadPtr(orig, 14)) {
+        n = wsprintfA(b, "[foundry] mesh hook: site unreadable, skipped\r\n");
+        flog(b, n);
+        return;
+    }
+    if (orig[0] == 0xE9) {
+        n = wsprintfA(b, "[foundry] mesh hook: already hooked, skipped\r\n");
+        flog(b, n);
+        return;
+    }
+    for (i = 0; i < 14; i++) {
+        if (orig[i] != want14[i]) {
+            n = wsprintfA(b, "[foundry] mesh hook: prologue mismatch, skipped\r\n");
+            flog(b, n);
+            return;
+        }
+    }
+    g_meshTramp = (unsigned char*)VirtualAlloc(NULL, 24, MEM_COMMIT | MEM_RESERVE,
+        PAGE_EXECUTE_READWRITE);
+    if (!g_meshTramp) {
+        n = wsprintfA(b, "[foundry] mesh hook: no tramp memory, skipped\r\n");
+        flog(b, n);
+        return;
+    }
+    nc_memcpy(g_meshTramp, orig, 14);
+    g_meshTramp[14] = 0xE9;
+    *(DWORD*)(g_meshTramp + 15) =
+        (DWORD)((unsigned char*)exe + 0x2DE0 + 14) - (DWORD)(g_meshTramp + 19);
+    if (!VirtualProtect(orig, 14, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        VirtualFree(g_meshTramp, 0, MEM_RELEASE);
+        g_meshTramp = NULL;
+        n = wsprintfA(b, "[foundry] mesh hook: unprotect failed, skipped\r\n");
+        flog(b, n);
+        return;
+    }
+    orig[0] = 0xE9;
+    *(DWORD*)(orig + 1) = (DWORD)&Hook_FoundryMesh - ((DWORD)orig + 5);
+    for (i = 5; i < 14; i++) orig[i] = 0x90;
+    VirtualProtect(orig, 14, oldProtect, &oldProtect);
+    FlushInstructionCache(GetCurrentProcess(), orig, 14);
+    g_meshTrampPtr = g_meshTramp;
+    n = wsprintfA(b, "[foundry] mesh hook installed at Ball_Render+0\r\n");
+    flog(b, n);
+}
+
 /* Spawn via the loader's own CreateBadBall (slot 42): native lifecycle.
  * Adopt the new ball by proximity scan (nearest untagged-by-us badball
  * near the spawn point), stamp tag + HOME + look. */
@@ -528,6 +674,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     g_api = modApi;
     dll_dir_plus(g_logPath, sizeof(g_logPath), "foundry.log");
     flog("[foundry] INIT log=foundry.log balls/*.ball next to DLL\r\n", 57);
+    InstallFoundryMeshHook();  /* verify-or-skip; the per-draw mesh gate */
 }
 
 static void __thiscall game_update_impl(void*) {

@@ -15,6 +15,11 @@ Shipped bodies: `8ball` (classic size, always chases natively), `cold`
   `spin` go straight into the loader's `CreateBadBall` (huge range =
   always comes at you, 0 = sits).
 - look: `tint_*` diffuse + `emi_*` emission (`emi_on=1` arms it).
+- `mesh=`: body borrowed from the native shelf — `8ball` (default),
+  `funball`, `bell`, `dizzy`, `mousetrap`. The foundry installs its own
+  per-draw gate (HB+ gives mods no per-ball-draw callback): each draw
+  parks the type's mesh for that one ball and restores after. Bell is
+  the proven borrow, the rest ride the same path.
 - `tag=`: hex stamp for the compat marker, empty = auto from the pool
   `0x40,0x20,0x10,0x08,0x80`. A brain mod pins the same tag.
 

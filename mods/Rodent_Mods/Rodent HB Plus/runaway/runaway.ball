@@ -14,4 +14,5 @@ emi_r=0.2
 emi_g=0.6
 emi_b=0.2
 emi_on=1
+mesh=8ball
 tag=0x80
