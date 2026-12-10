@@ -6,15 +6,17 @@
  * owns spawning and looks while this DLL only hands over the body
  * definition plus the tick function.
  *
- * Behavior:
- * - Native chase AI underneath (chase range huge so it always comes).
- * - Touch (dist < r1+r2+4, edge-triggered, 60-tick no-retouch so the
- *   freeze can't softlock you): bus temp.chill=1 + temp.freeze=2, and the
- *   CHASE range saved to 0 so it retreats to HOME. Restored on thaw.
+ * Behavior (8-ball states: patrol / chase / return):
+ * - Patrol: circles HOME at SPIN_CIRCLE (45); chase trigger 300.
+ * - Chase: hamster within 300 and cooldown expired -> CHASE huge,
+ *   relentless until contact.
+ * - Return: on touch (dist < r1+r2+4): bus temp.chill=1 + temp.freeze=2,
+ *   CHASE back to 0 (circles again), 2s cooldown before retrigger.
  * - Aura: within 200u, bus temp.cool = 1-dist/200 per ball (single 0 on
  *   exit so it never stomps other drivers).
  * - Speed cap 45 (~0.75x a normal badball): order-safe trim, never
- *   compounds.
+ *   compounds. (SUSPECT: trims +0x17C accel/steering scratch, not
+ *   velocity — likely no-ops; needs a diag run to confirm.)
  *
  * Registration runs in init AND retries in game_update: mod init order
  * isn't guaranteed, so the first one to load just retries until the
@@ -48,6 +50,7 @@
 
 #define BB_HOME_I               0x318
 #define BB_CHASE_I              0x31B
+#define BB_SPIN_I               0x31F
 #define BB_GATE_I               0x31D
 
 #define BADBALL_VTABLE          0x4CF3A0
@@ -56,9 +59,11 @@
 #define COLD_MAXSPEED           45.0f
 #define AURA_RADIUS             200.0f
 #define TOUCH_PAD               4.0f
-#define RETOUCH_COOLDOWN        60
 #define FREEZE_SECS             2.0f
-#define FREEZE_TICKS            120
+#define CHASE_TRIGGER           300.0f
+#define SPIN_CIRCLE             45.0f
+#define CHASE_HUGE              4000000.0f
+#define COOLDOWN_TICKS          120
 
 static void* g_api = NULL;
 static hbus_t* g_bus = NULL;
@@ -67,12 +72,13 @@ static int g_registered = 0;
 static char g_logPath[260];
 
 /* per-ball cold state, keyed by ball pointer */
+#define COLD_PATROL 0
+#define COLD_CHASE  1
 typedef struct {
     int ball;
-    int freezeLeft;
-    int savedChase;
-    int hasSaved;
-    int noTouchUntil;
+    int state;          /* PATROL=circle home, CHASE=relentless */
+    int cooldownUntil;  /* patrol-only window: tick when chase may retrigger */
+    int tuned;          /* SPIN + TRIGGER written once at birth */
     int coolActive;   /* we currently hold temp.cool for this ball */
 } cold_t;
 static cold_t g_colds[COLD_MAX];
@@ -147,9 +153,9 @@ static cold_t* cold_slot(int ball) {
     }
     if (free_i >= 0) {
         g_colds[free_i].ball = ball;
-        g_colds[free_i].freezeLeft = 0;
-        g_colds[free_i].hasSaved = 0;
-        g_colds[free_i].noTouchUntil = 0;
+        g_colds[free_i].state = COLD_PATROL;
+        g_colds[free_i].cooldownUntil = 0;
+        g_colds[free_i].tuned = 0;
         g_colds[free_i].coolActive = 0;
         return &g_colds[free_i];
     }
@@ -163,9 +169,9 @@ static void cold_clear(void) {
         if (g_colds[i].ball && g_colds[i].coolActive && g_bus)
             hbus_set(g_bus, "temp.cool", 0.0f);
         g_colds[i].ball = 0;
-        g_colds[i].freezeLeft = 0;
-        g_colds[i].hasSaved = 0;
-        g_colds[i].noTouchUntil = 0;
+        g_colds[i].state = COLD_PATROL;
+        g_colds[i].cooldownUntil = 0;
+        g_colds[i].tuned = 0;
         g_colds[i].coolActive = 0;
     }
     g_lastTick = -1;
@@ -204,7 +210,7 @@ static float ball_radius(int bb) {
     return r;
 }
 
-/* ---- the brain: chill/freeze touch, cool aura, 45 speed cap ---- */
+/* ---- the brain: patrol / chase / return, cool aura, 45 speed cap ---- */
 static void __cdecl cold_tick(foundry_ctx_t* c) {
     int bb, player, tick;
     float d;
@@ -221,6 +227,19 @@ static void __cdecl cold_tick(foundry_ctx_t* c) {
     g_lastTick = tick;
     st = cold_slot(bb);
     if (!st) return;
+    b = (int*)bb;
+
+    /* One-time tune: circle distance + chase trigger (foundry spawns huge/0). */
+    if (!st->tuned) {
+        float sp = SPIN_CIRCLE, tg = CHASE_TRIGGER;
+        if (!IsBadReadPtr((void*)(bb + BB_SPIN_I * 4), 4))
+            nc_memcpy(&b[BB_SPIN_I], &sp, 4);
+        if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4))
+            nc_memcpy(&b[BB_CHASE_I], &tg, 4);
+        st->tuned = 1;
+        st->state = COLD_PATROL;
+        st->cooldownUntil = 0;
+    }
 
     d = ball_dist(bb, player);
 
@@ -235,36 +254,39 @@ static void __cdecl cold_tick(foundry_ctx_t* c) {
         }
     }
 
-    /* Freeze countdown we own (temp_mod mirrors it on the bus). */
-    if (st->freezeLeft > 0) {
-        st->freezeLeft--;
-        if (st->freezeLeft == 0 && st->hasSaved) {
-            b = (int*)bb;
-            if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
-                b[BB_CHASE_I] = st->savedChase;
-                log1("THAW chase restored", bb & 0xFFFF);
+    /* 8-ball states: patrol circles, chase is relentless, touch returns. */
+    if (st->state == COLD_PATROL) {
+        if (tick < st->cooldownUntil) {
+            /* cooling down: keep circling, trigger locked out (CHASE is 0) */
+        } else {
+            /* re-arm the trigger once (touch parked it at 0) */
+            if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)
+                && b[BB_CHASE_I] == 0) {
+                float tg = CHASE_TRIGGER;
+                nc_memcpy(&b[BB_CHASE_I], &tg, 4);
             }
-            st->hasSaved = 0;
-            st->noTouchUntil = tick + RETOUCH_COOLDOWN;
+            if (d < CHASE_TRIGGER) {
+                float huge = CHASE_HUGE;
+                if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4))
+                    nc_memcpy(&b[BB_CHASE_I], &huge, 4);
+                st->state = COLD_CHASE;
+                log1("CHASE relentless", bb & 0xFFFF);
+            }
         }
-    }
-
-    /* Touch edge: freeze + max chill + stop chasing. */
-    if (st->freezeLeft == 0 && tick >= st->noTouchUntil) {
+    } else {
+        /* CHASE: closing until contact, then back to circling. */
         float rr = ball_radius(bb) + ball_radius(player) + TOUCH_PAD;
         if (d < rr) {
-            b = (int*)bb;
+            float z = 0.0f;
             if (g_bus) {
                 hbus_set(g_bus, "temp.chill", 1.0f);
                 hbus_set(g_bus, "temp.freeze", FREEZE_SECS);
             }
-            if (!st->hasSaved && !IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4)) {
-                st->savedChase = b[BB_CHASE_I];
-                b[BB_CHASE_I] = 0;
-                st->hasSaved = 1;
-            }
-            st->freezeLeft = FREEZE_TICKS;
-            log1("TOUCH freeze+retreat", bb & 0xFFFF);
+            if (!IsBadReadPtr((void*)(bb + BB_CHASE_I * 4), 4))
+                nc_memcpy(&b[BB_CHASE_I], &z, 4);
+            st->state = COLD_PATROL;
+            st->cooldownUntil = tick + COOLDOWN_TICKS;
+            log1("TOUCH return+cooldown", bb & 0xFFFF);
         }
     }
 
@@ -363,9 +385,9 @@ static void __thiscall game_update_impl(void*) {
             if (g_colds[i].coolActive && g_bus)
                 hbus_set(g_bus, "temp.cool", 0.0f);
             g_colds[i].ball = 0;
-            g_colds[i].freezeLeft = 0;
-            g_colds[i].hasSaved = 0;
-            g_colds[i].noTouchUntil = 0;
+            g_colds[i].state = COLD_PATROL;
+            g_colds[i].cooldownUntil = 0;
+            g_colds[i].tuned = 0;
             g_colds[i].coolActive = 0;
         }
     }
