@@ -1,7 +1,7 @@
 /*
  * coldball.cpp — a foundry brain: the coldball (HB+ MinGW, single file).
  *
- * Same S1 name (COLDBALL, COLDBALL1..), same body (size 26, chase/home
+ * Same S1 name (COLDBALL, COLDBALL1..), same body (size 35, chase/home
  * huge, ice tint + cold-blue emission), same behavior — but the foundry
  * owns spawning and looks while this DLL only hands over the body
  * definition plus the tick function.
@@ -198,9 +198,9 @@ static float ball_dist(int a, int b) {
 
 static float ball_radius(int bb) {
     float r;
-    if (!valid_ptr(bb) || IsBadReadPtr((void*)(bb + BALL_RADIUS), 4)) return 26.0f;
+    if (!valid_ptr(bb) || IsBadReadPtr((void*)(bb + BALL_RADIUS), 4)) return 35.0f;
     r = *(float*)(bb + BALL_RADIUS);
-    if (r != r || r < 1.0f || r > 200.0f) return 26.0f;
+    if (r != r || r < 1.0f || r > 200.0f) return 35.0f;
     return r;
 }
 
@@ -303,7 +303,7 @@ static void try_register(void) {
         bd.name[0]='C'; bd.name[1]='O'; bd.name[2]='L'; bd.name[3]='D';
         bd.name[4]='B'; bd.name[5]='A'; bd.name[6]='L'; bd.name[7]='L';
         bd.name[8]=0;
-        bd.radius = 26.0f;
+        bd.radius = 35.0f;
         bd.tint[0]=0.70f; bd.tint[1]=0.85f; bd.tint[2]=1.00f;
         bd.emi[0]=0.60f; bd.emi[1]=0.85f; bd.emi[2]=1.00f;
         bd.emi_on = 1;
