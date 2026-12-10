@@ -5,8 +5,8 @@ look) plus optionally a brain (whatever it does). Add S1 ref points
 with the ball's name (`NAME`, `NAME1`..`NAME9`) to any level and each
 one spawns that ball.
 
-Shipped balls: `stock` (8BALL / FIREBALL / GLASSBALL, native behavior),
-`runaway` (flees you), `coldball` (chill / freeze / cool aura).
+Shipped balls: `runaway` (flees you), `coldball` (chill / freeze /
+cool aura). Every ball is its own DLL.
 
 ## The body
 
