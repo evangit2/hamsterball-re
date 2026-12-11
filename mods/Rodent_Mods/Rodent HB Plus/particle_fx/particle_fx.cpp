@@ -28,6 +28,7 @@
 #define APP_PTR_VAL             0x005341E0
 #define APP_PROFILE_PTR         0x220
 #define APP_QUIT_FLAG           0x159
+#define APP_LOADER_OFF          0x22C
 
 #define PROFILE_BOARD_PTR       0x0C
 
@@ -62,7 +63,40 @@ static float spread_cl(float s);
 static void bb_clear(void);
 static void bb_sim(void);
 static void emit_tick(void);
+static void emit3_tick(void);
+static void m3_sim(void);
+static void m3_clear(void);
+static void m3_draw_all(int app);
 static void* fx_load_texture(int app, const char* path, void** out);
+
+/* 3D mesh particles (v4): native mesh draw, custom .MESH files */
+#define FX_M3_MAX 64
+typedef struct {
+    int live;
+    float x, y, z;
+    float vx, vy, vz;
+    float grav;
+    float life;
+    float maxlife;
+    float size;
+    float up;
+    int emit;      /* 0 = one-shot, else emitter id */
+    int mesh;      /* mesh id */
+} m3_t;
+static m3_t g_m3[FX_M3_MAX];
+
+typedef struct meshnode_s {
+    void* mesh;
+    char file[64];
+    int id;
+    struct meshnode_s* next;
+} meshnode_t;
+static meshnode_t* g_meshHead = 0;
+static int g_meshNextId = 1;
+static meshnode_t* mesh_find(int id);
+static int m3_spawn(float x, float y, float z, float vx, float vy, float vz,
+                    float grav, float life, float size, float up,
+                    int emit, int mesh);
 static int bb_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size,
                     float cr, float cg, float cb, int emit, void* tex);
@@ -263,6 +297,8 @@ static void __thiscall game_update_impl(void*) {
     g_used = 0;  /* per-tick spawn budget */
     bb_sim();
     emit_tick();
+    m3_sim();
+    emit3_tick();
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}
@@ -272,7 +308,8 @@ static void __thiscall render_apply_impl(void*, void* this_ptr, float* viewMatri
     (void)this_ptr; (void)viewMatrix;
     if (!g_api || !g_ctorOk) return;
     for (i = 0; i < FX_BB_MAX; i++) if (g_bb[i].live) { any = 1; break; }
-    if (!any) return;  /* zero D3D touch when no billboards live */
+    for (i = 0; i < FX_M3_MAX; i++) if (g_m3[i].live) { any |= 2; break; }
+    if (!any) return;  /* zero D3D touch when no particles live */
     app = get_app_raw();
     if (!app) return;
     if (IsBadReadPtr((void*)(app + APP_QUIT_FLAG), 1)) return;
@@ -281,7 +318,8 @@ static void __thiscall render_apply_impl(void*, void* this_ptr, float* viewMatri
     if (!board || board != g_lastBoard) return;
     if (IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG), 1)) return;
     if (*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG))) return;
-    fx_draw_billboards(app);
+    if (any & 2) m3_draw_all(app);  /* world-space meshes first */
+    if (any & 1) fx_draw_billboards(app);
 }
 static void __thiscall button_toggle_impl(void*, const char*, bool) {}
 static void __thiscall slider_change_impl(void*, const char*, const char*) {}
@@ -289,8 +327,8 @@ static void __thiscall cycle_change_impl(void*, const char*, const char*) {}
 static void __thiscall event_collide_impl(void*, void*, char*) {}
 static void __thiscall text_render_impl(void*) {}
 static void __thiscall ball_bump_impl(void*, void*, void*) {}
-static void __thiscall scene_end_impl(void*) { g_lastBoard = 0; bb_clear(); }
-static void __thiscall level_start_impl(void*) { g_lastBoard = 0; bb_clear(); }
+static void __thiscall scene_end_impl(void*) { g_lastBoard = 0; bb_clear(); m3_clear(); }
+static void __thiscall level_start_impl(void*) { g_lastBoard = 0; bb_clear(); m3_clear(); }
 
 static void* g_vtable[17] = {
     (void*)fx_dtor,            // [0]
@@ -320,6 +358,40 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
     return (HamsterballAPI*)obj;
 }
 
+#define TIMER_INIT_ADDR   0x00457AD0  /* thiscall(timer), zeroes+1.0s, RET */
+#define TIMER_CLEAN_ADDR  0x00457A40  /* thiscall(timer), vtable only, RET */
+#define GFX_POS_ADDR      0x00457B50  /* (ECX=out, x,y,z), RET 0xC */
+#define TIMER_VT          0x004CF338
+#define TIMER_VT_POSE     0x18        /* slot6 = scale pose */
+#define TIMER_VT_POSE_EXPECT 0x00457B80
+#define MESH_VT_DRAW      0x1C        /* slot7 = draw */
+#define LOADER_VT_MESH    0x4C        /* mesh loader slot */
+#define FX_NATIVE_SCALE   0.35f
+#define FX_M3_MAX         64
+
+typedef void (__thiscall *timer_init_t)(void* timer);
+typedef void (__thiscall *timer_clean_t)(void* timer);
+typedef void (__thiscall *pose3_t)(void* out, float x, float y, float z);
+typedef void (__thiscall *mesh_draw_t)(void* mesh, void* matrix, int zero);
+
+typedef struct {
+    int live;
+    int lastBoard;
+    int mesh;
+    int max, life, every, count;
+    float x, y, z;
+    int follow;
+    float spread, up, size;
+    float vx, vy, vz, grav;
+    int tick;
+} fxemit3_t;
+typedef struct emit3node_s {
+    fxemit3_t d;
+    int id;
+    struct emit3node_s* next;
+} emit3node_t;
+static emit3node_t* g_emit3Head = 0;
+
 /* ---- emitters: named, parameterized, mod-driven sources ----
  * Heap-linked, unlimited: each brain holds its own id, no slot budget. */
 typedef struct {
@@ -343,6 +415,127 @@ typedef struct emitnode_s {
 static emitnode_t* g_emitHead = 0;
 static int g_emitNextId = 1;
 
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn3D(const fx_req3d_t* r) {
+    int k, made = 0, n, board;
+    float x, y, z;
+    if (!r || IsBadReadPtr((void*)r, sizeof(*r))) return 0;
+    if (!g_ctorOk) return 0;
+    if (!mesh_find(r->mesh)) return 0;
+    board = g_lastBoard;
+    if (!valid_ptr(board) || IsBadReadPtr((void*)board, 0x900)) return 0;
+    if (*(char*)(board + BOARD_PAUSED_FLAG)) return 0;
+    if (g_used >= FX_TICK_BUDGET) return 0;
+    n = r->count;
+    if (n < 1 || n > FX_MAX_PER_CALL) return 0;
+    for (k = 0; k < n; k++) {
+        if (g_used >= FX_TICK_BUDGET) break;
+        x = r->x + spread_cl(r->spread) * frand2();
+        y = r->y;
+        z = r->z + spread_cl(r->spread) * frand2();
+        if (x != x || y != y || z != z) continue;
+        made += m3_spawn(x, y, z, r->vx, r->vy, r->vz, r->grav,
+                         r->life, r->size, r->up, 0, r->mesh);
+    }
+    if (made) {
+        g_used += made;
+        g_spawned += made;
+    }
+    return made;
+}
+
+static emit3node_t* emit3_find(int id) {
+    emit3node_t* n;
+    if (id < 1) return 0;
+    for (n = g_emit3Head; n; n = n->next)
+        if (n->id == id && n->d.live) return n;
+    return 0;
+}
+
+static int emit3_live_count(emit3node_t* n) {
+    int i, c = 0;
+    for (i = 0; i < FX_M3_MAX; i++)
+        if (g_m3[i].live && g_m3[i].emit == n->id)
+            c++;
+    return c;
+}
+
+static void emit3_tick(void) {
+    emit3node_t* n;
+    for (n = g_emit3Head; n; n = n->next) {
+        fxemit3_t* e = &n->d;
+        float sx, sy, sz;
+        int k, room, live;
+        if (!e->live || e->lastBoard != g_lastBoard) continue;
+        if (e->follow) {
+            int b = e->follow;
+            if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0x200)) continue;
+            if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
+            sx = *(float*)(b + BALL_POS_X);
+            sy = *(float*)(b + BALL_POS_Y);
+            sz = *(float*)(b + BALL_POS_Z);
+        } else {
+            sx = e->x; sy = e->y; sz = e->z;
+        }
+        if (sx != sx || sy != sy || sz != sz) continue;
+        if (--e->tick > 0) continue;
+        e->tick = e->every;
+        live = emit3_live_count(n);
+        room = e->count;
+        if (room > e->max - live) room = e->max - live;
+        if (g_used >= FX_TICK_BUDGET) continue;
+        if (room > FX_TICK_BUDGET - g_used) room = FX_TICK_BUDGET - g_used;
+        for (k = 0; k < room; k++) {
+            float x = sx + spread_cl(e->spread) * frand2();
+            float y = sy;
+            float z = sz + spread_cl(e->spread) * frand2();
+            if (x != x || y != y || z != z) continue;
+            if (m3_spawn(x, y, z, e->vx, e->vy, e->vz, e->grav,
+                         (float)e->life, e->size, e->up, n->id, e->mesh)) {
+                g_used++;
+                g_spawned++;
+            }
+        }
+    }
+}
+
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter3D(const fx_emitter3d_t* e) {
+    emit3node_t* n;
+    if (!e || IsBadReadPtr((void*)e, sizeof(*e))) return 0;
+    if (!g_ctorOk) return 0;
+    if (!mesh_find(e->mesh)) return 0;
+    if (e->max < 1 || e->max > 64) return 0;
+    if (e->life < 1 || e->life > 600) return 0;
+    if (e->every < 1 || e->every > 600) return 0;
+    if (e->count < 1 || e->count > 16) return 0;
+    for (n = g_emit3Head; n; n = n->next) {
+        if (!n->d.live) break;
+    }
+    if (!n) {
+        n = (emit3node_t*)g_op_new(sizeof(emit3node_t));
+        if (!n || IsBadReadPtr((void*)n, sizeof(emit3node_t))) return 0;
+        n->next = g_emit3Head;
+        g_emit3Head = n;
+    }
+    {
+        fxemit3_t* e2 = &n->d;
+        e2->live = 1;
+        e2->lastBoard = g_lastBoard;
+        e2->mesh = e->mesh;
+        e2->max = e->max; e2->life = e->life;
+        e2->every = e->every; e2->count = e->count;
+        e2->x = e->x; e2->y = e->y; e2->z = e->z;
+        e2->follow = e->follow;
+        e2->spread = spread_cl(e->spread);
+        e2->up = (e->up != e->up) ? 0.0f : e->up;
+        e2->size = e->size;
+        if (e2->size != e2->size || e2->size <= 0.0f) e2->size = FX_NATIVE_SCALE;
+        e2->vx = e->vx; e2->vy = e->vy; e2->vz = e->vz;
+        e2->grav = (e->grav != e->grav) ? 0.0f : e->grav;
+        e2->tick = 0;
+    }
+    n->id = g_emitNextId++;
+    return n->id;
+}
 static emitnode_t* emit_find(int id) {
     emitnode_t* n;
     if (id < 1) return 0;
@@ -400,7 +593,7 @@ static void emit_tick(void) {
 }
 
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Version(void) {
-    return 3;
+    return 4;
 }
 
 /* Fire-and-forget puff. Returns bubbles spawned (0 = gated/failed).
@@ -530,7 +723,17 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter
 /* Retarget + re-arm. Clears follow (fixed source from here on). */
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Move(int id, float x, float y, float z) {
     emitnode_t* n = emit_find(id);
-    if (!n) return 0;
+    if (!n) {
+        emit3node_t* n3;
+        for (n3 = g_emit3Head; n3; n3 = n3->next)
+            if (n3->id == id && n3->d.live) break;
+        if (!n3) return 0;
+        if (x != x || y != y || z != z) return 0;
+        n3->d.x = x; n3->d.y = y; n3->d.z = z;
+        n3->d.follow = 0;
+        n3->d.lastBoard = g_lastBoard;
+        return 1;
+    }
     if (x != x || y != y || z != z) return 0;
     n->d.x = x; n->d.y = y; n->d.z = z;
     n->d.follow = 0;
@@ -540,10 +743,193 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Move(int id, float x, fl
 
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Kill(int id) {
     emitnode_t* n = emit_find(id);
-    if (!n) return 0;
+    if (!n) {
+        emit3node_t* n3;
+        for (n3 = g_emit3Head; n3; n3 = n3->next)
+            if (n3->id == id && n3->d.live) break;
+        if (!n3) return 0;
+        n3->d.live = 0;
+        flogline("emitter killed");
+        return 1;
+    }
     n->d.live = 0;
     flogline("emitter killed");
     return 1;
+}
+
+/* ---- 3D mesh particles: mesh registry + pool + native draw ---- */
+static meshnode_t* mesh_find(int id) {
+    meshnode_t* n;
+    if (id < 1) return 0;
+    for (n = g_meshHead; n; n = n->next)
+        if (n->id == id && n->mesh) return n;
+    return 0;
+}
+
+static void* mesh_load_game(int app, const char* path) {
+    int obj, vt;
+    void* out = 0;
+    typedef void* (__thiscall *meshload_t)(void* obj, const char* path, void** out);
+    meshload_t fn;
+    if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_LOADER_OFF), 4))
+        return 0;
+    obj = *(int*)(app + APP_LOADER_OFF);
+    if (!valid_ptr(obj) || IsBadReadPtr((void*)obj, 4)) return 0;
+    vt = *(int*)obj;
+    if (!valid_ptr(vt) || IsBadReadPtr((void*)(vt + LOADER_VT_MESH), 4)) return 0;
+    fn = (meshload_t)(*(int*)(vt + LOADER_VT_MESH));
+    if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
+    fn((void*)obj, path, &out);
+    if (!out || IsBadReadPtr(out, 16)) return 0;
+    return out;
+}
+
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
+    int i, app;
+    char path[64];
+    void* mesh;
+    meshnode_t* n;
+    if (!file || IsBadReadPtr((void*)file, 1)) return 0;
+    if (!g_ctorOk) return 0;
+    for (i = 0; i < 64; i++) {
+        if (IsBadReadPtr((void*)(file + i), 1)) return 0;
+        path[i] = file[i];
+        if (!file[i]) break;
+    }
+    if (i == 0 || i >= 64) return 0;
+    app = get_app_raw();
+    if (!app) return 0;
+    mesh = mesh_load_game(app, path);
+    if (!mesh) {
+        flogline("mesh load failed");
+        return 0;
+    }
+    n = (meshnode_t*)g_op_new(sizeof(meshnode_t));
+    if (!n || IsBadReadPtr((void*)n, sizeof(meshnode_t))) return 0;
+    n->mesh = mesh;
+    for (i = 0; i < 64; i++) {
+        n->file[i] = path[i];
+        if (!path[i]) break;
+    }
+    n->id = g_meshNextId++;
+    n->next = g_meshHead;
+    g_meshHead = n;
+    return n->id;
+}
+
+static int m3_spawn(float x, float y, float z, float vx, float vy, float vz,
+                    float grav, float life, float size, float up,
+                    int emit, int mesh) {
+    int i;
+    if (!mesh_find(mesh)) return 0;
+    for (i = 0; i < FX_M3_MAX; i++) {
+        if (!g_m3[i].live) {
+            m3_t* b = &g_m3[i];
+            b->live = 1;
+            b->x = x; b->y = y; b->z = z;
+            b->vx = vx; b->vy = vy; b->vz = vz;
+            b->grav = grav;
+            if (life != life || life <= 0.0f) life = 60.0f;
+            if (life > 600.0f) life = 600.0f;
+            b->life = life; b->maxlife = life;
+            if (size != size || size <= 0.0f) size = FX_NATIVE_SCALE;
+            b->size = size;
+            b->up = (up != up) ? 0.0f : up;
+            b->emit = emit;
+            b->mesh = mesh;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void m3_sim(void) {
+    int i;
+    for (i = 0; i < FX_M3_MAX; i++) {
+        m3_t* b = &g_m3[i];
+        if (!b->live) continue;
+        b->vy -= b->grav;
+        b->x += b->vx; b->y += b->vy; b->z += b->vz;
+        b->life -= 1.0f;
+        if (b->life <= 0.0f) b->live = 0;
+    }
+}
+
+static void m3_clear(void) {
+    int i;
+    for (i = 0; i < FX_M3_MAX; i++) g_m3[i].live = 0;
+}
+
+/* one native-drawn mesh puff. buf mirrors the render's stack frame:
+ * timer at +0 (68B init), scale-pose out +4, world-pose out +8,
+ * draw matrix +4. All fns validated per frame by the caller. */
+static void m3_draw_one(m3_t* b, void* mesh,
+                        timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
+                        mesh_draw_t pDraw, timer_clean_t pClean) {
+    int buf[24];
+    void* timer = (void*)buf;
+    int i;
+    for (i = 0; i < 24; i++) buf[i] = 0;
+    pInit(timer);
+    pPoseA(timer, b->size, b->size, b->size);
+    pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
+    pDraw(mesh, (void*)((char*)timer + 4), 0);
+    pClean(timer);
+}
+
+static int m3_drawnLog = 0;
+
+static void m3_draw_all(int app) {
+    int i, drew = 0;
+    int tvt;
+    timer_init_t pInit;
+    timer_clean_t pClean;
+    pose3_t pPoseA, pPoseB;
+    mesh_draw_t pDraw;
+    void* mesh;
+    int mvt;
+    meshnode_t* mn;
+    if (!valid_ptr(TIMER_INIT_ADDR)
+        || IsBadReadPtr((void*)TIMER_INIT_ADDR, 16)) return;
+    if (!valid_ptr(TIMER_CLEAN_ADDR)
+        || IsBadReadPtr((void*)TIMER_CLEAN_ADDR, 16)) return;
+    if (!valid_ptr(GFX_POS_ADDR)
+        || IsBadReadPtr((void*)GFX_POS_ADDR, 16)) return;
+    pInit = (timer_init_t)TIMER_INIT_ADDR;
+    pClean = (timer_clean_t)TIMER_CLEAN_ADDR;
+    pPoseB = (pose3_t)GFX_POS_ADDR;
+    /* resolve scale-pose + draw from live vtables every frame */
+    {
+        int probe[24];
+        int k;
+        for (k = 0; k < 24; k++) probe[k] = 0;
+        pInit((void*)probe);
+        tvt = probe[0];
+        pClean((void*)probe);
+    }
+    if (tvt != TIMER_VT || IsBadReadPtr((void*)(tvt + TIMER_VT_POSE), 4))
+        return;
+    pPoseA = (pose3_t)(*(int*)(tvt + TIMER_VT_POSE));
+    if (!pPoseA || IsBadReadPtr((void*)pPoseA, 16)) return;
+    for (i = 0; i < FX_M3_MAX; i++) {
+        m3_t* b = &g_m3[i];
+        if (!b->live) continue;
+        mn = mesh_find(b->mesh);
+        if (!mn) { b->live = 0; continue; }
+        mesh = mn->mesh;
+        if (!valid_ptr((int)mesh) || IsBadReadPtr(mesh, 4)) { b->live = 0; continue; }
+        mvt = *(int*)mesh;
+        if (!valid_ptr(mvt)
+            || IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) continue;
+        pDraw = (mesh_draw_t)(*(int*)(mvt + MESH_VT_DRAW));
+        if (!pDraw || IsBadReadPtr((void*)pDraw, 16)) continue;
+        m3_draw_one(b, mesh, pInit, pPoseA, pPoseB, pDraw, pClean);
+        drew++;
+    }
+    if (drew && !m3_drawnLog) {
+        m3_drawnLog = 1;
+        flogline("3D mesh draws live");
+    }
 }
 
 /* ---- billboard renderer (screen-space TLVERTEX quads) ----
@@ -605,6 +991,7 @@ typedef HRESULT (__stdcall *pfn_settex_t)(void*, unsigned, void*);
 /* ---- texture loader: game's own (obj = [App+0x22C], vtable slot 0x58) ---- */
 #define APP_LOADER_OFF  0x22C
 #define LOADER_VT_LOAD  0x58
+#define LOADER_VT_MESH  0x4C
 typedef void* (__thiscall *texload_t)(void* obj, const char* path, void** out);
 
 static void* fx_load_texture(int app, const char* path, void** out) {

@@ -73,4 +73,29 @@ typedef int (__cdecl *fx_emit_fn)(const fx_emitter_t* e);
 typedef int (__cdecl *fx_move_fn)(int id, float x, float y, float z);
 typedef int (__cdecl *fx_kill_fn)(int id);
 
+/* ---- 3D mesh particles (v4): native mesh draw, custom .MESH files ---- */
+typedef struct {
+    int count;       /* 1..16 per call */
+    float x, y, z;
+    float spread;    /* XZ scatter */
+    float up;        /* height added (TarBubble.MESH needs -60 to match native) */
+    float life;      /* ticks (<=0/NaN = 60) */
+    float size;      /* scale knob, 0.35 = native (<=0/NaN = 0.35) */
+    float vx, vy, vz, grav;
+    int mesh;        /* mesh id from ParticleFX_Mesh */
+} fx_req3d_t;
+
+typedef struct {
+    int max, life, every, count;
+    float x, y, z;
+    int follow;
+    float spread, up, size;
+    float vx, vy, vz, grav;
+    int mesh;
+} fx_emitter3d_t;
+
+typedef int (__cdecl *fx_mesh_fn)(const char* file);
+typedef int (__cdecl *fx_spawn3d_fn)(const fx_req3d_t* r);
+typedef int (__cdecl *fx_emit3d_fn)(const fx_emitter3d_t* e);
+
 #endif /* PARTICLE_FX_API_H */

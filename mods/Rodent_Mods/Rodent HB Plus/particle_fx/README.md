@@ -1,7 +1,8 @@
-# ParticleFX (HB+ v3)
+# ParticleFX (HB+ v4)
 
-Two primitives, one call. Plus a named emitter service for ongoing
-effects. Brains choreograph, this mod spawns and draws.
+Two primitives, one call. Plus named emitter services for ongoing
+effects — one for 2D sprites, one for 3D meshes.
+Brains choreograph, this mod spawns and draws.
 
 ## API (see `particle_fx_api.h`)
 
@@ -64,6 +65,26 @@ Emitters pause across board changes until `Move`d — no stale sources.
 One-shot `Spawn` still works for bursts; emitters own the ongoing ones.
 Emitter ids are heap nodes with no cap — every brain holds its own id.
 
+## 3D mesh particles (`ParticleFX_Mesh` / `Spawn3D` / `Emitter3D`, v4)
+
+```c
+int mid = ParticleFX_Mesh("Meshes\\shard");  // >=1, 0 = failed
+fx_req3d_t r3 = { 8, x, y, z, 20.0f, 0.0f, 45, 0.35f,
+                  0, 0, 0, 0.2f, mid };
+ParticleFX_Spawn3D(&r3);
+fx_emitter3d_t e3 = { 24, 45, 3, 2, x, y, z, ballPtr,
+                      18.0f, 0.0f, 0.35f, 0, 0, 0, 0.2f, mid };
+int id3 = ParticleFX_Emitter3D(&e3);  // Move/Kill shared with 2D ids
+```
+
+`Mesh` loads a `Meshes\` file once through the game's mesh loader
+(slot `*0x4C`, same path as `TarBubble.MESH`). Each live puff is drawn
+with the native bubble sequence (`Timer_Init` → scale pose → world pose
+→ mesh draw → cleanup, resolved from live vtables every frame).
+`size` is the scale knob (`0.35` = native look); `up` shifts the mesh
+pivot (`TarBubble.MESH` needs `-60` to match native anchoring).
+No custom D3D — zero new render code, just native calls.
+
 ## Install
 
 HB+ v3 loader, `Mods/` folder: `particle_fx.dll` next to the brain DLLs.
@@ -82,5 +103,5 @@ Reboot after adding. Log: `particle_fx.log` next to the DLL.
   Only TLVERTEX + blend states are touched; all restore to game defaults
   after (no `GetRenderState` — that slot faults). Zero D3D touch unless
   billboards are live.
-- Version gate: `ParticleFX_Version` = 3 (v1 bubbles only, v2 billboards).
+- Version gate: `ParticleFX_Version` = 4 (v3 emitters, v2 billboards).
 - No HamsterBus: direct exports.
