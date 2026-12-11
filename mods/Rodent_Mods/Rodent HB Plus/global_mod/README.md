@@ -14,8 +14,10 @@ marked `GM_HBPLUS` / `HB+`.
   Names the native dispatcher owns itself (DCE-16: E:JUMP, E:LIMIT,
   E:ACTION, E:BREAK, E:TRAJECTORY, E:NODIZZY, E:SAFESWITCH, N:BRIDGE,
   N:SWIRL, N:TARPIT, N:WATER, N:WATERWHEEL, N:WHEELEMBED, N:SECRET,
-  N:UNLOCKSECRET, N:NOCONTROL) are deliberately absent — native runs
-  those, the port stays out of the way.
+  N:UNLOCKSECRET, N:NOCONTROL) are deliberately absent from touch-rewire
+  — native runs those touches, the port stays out of the way. Creation /
+  animation for BRIDGE / WATERWHEEL / WHEELEMBED / SWIRL still lives in
+  the port (see Rewired below).
 - E:LIMIT (Odd flavor) is native-only: the gravity-gated global
   suppression can't be done from a report (can't veto native), so the
   wrong-gravity kill may still fire on gravity levels. Known gap.
@@ -33,7 +35,8 @@ ALERTSAW4, SAWTEETH, LAUNCH, GLASS, TENBONUS1/2, PEGS/TRAPPOP/NOPEGS,
 HEATON/OFF, BOUNCE.
 Dizzy rides: BRIDGE, WATERWHEEL, WHEELEMBED, SWIRL. Odd E:LIMIT (Odd
 gate + Sky heat + wrong-gravity revive latch), N:EXTRATIME (per-board
-latch, sound skipped — positional, no mesh object exists).
+latch, sound wired via linked-obj Rotator_TriggerSound + score popup
+rewired).
 Nearest-activate: SPINNY/SPINNER/SQUAREWOBBLY/WAVY/ONROTATOR/ONGEAR/
 NEONPLATFORM/SPEEDCYLINDER (drawer slot first, S1-anchored live-list walk
 second; `via=` in log says which). Trapdoor/mace match the object's live
@@ -42,8 +45,9 @@ triples (both layouts) instead of a fixed offset. Sky: pillar mesh fill
 
 ## Still dark (needs per-fn RE before a safe proxy exists)
 Mesh-object handlers with no safe stand-in: N:SPEEDCYLINDER push is
-native update-side (only its sound is rewired); N:EXTRATIME jingle is
-positional on a non-object plane (score popup rewired). None gates
+native update-side (only its sound is rewired); N:EXTRATIME jingle rides
+the linked obj when the pair resolves (S1-anchored DYNCREATE fallback
+otherwise), score popup rewired. None gates
 early progression.
 
 ## obj=0 in DYNCREATE is expected, not a failure
