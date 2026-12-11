@@ -710,14 +710,14 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
      * below) is ball-state logic, not level logic. (Old level!=15 half
      * removed 2026-11-26.) */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_HELPINERTIA)) && my_stricmp(name, "E:HELPINERTIA") == 0) {
-        if ((char)*(int *)((char *)ball + 0x768))
+        if (*(char *)((char *)ball + 0x768))
             ball[0xA9] = 0x40200000;
     }
 
     /* ── Up/Impossible: E:UNHELPINERTIA ──
      * Same un-gating as HELPINERTIA above. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_UNHELPINERTIA)) && my_stricmp(name, "E:UNHELPINERTIA") == 0) {
-        if ((char)*(int *)((char *)ball + 0x768))
+        if (*(char *)((char *)ball + 0x768))
             ball[0xA9] = 0x40A00000;
     }
 
@@ -1386,13 +1386,13 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Wobbly: N:SQUAREWOBBLY ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SQUAREWOBBLY)) && my_strnicmp(name, "N:SQUAREWOBBLY", 14) == 0) {
-        if ((char)*(int *)((char *)ball + 0x768) && g_SquareWobblyActivate && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_SquareWobblyActivate && meshObj)
             g_SquareWobblyActivate((void *)meshObj, (int)ball);
     }
 
     /* ── Wobbly: N:WAVY ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_WAVY)) && my_strnicmp(name, "N:WAVY", 6) == 0) {
-        if ((char)*(int *)((char *)ball + 0x768) && g_WavyActivate && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_WavyActivate && meshObj)
             g_WavyActivate((void *)meshObj, (int)ball);
     }
 
@@ -1402,18 +1402,22 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     }
 
     /* ── Glass: N:TENBONUS1 / N:TENBONUS2 ──
-     * Native-exact trigger (re-derived 0x417760/0x41791D 2026-11-20): fires
-     * on ANY touch with a readable phys block. The old mag < 3.75 / 2.0
-     * gates were a misread (both fcompl targets are 0.0 with a NaN-only
-     * skip) and silently vetoed every real touch, so the smashers never
-     * smashed. Once-per-race board flags +0x438C/+0x438D. Sound channels
-     * are asymmetric in the binary: TB1 = App+0x52C, TB2 = App+0x4D0.
+     * Native-exact trigger (0x417760/0x41791D/0x4179E1/0x417B37, re-verified
+     * 2026-12-11): the DC-opcode fcompl reads 8-byte DOUBLE consts, not
+     * 4-byte floats — [0x4D0178]=3.75, [0x4CF4F8]=2.0 (raw bytes prove it).
+     * mag>=3.75: smash + score, once-per-race flags +0x438C/+0x438D.
+     * 2.0<=mag<3.75: clink only (0x4D0 sound, no flag, no score).
+     * mag<2.0/NaN/unreadable: nothing. Sound channels are asymmetric in
+     * the binary: smash = App+0x52C both panes, clink = App+0x4D0.
      * Positions from native board slots (+0x436C/70 ch +0x436C for TB1;
      * +0x4380/7C ch +0x4378 for TB2); ext copies kept for render. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_TENBONUS1)) && my_strnicmp(name, "N:TENBONUS1", 11) == 0) {
         int phys = ball[0x69];
         if (phys && !IsBadReadPtr((void *)phys, 0xCB0) &&
             BoardHasOffset(board, 0x436C, 16)) {
+            float vx1 = *(float *)(phys + 0xCA4), vy1 = *(float *)(phys + 0xCA8), vz1 = *(float *)(phys + 0xCAC);
+            float mag1 = sqrtf(vx1*vx1 + vy1*vy1 + vz1*vz1);
+            if (mag1 >= 3.75f) {
             if (*(char *)((char *)board + 0x438C) == 0) {
                 *(BYTE *)((char *)board + 0x438C) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG1) = 1;
@@ -1437,12 +1441,25 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                     }
                 }
             }
+            else if (mag1 >= 2.0f) {
+                /* Clink: ting only, no flag, no score (native 0x41791D path). */
+                if (*(char *)((char *)board + 0x438C) == 0) {
+                    if (g_SoundPlay3D && app) {
+                        DWORD snd = *(DWORD *)(app + 0x4D0);
+                        if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x436C), *(float *)((char *)board + 0x4370), *(float *)((char *)board + 0x4374), 1.0f);
+                    }
+                }
+            }
+            }
         }
     }
     if ((*(BYTE*)((char*)ext + COLL_FLAG_TENBONUS2)) && my_strnicmp(name, "N:TENBONUS2", 11) == 0) {
         int phys = ball[0x69];
         if (phys && !IsBadReadPtr((void *)phys, 0xCB0) &&
             BoardHasOffset(board, 0x4378, 16)) {
+            float vx2 = *(float *)(phys + 0xCA4), vy2 = *(float *)(phys + 0xCA8), vz2 = *(float *)(phys + 0xCAC);
+            float mag2 = sqrtf(vx2*vx2 + vy2*vy2 + vz2*vz2);
+            if (mag2 >= 3.75f) {
             if (*(char *)((char *)board + 0x438D) == 0) {
                 *(BYTE *)((char *)board + 0x438D) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG2) = 1;
@@ -1468,6 +1485,16 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                         }
                     }
                 }
+            }
+            else if (mag2 >= 2.0f) {
+                /* Clink: ting only, no flag, no score (native 0x417B37 path). */
+                if (*(char *)((char *)board + 0x438D) == 0) {
+                    if (g_SoundPlay3D && app) {
+                        DWORD snd = *(DWORD *)(app + 0x4D0);
+                        if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x4378), *(float *)((char *)board + 0x437C), *(float *)((char *)board + 0x4380), 1.0f);
+                    }
+                }
+            }
             }
         }
     }
@@ -1517,7 +1544,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Impossible: N:BOUNCE ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BOUNCE)) && my_strnicmp(name, "N:BOUNCE", 8) == 0) {
-        if ((char)*(int *)((char *)ball + 0x768)) {
+        if (*(char *)((char *)ball + 0x768)) {
             int phys = ball[0x69];
             if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
                 float vx = *(float *)(phys + 0xCA4) * 2.0f;
@@ -1548,14 +1575,14 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     /* ── Impossible: N:ONROTATOR ──
      * Original gates on (char)ball[0x768] != 0. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ONROTATOR)) && my_strnicmp(name, "N:ONROTATOR", 11) == 0) {
-        if ((char)*(int *)((char *)ball + 0x768) && g_RotatorAddBall && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_RotatorAddBall && meshObj)
             g_RotatorAddBall((void *)meshObj, (int)ball);
     }
 
     /* ── Impossible: N:ONGEAR ──
      * Original gates on (char)ball[0x768] != 0. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ONGEAR)) && my_strnicmp(name, "N:ONGEAR", 8) == 0) {
-        if ((char)*(int *)((char *)ball + 0x768) && g_GearAddBall && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_GearAddBall && meshObj)
             g_GearAddBall((void *)meshObj, (int)ball);
     }
 

@@ -1395,10 +1395,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 /* Up: inertia helpers. */
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_HELPINERTIA)) && my_stricmp(name, "E:HELPINERTIA") == 0) {
-                    if ((char)*(int *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40200000;
+                    if (*(char *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40200000;
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_UNHELPINERTIA)) && my_stricmp(name, "E:UNHELPINERTIA") == 0) {
-                    if ((char)*(int *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40A00000;
+                    if (*(char *)((char *)lb + 0x768)) *(int *)((char *)lb + 0xA9 * 4) = 0x40A00000;
                 }
                 /* Up: vacuum pop-out. */
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_VACPOPOUT)) && my_stricmp(name, "E:VACPOPOUT") == 0) {
@@ -1970,6 +1970,9 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_TENBONUS1)) && my_strnicmp(nm, "N:TENBONUS1", 11) == 0) {
                     int phys = *(int *)(lb + 0x69 * 4);
                     if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && BoardHasOffset((void *)board, 0x436C, 16)) {
+                        float vx1 = *(float *)(phys + 0xCA4), vy1 = *(float *)(phys + 0xCA8), vz1 = *(float *)(phys + 0xCAC);
+                        float mag1 = gm_sqrtf(vx1*vx1 + vy1*vy1 + vz1*vz1);
+                        if (mag1 >= 3.75f) {
                         if (*(char *)((char *)board + 0x438C) == 0) {
                             *(unsigned char *)((char *)board + 0x438C) = 1;
                             *(unsigned char *)((char *)ext + REND_GLASS_FLAG1) = 1;
@@ -1977,17 +1980,36 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             gm_award(app, board, lb, 1000);
                             { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS1\r\n"); wlog(lb2, n2); }
                         }
+                        }
+                        else if (mag1 >= 2.0f) {
+                            /* Clink: ting only, no flag, no score (native 0x41791D path). */
+                            if (*(char *)((char *)board + 0x438C) == 0) {
+                                gm_snd3d(app, 0x4D0, lb);
+                                { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS1 clink\r\n"); wlog(lb2, n2); }
+                            }
+                        }
                     }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_TENBONUS2)) && my_strnicmp(nm, "N:TENBONUS2", 11) == 0) {
                     int phys = *(int *)(lb + 0x69 * 4);
                     if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && BoardHasOffset((void *)board, 0x4378, 16)) {
+                        float vx2 = *(float *)(phys + 0xCA4), vy2 = *(float *)(phys + 0xCA8), vz2 = *(float *)(phys + 0xCAC);
+                        float mag2 = gm_sqrtf(vx2*vx2 + vy2*vy2 + vz2*vz2);
+                        if (mag2 >= 3.75f) {
                         if (*(char *)((char *)board + 0x438D) == 0) {
                             *(unsigned char *)((char *)board + 0x438D) = 1;
                             *(unsigned char *)((char *)ext + REND_GLASS_FLAG2) = 1;
                             gm_snd3d(app, 0x52C, lb);
                             gm_award(app, board, lb, 1000);
                             { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS2\r\n"); wlog(lb2, n2); }
+                        }
+                        }
+                        else if (mag2 >= 2.0f) {
+                            /* Clink: ting only, no flag, no score (native 0x417B37 path). */
+                            if (*(char *)((char *)board + 0x438D) == 0) {
+                                gm_snd3d(app, 0x4D0, lb);
+                                { char lb2[64]; int n2 = wsprintfA(lb2, "[glass] TENBONUS2 clink\r\n"); wlog(lb2, n2); }
+                            }
                         }
                     }
                 }
@@ -2031,7 +2053,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_BOUNCE)) && my_strnicmp(nm, "N:BOUNCE", 8) == 0) {
-                    if ((char)*(int *)((char *)lb + 0x768)) {
+                    if (*(char *)((char *)lb + 0x768)) {
                         int phys = *(int *)(lb + 0x69 * 4);
                         if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
                             float vx = *(float *)(phys + 0xCA4) * 2.0f;
@@ -2342,7 +2364,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; } }
+                    if (*(char *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_ROTATOR, 1, bx, by, bz, 200.0f, 1); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[imp] ONROTATOR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_RotatorAddBall) g_RotatorAddBall((void *)o, lb);
@@ -2351,7 +2373,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = 0;
                     int via = 0;
                     char lb2[80]; int n2;
-                    if ((char)*(int *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; } }
+                    if (*(char *)((char *)lb + 0x768)) { o = gm_exact_obj(board, ext, 15, bx, by, bz, 200.0f, 0); via = 3; if (!o) { o = gm_nearest_obj_bases(board, ext, g_base_GEAR, 2, bx, by, bz, 200.0f, 2); via = g_nearest_via; } }
                     n2 = wsprintfA(lb2, "[imp] ONGEAR obj=0x%X via=%d\r\n", (unsigned)o, via);
                     wlog(lb2, n2);
                     if (o && g_GearAddBall) g_GearAddBall((void *)o, lb);
