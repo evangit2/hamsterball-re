@@ -34,6 +34,10 @@
 #define BOARD_PAUSED_FLAG       0x874
 #define UNI_PARTICLE_LIST       0x3B00
 
+#define BALL_POS_X              0x164
+#define BALL_POS_Y              0x168
+#define BALL_POS_Z              0x16C
+
 #define OP_NEW_ADDR             0x004BA57B
 #define BUBBLE_CTOR_ADDR        0x0044FB50
 #define ATHENA_APPEND_ADDR      0x00453810
@@ -57,9 +61,11 @@ typedef void (__thiscall *athena_append_t)(void* list, void* item);
 static float spread_cl(float s);
 static void bb_clear(void);
 static void bb_sim(void);
+static void emit_tick(void);
+static void* fx_load_texture(int app, const char* path, void** out);
 static int bb_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size,
-                    float cr, float cg, float cb);
+                    float cr, float cg, float cb, int emit, void* tex);
 static void fx_draw_billboards(int app);
 
 static operator_new_t g_op_new = (operator_new_t)OP_NEW_ADDR;
@@ -86,6 +92,8 @@ typedef struct {
     float maxlife;
     float size;
     float cr, cg, cb;
+    int emit;      /* 0 = one-shot Spawn, else emitter idx+1 */
+    void* tex;     /* NULL = untextured, else game texture object */
 } bb_t;
 static bb_t g_bb[FX_BB_MAX];
 static int g_bbDrawn = 0;   /* per-board: logged first billboard draw */
@@ -254,6 +262,7 @@ static void __thiscall game_update_impl(void*) {
     g_tick++;
     g_used = 0;  /* per-tick spawn budget */
     bb_sim();
+    emit_tick();
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}
@@ -311,9 +320,73 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
     return (HamsterballAPI*)obj;
 }
 
-/* ---- carrier API: brains call this, no registration needed ---- */
+/* ---- emitters: named, parameterized, mod-driven sources ---- */
+#define FX_MAX_EMIT 8
+
+typedef struct {
+    int live;
+    int lastBoard;
+    void* tex;
+    char file[64];
+    int max, life, every, count;
+    float x, y, z;
+    int follow;
+    float spread, up, size;
+    float cr, cg, cb;
+    float vx, vy, vz, grav;
+    int tick;
+} fxemit_t;
+static fxemit_t g_emit[FX_MAX_EMIT];
+
+static int emit_live_count(int idx) {
+    int i, n = 0;
+    for (i = 0; i < FX_BB_MAX; i++)
+        if (g_bb[i].live && g_bb[i].emit == idx + 1) n++;
+    return n;
+}
+
+static void emit_tick(void) {
+    int i;
+    for (i = 0; i < FX_MAX_EMIT; i++) {
+        fxemit_t* e = &g_emit[i];
+        float sx, sy, sz;
+        int k, room, live;
+        if (!e->live || e->lastBoard != g_lastBoard) continue;
+        if (e->follow) {
+            int b = e->follow;
+            if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0x200)) continue;
+            if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
+            sx = *(float*)(b + BALL_POS_X);
+            sy = *(float*)(b + BALL_POS_Y);
+            sz = *(float*)(b + BALL_POS_Z);
+        } else {
+            sx = e->x; sy = e->y; sz = e->z;
+        }
+        if (sx != sx || sy != sy || sz != sz) continue;
+        if (--e->tick > 0) continue;
+        e->tick = e->every;
+        live = emit_live_count(i);
+        room = e->count;
+        if (room > e->max - live) room = e->max - live;
+        if (g_used >= FX_TICK_BUDGET) continue;
+        if (room > FX_TICK_BUDGET - g_used) room = FX_TICK_BUDGET - g_used;
+        for (k = 0; k < room; k++) {
+            float x = sx + spread_cl(e->spread) * frand2();
+            float y = sy + e->up;
+            float z = sz + spread_cl(e->spread) * frand2();
+            if (x != x || y != y || z != z) continue;
+            if (bb_spawn(x, y, z, e->vx, e->vy, e->vz, e->grav,
+                         (float)e->life, e->size,
+                         e->cr, e->cg, e->cb, i + 1, e->tex)) {
+                g_used++;
+                g_spawned++;
+            }
+        }
+    }
+}
+
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Version(void) {
-    return 2;
+    return 3;
 }
 
 /* Fire-and-forget puff. Returns bubbles spawned (0 = gated/failed).
@@ -349,7 +422,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn(const particle_req
             if (vz != vz) vz = 0.0f; if (grav != grav) grav = 0.0f;
             if (x != x || y != y || z != z) continue;
             made += bb_spawn(x, y, z, vx, vy, vz, grav,
-                             r->life, r->scale, r->cr, r->cg, r->cb);
+                             r->life, r->scale, r->cr, r->cg, r->cb, 0, 0);
         }
         if (made) {
             g_used += made;
@@ -378,6 +451,84 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn(const particle_req
     return made;
 }
 
+/* Create a named emitter. Loads file once via the game's texture loader.
+ * Returns id 1..8, or 0 on failure. Emitters pause across board changes
+ * until the owner Moves them (no stale sources). */
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter_t* e) {
+    int i, free_i = -1, app;
+    void* tex = 0;
+    char path[64];
+    if (!e || IsBadReadPtr((void*)e, sizeof(*e))) return 0;
+    if (!g_ctorOk) return 0;
+    for (i = 0; i < 64; i++) {
+        path[i] = e->file[i];
+        if (!e->file[i]) break;
+    }
+    if (i == 0 || i >= 64) return 0;
+    if (e->max < 1 || e->max > 64) return 0;
+    if (e->life < 1 || e->life > 600) return 0;
+    if (e->every < 1 || e->every > 600) return 0;
+    if (e->count < 1 || e->count > 16) return 0;
+    app = get_app_raw();
+    if (!app) return 0;
+    if (!fx_load_texture(app, path, &tex) || !tex) {
+        flogline("emitter texture load failed");
+        return 0;
+    }
+    for (i = 0; i < FX_MAX_EMIT; i++) {
+        if (!g_emit[i].live) { free_i = i; break; }
+    }
+    if (free_i < 0) {
+        flogline("no emitter slots");
+        return 0;
+    }
+    {
+        fxemit_t* e2 = &g_emit[free_i];
+        e2->live = 1;
+        e2->lastBoard = g_lastBoard;
+        e2->tex = tex;
+        for (i = 0; i < 64; i++) {
+            e2->file[i] = path[i];
+            if (!path[i]) break;
+        }
+        e2->max = e->max; e2->life = e->life;
+        e2->every = e->every; e2->count = e->count;
+        e2->x = e->x; e2->y = e->y; e2->z = e->z;
+        e2->follow = e->follow;
+        e2->spread = spread_cl(e->spread);
+        e2->up = (e->up != e->up) ? 0.0f : e->up;
+        e2->size = e->size;
+        if (e2->size != e2->size || e2->size <= 0.0f) e2->size = 25.0f;
+        if (e2->size > FX_MAX_SCALE) e2->size = FX_MAX_SCALE;
+        e2->cr = e->cr; e2->cg = e->cg; e2->cb = e->cb;
+        e2->vx = e->vx; e2->vy = e->vy; e2->vz = e->vz;
+        e2->grav = (e->grav != e->grav) ? 0.0f : e->grav;
+        e2->tick = 0;
+    }
+    return free_i + 1;
+}
+
+/* Retarget + re-arm. Clears follow (fixed source from here on). */
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Move(int id, float x, float y, float z) {
+    fxemit_t* e;
+    if (id < 1 || id > FX_MAX_EMIT) return 0;
+    e = &g_emit[id - 1];
+    if (!e->live) return 0;
+    if (x != x || y != y || z != z) return 0;
+    e->x = x; e->y = y; e->z = z;
+    e->follow = 0;
+    e->lastBoard = g_lastBoard;
+    return 1;
+}
+
+extern "C" __declspec(dllexport) int __cdecl ParticleFX_Kill(int id) {
+    if (id < 1 || id > FX_MAX_EMIT) return 0;
+    if (!g_emit[id - 1].live) return 0;
+    g_emit[id - 1].live = 0;
+    flogline("emitter killed");
+    return 1;
+}
+
 /* ---- billboard renderer (screen-space TLVERTEX quads) ----
  * World->screen replicates Gfx_TransformX/Y (0x453E90/0x453EB0,
  * byte-verified): screen = world * *(gfx+0x5C)->0x1F8/0x1FC + *(gfx+0x798/0x79C).
@@ -397,31 +548,64 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn(const particle_req
 #define GFX_VH_OFF      0x160
 
 #define D3D_FVF_TLVERTEX  0x044
+#define D3D_FVF_TLVERTEX_TEX1 0x144
 #define D3D_FVF_RESTORE   0x112
 #define D3D_RS_ZWRITE     14
 #define D3D_RS_ABLEND     27
 #define D3D_RS_SRCBLEND   19
 #define D3D_RS_DSTBLEND   20
 #define D3D_RS_CULLMODE   22
+#define D3D_CULL_NONE     1
+#define D3D_CULL_CCW      1
 #define D3D_BLEND_SRCALPHA  5
 #define D3D_BLEND_INVSRC    6
-#define D3D_CULL_NONE       1
-#define D3D_CULL_CCW        1
-#define D3D_TSS_COLOROP     1
-#define D3D_TOP_DISABLE     1
-#define D3D_TOP_MODULATE    4
-#define D3D_PT_STRIP        5
-#define D3D_DEV_SETRS       0xC8
-#define D3D_DEV_SETTSS      0xFC
-#define D3D_DEV_SETUP       0x120
-#define D3D_DEV_SETFVF      0x130
+#define D3D_TSS_COLOROP   1
+#define D3D_TSS_CARG1     2
+#define D3D_TSS_CARG2     3
+#define D3D_TSS_ALPHAOP   4
+#define D3D_TSS_AARG1     5
+#define D3D_TSS_AARG2     6
+#define D3D_TOP_DISABLE   1
+#define D3D_TOP_SELECTARG 2
+#define D3D_TOP_MODULATE  4
+#define D3D_TA_DIFFUSE    0
+#define D3D_TA_TEXTURE    2
+#define D3D_PT_STRIP      5
+#define D3D_DEV_SETRS     0xC8
+#define D3D_DEV_SETTSS    0xFC
+#define D3D_DEV_SETUP     0x120
+#define D3D_DEV_SETFVF    0x130
+#define D3D_DEV_SETTEX    0xF4
 
-typedef struct { float x, y, z, rhw; unsigned color; } tlvert_t;
+typedef struct { float x, y, z, rhw; unsigned color; float u, v; } tlvert_t;  /* 28B */
 
 typedef HRESULT (__stdcall *pfn_setrs_t)(void*, int, unsigned);
 typedef HRESULT (__stdcall *pfn_settss_t)(void*, unsigned, unsigned, unsigned);
 typedef HRESULT (__stdcall *pfn_setup_t)(void*, unsigned, unsigned, const void*, unsigned);
 typedef HRESULT (__stdcall *pfn_setfvf_t)(void*, unsigned);
+typedef HRESULT (__stdcall *pfn_settex_t)(void*, unsigned, void*);
+
+/* ---- texture loader: game's own (obj = [App+0x22C], vtable slot 0x58) ---- */
+#define APP_LOADER_OFF  0x22C
+#define LOADER_VT_LOAD  0x58
+typedef void* (__thiscall *texload_t)(void* obj, const char* path, void** out);
+
+static void* fx_load_texture(int app, const char* path, void** out) {
+    int obj, vt;
+    texload_t fn;
+    if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_LOADER_OFF), 4))
+        return 0;
+    obj = *(int*)(app + APP_LOADER_OFF);
+    if (!valid_ptr(obj) || IsBadReadPtr((void*)obj, 4)) return 0;
+    vt = *(int*)obj;
+    if (!valid_ptr(vt) || IsBadReadPtr((void*)(vt + LOADER_VT_LOAD), 4)) return 0;
+    fn = (texload_t)(*(int*)(vt + LOADER_VT_LOAD));
+    if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
+    *out = 0;
+    fn((void*)obj, path, out);
+    if (!*out || IsBadReadPtr(*out, 16)) { *out = 0; return 0; }
+    return *out;
+}
 
 static float spread_cl(float s) {
     if (s != s || s < 0.0f) s = 0.0f;
@@ -451,7 +635,7 @@ static void bb_sim(void) {
 
 static int bb_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size,
-                    float cr, float cg, float cb) {
+                    float cr, float cg, float cb, int emit, void* tex) {
     int i;
     for (i = 0; i < FX_BB_MAX; i++) {
         if (!g_bb[i].live) {
@@ -469,6 +653,8 @@ static int bb_spawn(float x, float y, float z, float vx, float vy, float vz,
             b->cr = (cr == cr && cr >= 0.0f && cr <= 1.0f) ? cr : 1.0f;
             b->cg = (cg == cg && cg >= 0.0f && cg <= 1.0f) ? cg : 1.0f;
             b->cb = (cb == cb && cb >= 0.0f && cb <= 1.0f) ? cb : 1.0f;
+            b->emit = emit;
+            b->tex = tex;
             return 1;
         }
     }
@@ -484,10 +670,12 @@ static void fx_draw_billboards(int app) {
     int sc;
     float fx, fy, vw, vh;
     int ox, oy;
+    void* lastTex = (void*)1;
     pfn_setrs_t pSetRS;
     pfn_settss_t pSetTSS;
     pfn_setup_t pDrawUP;
     pfn_setfvf_t pSetFVF;
+    pfn_settex_t pSetTex;
     if (IsBadReadPtr((void*)(app + APP_GFX_OFF), 4)) return;
     gfx = *(int*)(app + APP_GFX_OFF);
     if (!valid_ptr(gfx) || IsBadReadPtr((void*)gfx, 0x800)) return;
@@ -500,11 +688,13 @@ static void fx_draw_billboards(int app) {
     if (IsBadReadPtr((void*)(vt + D3D_DEV_SETTSS), 4)) return;
     if (IsBadReadPtr((void*)(vt + D3D_DEV_SETUP), 4)) return;
     if (IsBadReadPtr((void*)(vt + D3D_DEV_SETFVF), 4)) return;
+    if (IsBadReadPtr((void*)(vt + D3D_DEV_SETTEX), 4)) return;
     pSetRS = (pfn_setrs_t)(*(int*)(vt + D3D_DEV_SETRS));
     pSetTSS = (pfn_settss_t)(*(int*)(vt + D3D_DEV_SETTSS));
     pDrawUP = (pfn_setup_t)(*(int*)(vt + D3D_DEV_SETUP));
     pSetFVF = (pfn_setfvf_t)(*(int*)(vt + D3D_DEV_SETFVF));
-    if (!pSetRS || !pSetTSS || !pDrawUP || !pSetFVF) return;
+    pSetTex = (pfn_settex_t)(*(int*)(vt + D3D_DEV_SETTEX));
+    if (!pSetRS || !pSetTSS || !pDrawUP || !pSetFVF || !pSetTex) return;
     /* projection factors (TransformX/Y arithmetic, guarded) */
     if (IsBadReadPtr((void*)(gfx + GFX_SCALE_OFF), 4)) return;
     sc = *(int*)(gfx + GFX_SCALE_OFF);
@@ -527,7 +717,7 @@ static void fx_draw_billboards(int app) {
     vh = *(float*)(gfx + GFX_VH_OFF);
     if (vw != vw || vh != vh || vw < 100.0f || vw > 4096.0f
         || vh < 100.0f || vh > 4096.0f) { vw = 800.0f; vh = 600.0f; }
-    pSetFVF((void*)dev, D3D_FVF_TLVERTEX);
+    pSetFVF((void*)dev, D3D_FVF_TLVERTEX_TEX1);
     pSetRS((void*)dev, D3D_RS_ABLEND, 1);
     pSetRS((void*)dev, D3D_RS_SRCBLEND, D3D_BLEND_SRCALPHA);
     pSetRS((void*)dev, D3D_RS_DSTBLEND, D3D_BLEND_INVSRC);
@@ -540,6 +730,20 @@ static void fx_draw_billboards(int app) {
         int a, rr, gg, bb2;
         tlvert_t v[4];
         if (!b->live) continue;
+        if (b->tex != lastTex) {
+            lastTex = b->tex;
+            pSetTex((void*)dev, 0, lastTex == 0 ? 0 : lastTex);
+            if (lastTex == 0) {
+                pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_DISABLE);
+            } else {
+                pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_MODULATE);
+                pSetTSS((void*)dev, 0, D3D_TSS_CARG1, D3D_TA_TEXTURE);
+                pSetTSS((void*)dev, 0, D3D_TSS_CARG2, D3D_TA_DIFFUSE);
+                pSetTSS((void*)dev, 0, D3D_TSS_ALPHAOP, D3D_TOP_MODULATE);
+                pSetTSS((void*)dev, 0, D3D_TSS_AARG1, D3D_TA_TEXTURE);
+                pSetTSS((void*)dev, 0, D3D_TSS_AARG2, D3D_TA_DIFFUSE);
+            }
+        }
         sx = b->x * fx + (float)ox;
         sy = b->y * fy + (float)oy;
         h = b->size * fx * 0.5f;
@@ -559,13 +763,23 @@ static void fx_draw_billboards(int app) {
         v[1].x = sx + h; v[1].y = sy - h; v[1].z = 0.0f; v[1].rhw = 1.0f;
         v[2].x = sx - h; v[2].y = sy + h; v[2].z = 0.0f; v[2].rhw = 1.0f;
         v[3].x = sx + h; v[3].y = sy + h; v[3].z = 0.0f; v[3].rhw = 1.0f;
+        v[0].u = 0.0f; v[0].v = 0.0f;
+        v[1].u = 1.0f; v[1].v = 0.0f;
+        v[2].u = 0.0f; v[2].v = 1.0f;
+        v[3].u = 1.0f; v[3].v = 1.0f;
         v[0].color = v[1].color = v[2].color = v[3].color =
             ((unsigned)a << 24) | ((unsigned)rr << 16)
             | ((unsigned)gg << 8) | (unsigned)bb2;
-        pDrawUP((void*)dev, D3D_PT_STRIP, 2, v, 20);
+        pDrawUP((void*)dev, D3D_PT_STRIP, 2, v, 28);
         drew++;
     }
+    pSetTex((void*)dev, 0, 0);
     pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_MODULATE);
+    pSetTSS((void*)dev, 0, D3D_TSS_CARG1, D3D_TA_TEXTURE);
+    pSetTSS((void*)dev, 0, D3D_TSS_CARG2, D3D_TA_DIFFUSE);
+    pSetTSS((void*)dev, 0, D3D_TSS_ALPHAOP, D3D_TOP_MODULATE);
+    pSetTSS((void*)dev, 0, D3D_TSS_AARG1, D3D_TA_TEXTURE);
+    pSetTSS((void*)dev, 0, D3D_TSS_AARG2, D3D_TA_DIFFUSE);
     pSetRS((void*)dev, D3D_RS_CULLMODE, D3D_CULL_CCW);
     pSetRS((void*)dev, D3D_RS_ZWRITE, 1);
     pSetRS((void*)dev, D3D_RS_SRCBLEND, D3D_BLEND_SRCALPHA);

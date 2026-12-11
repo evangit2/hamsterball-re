@@ -47,4 +47,30 @@ typedef struct {
 typedef int (__cdecl *particle_spawn_fn)(const particle_req_t* r);
 typedef int (__cdecl *particle_version_fn)(void);
 
+/*
+ * Emitter service (v3): parameterized, mod-driven particle sources.
+ * Create once (texture loads once), retarget with Move, remove with Kill.
+ * Emitters pause across board changes until the owner Moves them again,
+ * so a stale source never sprays the wrong level. Textures persist.
+ */
+typedef struct {
+    int max;         /* live cap per emitter */
+    int life;        /* ticks per particle */
+    int every;       /* spawn every N ticks */
+    int count;       /* particles per spawn */
+    float x, y, z;   /* source */
+    int follow;      /* ball ptr, 0 = fixed source */
+    float spread;    /* XZ scatter radius */
+    float up;        /* height added to source */
+    float size;      /* world diameter */
+    float cr, cg, cb;/* color 0..1 */
+    float vx, vy, vz;/* initial velocity */
+    float grav;      /* gravity per tick */
+    char file[64];   /* Textures/ filename, e.g. "puff.png" */
+} fx_emitter_t;
+
+typedef int (__cdecl *fx_emit_fn)(const fx_emitter_t* e);
+typedef int (__cdecl *fx_move_fn)(int id, float x, float y, float z);
+typedef int (__cdecl *fx_kill_fn)(int id);
+
 #endif /* PARTICLE_FX_API_H */

@@ -1,6 +1,7 @@
 # ParticleFX (HB+ v3)
 
-Two primitives, one call. Brains choreograph, this mod spawns and draws.
+Two primitives, one call. Plus a named emitter service for ongoing
+effects. Brains choreograph, this mod spawns and draws.
 
 ## API (see `particle_fx_api.h`)
 
@@ -43,6 +44,24 @@ if (st->state == COLD_CHASE && (tick % 3) == 0 && sp) {
     sp(&r);
 }
 ```
+
+## Emitters (`ParticleFX_Emitter` / `Move` / `Kill`, v3)
+
+```c
+fx_emitter_t e = { 24, 45, 3, 2, x, y, z, ballPtr,
+                   18.0f, -10.0f, 30.0f,
+                   0.6f, 0.85f, 1.0f, 0, 0, 0, 0.2f, "puff.png" };
+int id = ParticleFX_Emitter(&e);  // 1..8, 0 = failed
+ParticleFX_Move(id, x, y, z);     // retarget + re-arm (clears follow)
+ParticleFX_Kill(id);              // stop (live puffs fade out)
+```
+
+Fields in order: `max` (live cap), `life` (ticks), `every` (spawn each
+N ticks), `count` (per spawn), `x/y/z` source, `follow` (ball ptr, 0 =
+fixed), `spread`, `up`, `size`, `cr/cg/cb`, `vx/vy/vz`, `grav`,
+`file` (in `Textures/`, loaded once via the game's own loader).
+Emitters pause across board changes until `Move`d — no stale sources.
+One-shot `Spawn` still works for bursts; emitters own the ongoing ones.
 
 ## Install
 
