@@ -1374,8 +1374,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
 
     /* ── TRODE (Neon) ── */
     if (my_strnicmp(name, "TRODE", 5) == 0) {
-        S1EnsureMeshWorld(board, ext, UNI_BRIDGE_COUNTER, "Levels\\LevelDark-Trode");
-        int meshVal = *(int*)((char*)ext + UNI_BRIDGE_COUNTER);
+        S1EnsureMeshWorld(board, ext, UNI_TRODE_MESH, "Levels\\LevelDark-Trode");
+        int meshVal = *(int*)((char*)ext + UNI_TRODE_MESH);
         if (!meshVal) { DebugLog("TRODE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Native ctor slot board+0x4388 feeds the Trode ctor. Mirror it. */
         if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = (void *)meshVal;

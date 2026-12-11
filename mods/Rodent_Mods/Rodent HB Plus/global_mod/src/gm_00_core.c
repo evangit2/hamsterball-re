@@ -1229,6 +1229,7 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_SKY_CLOUD_X    0xBED0  /* float: CLOUDSCAPE S1 pos (ext-first; board+0x4378/7C/80 legacy fallback) */
 #define UNI_SKY_CLOUD_Y    0xBED4
 #define UNI_SKY_CLOUD_Z    0xBED8
+#define UNI_TRODE_MESH       0xBEDC  /* dword: Neon Trode mesh (was sharing UNI_BRIDGE_COUNTER, clobbered bridge count on mixed boards) */
 #define UNI_NEON_HAS_NATIVE  0xBA04  /* byte: cached S3 scan — 1 = file has its own light(s) */
 /* Next free: 0xBA08, tail to 0xC000 remaining */
 #define UNI_CONTENT_FILE  0xBA08  /* dword: stock-file content id 1..15 (0=custom/unknown), from level filename — NEVER slot */
