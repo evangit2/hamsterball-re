@@ -73,6 +73,10 @@ Reboot after adding. Log: `particle_fx.log` next to the DLL.
 
 - Bubble path is native: `op_new(0x1C)` + `0x44FB50` + `board+0x3B00`.
   The board drives and renders bubbles; the mod never touches them again.
+  Bubbles are TRUE 3D: the `TarBubble.MESH` file loads at boot through the
+  mesh loader (slot `*0x4C`, same table as fanblades/sawblade) into
+  `App+0x5A4`, and the render Timer-poses that mesh in world space.
+  (Earlier notes calling bubbles sprites were wrong — corrected 2026-12-11.)
 - Billboard path is mod-drawn: screen-space TLVERTEX quads in
   `render_apply` (world->screen replicates `Gfx_TransformX/Y`).
   Only TLVERTEX + blend states are touched; all restore to game defaults
