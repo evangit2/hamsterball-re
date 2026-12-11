@@ -1205,7 +1205,7 @@ static void BumperFreeEHV2(void *ext) {
  * bridge pivot at WINDMILL_X (0x8640), and BadBall table at MESH_4 (0x85F0, 36B overflow
  * into MESH_5..13 which are swirl/windmill state). All now have private slots. */
 #define UNI_SAW2_TOOB_OBJ    0xBA44  /* Saw2 Toob ALERTSAW3 object (was 0xB990 overlapping COLL_FLAG_PIPECHROME/ALERTSAW4) */
-#define UNI_FALLOUT_OBJ      0xBA48  /* Fallout1 object (was 0xB994 inside collision-flag tail) */
+#define UNI_FALLOUT_OBJ      0xBA48  /* Fallout1 object (was 0xB994 in the post-tail gap; flags end 0xB993) */
 #define UNI_BRIDGE_PIVOT_X   0xB998  /* Bridge pivot X (was WINDMILL_X) */
 #define UNI_BRIDGE_PIVOT_Y   0xB99C  /* Bridge pivot Y */
 #define UNI_BRIDGE_PIVOT_Z   0xB9A0  /* Bridge pivot Z */

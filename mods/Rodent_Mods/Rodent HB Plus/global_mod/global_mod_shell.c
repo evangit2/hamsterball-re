@@ -252,14 +252,23 @@ static void gm_branch_s1(int board, int lb, const char *base)
     if (pick < 0 || pick >= n) pick = 0;
     *(unsigned char *)(lb + 0xC3C) = 1;
     *(float *)(lb + 0xC40) = px[pick][0];
-    *(float *)(lb + 0xC44) = px[pick][1];
+    *(float *)(lb + 0xC44) = px[pick][1] + *(float *)(lb + 0x284) + 1.0f;
     *(float *)(lb + 0xC48) = px[pick][2];
     {
-        int phys = *(int *)(lb + 0x69 * 4);
+        float dx = vx[pick][0] - px[pick][0];
+        float dy = vx[pick][1] - px[pick][1];
+        float dz = vx[pick][2] - px[pick][2];
+        float len = gm_sqrtf(dx * dx + dy * dy + dz * dz);
+        int isB = (base[7] == 'B');
+        int phys;
+        if (len > 0.0001f) { dx /= len; dy /= len; dz /= len; }
+        dx += dx; dy += dy; dz += dz;
+        if (isB) { dx += dx; dy += dy; dz += dz; }
+        phys = *(int *)(lb + 0x69 * 4);
         if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
-            *(unsigned *)(phys + 0xCA4) = 0;
-            *(unsigned *)(phys + 0xCA8) = 0;
-            *(unsigned *)(phys + 0xCAC) = 0;
+            *(float *)(phys + 0xCA4) = dx;
+            *(float *)(phys + 0xCA8) = dy;
+            *(float *)(phys + 0xCAC) = dz;
         }
     }
 }
@@ -269,7 +278,9 @@ static void gm_branch_s1(int board, int lb, const char *base)
  * full radius (platforms/gears are big; the 40u drawer-window misses rims).
  * Object cache is keyed (board,tag) while the ball stays near it. */
 static int nbTagBoard = 0, nbTagTag = 0, nbTagObj = 0, nbTagVia = 0;
+static int nbTagEpoch = 0;
 static int naTagBoard = 0, naTagTag = 0, naTagN = 0;
+static int naTagEpoch = 0;
 static float naTagPos[64 * 3];
 static int gm_nearest_obj_bases(int board, void *ext, const char **bases,
     int nbase, float bx, float by, float bz, float maxR, int tag)
@@ -291,7 +302,7 @@ static int gm_nearest_obj_bases(int board, void *ext, const char **bases,
                 if (gm_valid_ptr(bitems[k])) bi[nball++] = bitems[k];
         }
     }
-    if (board == nbTagBoard && tag == nbTagTag && gm_valid_ptr(nbTagObj) &&
+    if (board == nbTagBoard && tag == nbTagTag && g_epoch == nbTagEpoch && gm_valid_ptr(nbTagObj) &&
         !IsBadReadPtr((void *)nbTagObj, 0x1100)) {
         if (gm_obj_near_ball(board, nbTagObj, maxR)) {
             int qq;
@@ -305,9 +316,9 @@ static int gm_nearest_obj_bases(int board, void *ext, const char **bases,
         if (!mw || IsBadReadPtr(mw, 0x500)) mw = NULL;
     }
     if (mw) {
-        if (board != naTagBoard || tag != naTagTag) {
+        if (board != naTagBoard || tag != naTagTag || g_epoch != naTagEpoch) {
             int bi2, kk;
-            naTagBoard = board; naTagTag = tag; naTagN = 0;
+            naTagBoard = board; naTagTag = tag; naTagEpoch = g_epoch; naTagN = 0;
             for (bi2 = 0; bi2 < nbase && naTagN < 64; bi2++) {
                 const char *bs = bases[bi2];
                 int bl = 0;
@@ -386,10 +397,10 @@ static int gm_nearest_obj_bases(int board, void *ext, const char **bases,
         }
     }
     if (best) {
-        nbTagBoard = board; nbTagTag = tag; nbTagObj = best; nbTagVia = 2;
+        nbTagBoard = board; nbTagTag = tag; nbTagEpoch = g_epoch; nbTagObj = best; nbTagVia = 2;
         g_nearest_via = 2;
     } else {
-        nbTagBoard = board; nbTagTag = tag; nbTagObj = 0; nbTagVia = 0;
+        nbTagBoard = board; nbTagTag = tag; nbTagEpoch = g_epoch; nbTagObj = 0; nbTagVia = 0;
         g_nearest_via = 0;
     }
     return best;
@@ -444,10 +455,12 @@ static int gm_nearest_obj(int board, void *ext, int family,
      * resolved object cached while the ball stays near it. */
     if (!best) {
         static int wcBoard = 0, wcFamily = -1, wcObj = 0, wcVia = 0;
+        static int wcEpoch = 0;
         static int anBoard = 0, anFam = -1, anN = 0;
+        static int anEpoch = 0;
         static float anPos[64 * 3];
         int useCache = 0;
-        if (board == wcBoard && family == wcFamily && gm_valid_ptr(wcObj) &&
+        if (board == wcBoard && family == wcFamily && g_epoch == wcEpoch && gm_valid_ptr(wcObj) &&
             !IsBadReadPtr((void *)wcObj, 0x1100)) {
             float cdx, cdy, cdz, cd2;
             int cgot = 0;
@@ -483,8 +496,8 @@ static int gm_nearest_obj(int board, void *ext, int family,
             else if (family == 15) { bases = g_famS1_15; nbase = 11; }
             if (mw && !IsBadReadPtr(mw, 0x500) && bases) {
                 int bi2, kk;
-                if (board != anBoard || family != anFam) {
-                    anBoard = board; anFam = family; anN = 0;
+                if (board != anBoard || family != anFam || g_epoch != anEpoch) {
+                    anBoard = board; anFam = family; anEpoch = g_epoch; anN = 0;
                     for (bi2 = 0; bi2 < nbase && anN < 64; bi2++) {
                         const char *bs = bases[bi2];
                         int bl = 0;
@@ -576,8 +589,8 @@ static int gm_nearest_obj(int board, void *ext, int family,
                     }
                 }
             }
-            if (best) { wcBoard = board; wcFamily = family; wcObj = best; wcVia = g_nearest_via; }
-            else { wcBoard = board; wcFamily = family; wcObj = 0; wcVia = 0; }
+            if (best) { wcBoard = board; wcFamily = family; wcEpoch = g_epoch; wcObj = best; wcVia = g_nearest_via; }
+            else { wcBoard = board; wcFamily = family; wcEpoch = g_epoch; wcObj = 0; wcVia = 0; }
         }
     }
     return best;
@@ -592,6 +605,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         PatchThread(NULL);
         wlog("[gm] frame installed\r\n", 24);
     }
+    gm_throttle_board(gm_app_board());
     /* Menu-transition latch clear: retries can reuse the same board address,
      * so address-change detection alone sticks per-race latches (EXTRATIME
      * done, revive) forever. Any frame with no live board = menu/teardown
@@ -609,9 +623,12 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
           }
         }
       }
+      /* Two-frame debounce: a single transient no-board frame (teardown
+       * flicker) must not wipe live-race latches. */
       { static int s_saw = 0; static int s_ep = -1;
         if (s_ep != g_epoch) { s_ep = g_epoch; ab = 0; }
-        if (!ab) { if (s_saw) { s_saw = 0; g_extimeBoard = 0; g_extimeDone = 0; g_reviveBall = 0; g_reviveBoard = 0; } }
+        if (!ab) { if (s_saw == 1) s_saw = 2;
+            else if (s_saw == 2) { s_saw = 0; g_extimeBoard = 0; g_extimeDone = 0; g_reviveBall = 0; g_reviveBoard = 0; } }
         else s_saw = 1; } }
     /* Odd E:LIMIT revive latch: native kills ungated; wrong-gravity touches
      * get life back before the engine consumes the death. */
@@ -619,10 +636,15 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         int board = gm_app_board();
         if (board && board == g_reviveBoard && gm_valid_ptr(g_reviveBall) &&
             !IsBadReadPtr((void *)g_reviveBall, 0x800)) {
+            /* One-shot consume: without this, one wrong-gravity touch
+             * permanently revives this ball's later LEGIT axis==0 LIMIT
+             * kills on the same board and race (god-mode). */
             if (*(unsigned char *)(g_reviveBall + 0x2E9) == 1) {
                 *(unsigned char *)(g_reviveBall + 0x768) = 1;
                 *(unsigned char *)(g_reviveBall + 0x2E9) = 0;
                 { char lb[64]; int n2 = wsprintfA(lb, "[odd] revived\r\n"); wlog(lb, n2); }
+                g_reviveBall = 0;
+                g_reviveBoard = 0;
             }
         } else {
             g_reviveBall = 0;
@@ -633,7 +655,8 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
      * quad lives in a sub-mesh, so touches do arrive and the gm_06 touch
      * path handles them by hash. This driver covers stock-geometry gaps
      * (and customs without quads): drive (A)/(B) from S1 POS positions.
-     * Edge-trigger per ball (0x2CD bits 1/2), re-arm on exit. */
+     * Edge-trigger per ball (0x2CD bits 8/16 — hammer owns 1/2/4,
+ * never share an edge byte with another driver). Re-arm on exit. */
     {
     int board = gm_app_board();
     if (board && !*(unsigned char *)(board + 0x874)) {
@@ -648,6 +671,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         if (bi) {
             void *mw = NULL;
             static int brdChecked = 0;
+            static int s_brdEpoch = 0;
             static int brdHas = 0;
             /* S1 anchor cache: POS tables are level-static, so resolve all
              * 10 BRANCH(A/B)-POS0i once per board instead of 10 full
@@ -661,10 +685,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             }
             if (mw) {
                 int k;
-                if (board != brdChecked) {
+                if (board != brdChecked || g_epoch != s_brdEpoch) {
                     float pp0[3];
                     int f2, i2;
-                    brdChecked = board;
+                    brdChecked = board; s_brdEpoch = g_epoch;
                     brdHas = (FindS1Position(mw, "BRANCH(A)-POS01", pp0) ||
                               FindS1Position(mw, "BRANCH(B)-POS01", pp0));
                     s_posBoard = board; s_posVA = 0; s_posVB = 0;
@@ -695,7 +719,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                     bz = *(float *)(b + 0x16C);
                     for (f = 0; f < 2; f++) {
                         const char *br = f ? "BRANCH(B)" : "BRANCH(A)";
-                        int bit = f ? 2 : 4;
+                        int bit = f ? 16 : 8;
                         int i, hit = 0;
                         for (i = 1; i <= 5 && !hit; i++) {
                             float *pp;
@@ -736,9 +760,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
             int board = gm_app_board();
         if (board) {
             static int skyDoneBoard = 0;
+            static int skyEpoch = 0;
             void *ext = GetBoardExt((void *)board);
-            if (board != skyDoneBoard && ext) {
-                skyDoneBoard = board;
+            if ((board != skyDoneBoard || skyEpoch != g_epoch) && ext) {
+                skyDoneBoard = board; skyEpoch = g_epoch;
                 if (GetBoardFeat((void *)board) & FEAT_SKY_PILLARS) {
                     int m1 = *(int *)((char *)ext + UNI_POPCYL_MESH_BASE);
                     int m84 = 0, m88 = 0;
@@ -852,11 +877,36 @@ static int gm_report_ball(int board, int reported)
     if (bitems) {
         for (bi = 0; bi < bcnt; bi++) {
             int bl = bitems[bi];
+            if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
+            if (IsBadReadPtr((void *)(bl + 0xC3C), 1)) continue;
+            if (*(char *)(bl + 0xC3C)) return bl;
+        }
+        for (bi = 0; bi < bcnt; bi++) {
+            int bl = bitems[bi];
             int pid;
             if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
             if (IsBadReadPtr((void *)(bl + 0x18), 4)) continue;
             pid = *(int *)(bl + 0x18);
             if (pid >= 0 && pid <= 3) return bl;
+        }
+        if (reported && gm_valid_ptr(reported) && !IsBadReadPtr((void *)reported, 0x810) &&
+            !IsBadReadPtr((void *)(reported + 0x164), 12)) {
+            float rx = *(float *)(reported + 0x164);
+            float ry = *(float *)(reported + 0x168);
+            float rz = *(float *)(reported + 0x16C);
+            int bb = 0;
+            float bd = -1.0f;
+            for (bi = 0; bi < bcnt; bi++) {
+                int bl = bitems[bi];
+                if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
+                if (IsBadReadPtr((void *)(bl + 0x164), 12)) continue;
+                { float dx = *(float *)(bl + 0x164) - rx;
+                  float dy = *(float *)(bl + 0x168) - ry;
+                  float dz = *(float *)(bl + 0x16C) - rz;
+                  float d2 = dx * dx + dy * dy + dz * dz;
+                  if (bd < 0.0f || d2 < bd) { bd = d2; bb = bl; } }
+            }
+            if (bb) return bb;
         }
         for (bi = 0; bi < bcnt; bi++) {
             int bl = bitems[bi];
@@ -865,7 +915,6 @@ static int gm_report_ball(int board, int reported)
     }
     return 0;
 }
-
 int gm_app_raw(void)
 {
     int app = 0;
@@ -1057,7 +1106,15 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
        * via gm_throttle_board at event entry). */
       if ((gm_hostP0 || gm_hostP1) && gm_throttle(128) && a && b && !IsBadReadPtr(b, 16)) { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] host b=%s p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)gm_hostP0, (unsigned)gm_hostP1); wlog(pd, pn); } }
     if (!g_bus) return;
-    if (!a || !b || IsBadReadPtr(b, 16)) return;
+    if (!a || !b) return;
+    /* Name hardening (Tower 0xA8EA/0xAA4A crash, ORIG parity): require
+     * the full 64-byte probe + NUL termination before any unbounded
+     * compare. E:CATAPULTBOTTOM needs 17B and gm_atol(name+8) reads
+     * to NUL. Anything less runs native collision only. */
+    { int nn = 0;
+      if (IsBadReadPtr(b, 64)) nn = -1;
+      else { while (nn < 63 && b[nn]) nn++; if (nn >= 63) nn = -1; }
+      if (nn < 0) return; }
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
      * on replica boards, so the loader's touch report drives Launch here —
      * same block as gm_06, fed by the report instead of the inline path). */
@@ -1077,7 +1134,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             bitems = *(int **)(board + 0x29D4 + 0x40C);
                     }
                     if (bitems && !IsBadReadPtr(bitems, bcnt * 4)) {
-                        int ci;
+                        int ci, fired = 0;
                         for (ci = 0; ci < count; ci++) {
                             int item = data[ci];
                             float cx, cy, cz;
@@ -1106,10 +1163,13 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                 int bl = bitems[0];
                                 if (gm_valid_ptr(bl) && !IsBadReadPtr((void *)bl, 0x810)) best = bl;
                             }
-                            if (best && *(int *)(best + 0x808) < 1) {
+                            /* First fire wins (ORIG fired only the
+                             * scene-matched catapult). */
+                            if (best && !fired && *(int *)(best + 0x808) < 1) {
                                 *(int *)(best + 0x808) = 1000;
                                 *(int **)(item + 0x10EC) = best;
                                 if (g_CatapultLaunch) g_CatapultLaunch((void *)item);
+                                fired = 1;
                                 {
                                     int pw = CatapultGetPower((void *)item);
                                     if (pw > 0) *(int *)(item + 0x10F4) = 50 * pw / 100;
@@ -1752,23 +1812,25 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_BELL)) && my_strnicmp(nm, "E:BELL", 6) == 0) {
-                    if (g_BellActivate && *(int *)((char *)ext + UNI_BELL_OBJ)) {
+                    /* Singleton press first (gated, as native). */
+                    if (g_BellActivate && *(int *)((char *)ext + UNI_BELL_OBJ))
                         g_BellActivate((void *)*(int *)((char *)ext + UNI_BELL_OBJ));
-                        {
-                            int nbl = Gm_DrawerCount(ext, 12);
-                            if (nbl > 1) {
-                                int bi6;
-                                for (bi6 = 1; bi6 < nbl && bi6 < 64; bi6++) {
-                                    void *sl = Gm_DynSlotPtr(ext, 12, bi6);
-                                    if (!sl) continue;
-                                    { int bo = (int)((unsigned *)sl)[2];
-                                      if (bo && !IsBadReadPtr((void *)bo, 4)) g_BellActivate((void *)bo); }
-                                }
-                            }
-                        }
-                        gm_award(app, board, lb, 500);
-                        { char lb2[64]; int n2 = wsprintfA(lb2, "[bell] BELL\r\n"); wlog(lb2, n2); }
+                    /* Extra bells (drawers #1+, own objs). */
+                    { int nbl = Gm_DrawerCount(ext, 12);
+                      if (nbl > 1 && g_BellActivate) {
+                          int bi6;
+                          for (bi6 = 1; bi6 < nbl && bi6 < 64; bi6++) {
+                              void *sl = Gm_DynSlotPtr(ext, 12, bi6);
+                              if (!sl) continue;
+                              { int bo = (int)((unsigned *)sl)[2];
+                                if (bo && !IsBadReadPtr((void *)bo, 4)) g_BellActivate((void *)bo); }
+                          }
+                      }
                     }
+                    /* Award is NOT gated on the singleton (ORIG parity:
+                     * bell-less boards still pay +500 + popup). */
+                    gm_award(app, board, lb, 500);
+                    { char lb2[64]; int n2 = wsprintfA(lb2, "[bell] BELL\r\n"); wlog(lb2, n2); }
                 }
             }
         }
@@ -2090,7 +2152,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIT)) && my_stricmp(nm, "E:LIMIT") == 0) {
                     int axis = *(int *)((char *)lb + 0x748);
                     int grav = (*(unsigned char *)((char *)ext + COLL_FLAG_GRAVITY)) ? 1 : 0;
-                    { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIT ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
+                    if (gm_throttle(256)) { char lb2[96]; int n2 = wsprintfA(lb2, "[odd] LIMIT ax=%d grav=%d ext=0x%X\r\n", axis, grav, (unsigned)ext); wlog(lb2, n2); }
                     /* Compensation writes run ONLY under custom gravity.
                      * On stock-gravity boards native LIMIT is authoritative;
                      * touching ball state there poisoned teardown. Diag stays. */
@@ -2098,10 +2160,6 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (axis == 0) {
                         *(unsigned char *)((char *)lb + 0x768) = 0;
                         *(unsigned char *)((char *)lb + 0x2E9) = 1;
-                    }
-                    if (diff != 0 && g_AthenaListRemoveByValue) {
-                        int mgObj = *(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
-                        if (mgObj) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
                     }
                     /* Wrong-gravity false kill: native kills ungated and we
                      * can't veto it — clear immediately (pre-engine case)
@@ -2113,6 +2171,12 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         g_reviveBall = lb;
                     }
                     }
+                    /* Sky heat-list removal is gravity-independent (native
+                     * removes whenever difficulty != 0). */
+                    if (diff != 0 && g_AthenaListRemoveByValue) {
+                        int mgObj = *(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
+                        if (mgObj) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
+                    }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_EXTRATIME)) && my_stricmp(nm, "N:EXTRATIME") == 0) {
                     if (board != g_extimeBoard) { g_extimeBoard = board; g_extimeDone = 0; }
@@ -2123,21 +2187,42 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * via the TIMEBUTTON S1 anchor (proven = DYNCREATE obj)
                      * and run the real press + award. The +0x10E4 gate keeps
                      * this from double-firing when gm_06 already ran. */
+                    int extPressed = 0;
                     if (!g_extimeDone && board && ext && g_RotatorTriggerSound) {
                         float bp[3];
                         void *bmw = (!IsBadReadPtr((void *)(board + BOARD_MESHWORLD), 4)) ? *(void **)(board + BOARD_MESHWORLD) : NULL;
                         if (bmw && !IsBadReadPtr(bmw, 0x500) && FindS1Position(bmw, "TIMEBUTTON", bp)) {
                             int bo = gm_exact_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f, 1);
                             if (!bo) bo = gm_nearest_obj(board, ext, 15, bp[0], bp[1], bp[2], 200.0f);
+                            /* S1-walk (via==2) has no object-type check: confirm
+                             * rotator-family vtable vs a live drawer obj before
+                             * pressing, so a stray prop near the anchor can't
+                             * fire the button. */
+                            if (bo && g_nearest_via == 2 && !IsBadReadPtr((void *)bo, 4)) {
+                                int ok = 0, nd2 = Gm_DrawerCount(ext, 15), si2;
+                                if (nd2 > 64) nd2 = 64;
+                                for (si2 = 0; si2 < nd2 && !ok; si2++) {
+                                    void *sl2 = Gm_DynSlotPtr(ext, 15, si2);
+                                    int so2;
+                                    if (!sl2 || IsBadReadPtr(sl2, 64)) continue;
+                                    so2 = ((int *)sl2)[2];
+                                    if (!so2 || !gm_valid_ptr(so2) || IsBadReadPtr((void *)so2, 4)) continue;
+                                    if (so2 == bo || *(int *)so2 == *(int *)bo) ok = 1;
+                                }
+                                if (!ok) bo = 0;
+                            }
                             if (bo && !IsBadReadPtr((void *)bo, 0x1100) && *(char *)(bo + 0x10E4) == 0) {
                                 char fb[96]; int fn2;
                                 g_RotatorTriggerSound((void *)bo);
                                 fn2 = wsprintfA(fb, "[up] EXTRATIME press obj=0x%X\r\n", (unsigned)bo);
                                 wlog(fb, fn2);
+                                extPressed = 1;
                             }
                         }
                     }
-                    if (!g_extimeDone && app) {
+                    /* Award only on a resolved press (ORIG parity: the
+                     * award lived inside the button-resolution branch). */
+                    if (!g_extimeDone && app && extPressed) {
                         int gameMode = IsBadReadPtr((void *)(app + 0x220), 4) ? 0 : *(int *)(app + 0x220);
                         int pidxA = *(int *)(lb + 0x18);
                         g_extimeDone = 1;

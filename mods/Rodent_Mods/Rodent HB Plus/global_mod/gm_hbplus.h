@@ -5,12 +5,12 @@
  * in mods/Rodent_Mods/_WIP (The Global Mod)/src stay untouched; these are
  * copies that compile under MinGW -nostdlib + the HB+ 17-entry vtable.
  *
- * Frame v1 policy:
+ * Frame policy (trial-by-fire: g_gmFeaturesOn=1, all families awake):
  *   - All hooks install lazily from game_update (never DllMain/threads).
  *   - Slot-29 dispatcher replacement is OUT (decision: the HB+ loader owns
- *     collision reports; features react to loader events per-family later).
- *   - Features dormant (g_gmFeaturesOn=0): S1 census runs, feat flags stay
- *     clear, handlers call through to native. Vanilla-identical play = win.
+ *     collision reports; features react to loader event_collide reports).
+ *   - S1 census runs per level; presence flags drive update/create/render
+ *     behaviors. Event-side reactions rewired report-by-report.
  *   - int-only logging everywhere (wsprintfA has no float support).
  */
 #ifndef GM_HBPLUS_H
