@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include "hambus.h"
 #include "gm_hbplus.h"
+#include <tlhelp32.h> /* module-walk resolve of host GetLastCollisionPair */
 
 #define HAMSTERBALL_API_VERSION 3
 typedef struct HamsterballAPI HamsterballAPI;
@@ -582,8 +583,6 @@ static int gm_nearest_obj(int board, void *ext, int family,
     return best;
 }
 
-static void gm_pair2_install(void);
-static int gm_pair2_lookup(const char *b, int *p0, int *p1);
 
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
@@ -591,7 +590,6 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
     if (!g_installed) {
         g_installed = 1;
         PatchThread(NULL);
-        gm_pair2_install();
         wlog("[gm] frame installed\r\n", 24);
     }
     /* Menu-transition latch clear: retries can reuse the same board address,
@@ -915,113 +913,64 @@ static void gm_snd3d(int app, int devOff, int lb)
  * the game itself dereferences next, so the reads are as safe as the game.
  * No calls in the cave (register-only); ring keyed by loader name on lookup.
  * Record-only phase: resolvers stay nearest until the diag proves p0/p1. */
-int gm_pair2_ring[8 * 4];
-int gm_pair2_idx = 0;
-void *gm_pair2_back = 0;
-int gm_pair2_on = 0;
-__attribute__((naked)) static void gm_pair2_cave(void) {
-    /* Stage 1: counter only. */
-    __asm__ __volatile__(
-        "movl 0x54(%%esp), %%edi\n\t"
-        "movl 0x4(%%edi), %%eax\n\t"
-        "pushal\n\t"
-        "pushfl\n\t"
-        "incl _gm_pair2_fires\n\t"
-        "movl 0x04(%%esp), %%ecx\n\t"
-        "movl %%ecx, _gm_pair2_p0\n\t"
-        "movl (%%ecx), %%ecx\n\t"
-        "movl %%ecx, _gm_pair2_q0\n\t"
-        "movl 0x47C(%%ecx), %%ecx\n\t"
-        "movl %%ecx, _gm_pair2_ent\n\t"
-        "popfl\n\t"
-        "popal\n\t"
-        "jmp *_gm_pair2_back\n\t"
-        ::: "memory");
-}
-int gm_pair2_fires = 0;
-int gm_pair2_p0 = 0;
-int gm_pair2_q0 = 0;
-int gm_pair2_ent = 0;
-static void gm_pair2_install(void) {
-    unsigned char *t;
-    unsigned oldP = 0;
-    if (gm_pair2_on || !g_moduleBase) return;
-    t = (unsigned char *)(g_moduleBase + 0xC5EC);
-    if (IsBadReadPtr(t, 8)) return;
-    if (t[0] != 0x8B || t[1] != 0x7C || t[2] != 0x24 || t[3] != 0x54 ||
-        t[4] != 0x8B || t[5] != 0x47 || t[6] != 0x04 ||
-        t[7] != 0x6A || t[8] != 0x08) {
-        wlog("[pair2] shape mismatch, tap off\r\n", 34);
-        return;
-    }
-    gm_pair2_back = (void *)(t + 7);
-    gm_pair2_fires = 0;
-    if (!VirtualProtect(t, 8, PAGE_EXECUTE_READWRITE, &oldP)) return;
-    {
-        int rel = (char *)&gm_pair2_cave - (char *)(t + 5);
-        t[0] = 0xE9;
-        *(int *)(t + 1) = rel;
-        t[5] = 0x90; t[6] = 0x90;
-    }
-    VirtualProtect(t, 8, oldP, &oldP);
-    { void *h = GetModuleHandleA("kernel32.dll"); void (__stdcall *fic)(void*,void*,unsigned) = 0;
-      if (h) fic = (void (__stdcall *)(void*,void*,unsigned))GetProcAddress(h, "FlushInstructionCache");
-      if (fic) fic((void*)-1, t, 8); }
-    gm_pair2_on = 1;
-    wlog("[pair2] chained exact3\r\n", 25);
-}
-static int gm_pair2_lookup(const char *b, int *p0, int *p1) {
-    int i;
-    if (!b || !p0 || !p1) return 0;
-    for (i = 0; i < 8; i++) {
-        int slot = (gm_pair2_idx - 1 - i) & 7;
-        char *rn;
-        int bl = 0;
-        while (bl < 64 && b[bl]) bl++;
-        if (bl >= 64) return 0;
-        {
-            int ci;
-            for (ci = 0; ci < 4; ci++) {
-                int co = gm_pair2_ring[slot * 4 + ci];
-                int q0, q1; char *rn;
-                if (!co || IsBadReadPtr((void *)co, 8)) continue;
-                q0 = *(int *)co; q1 = *(int *)(co + 4);
-                if (!q0 || !q1) continue;
-                if (IsBadReadPtr((void *)q0, 16) || IsBadReadPtr((void *)q1, 16)) continue;
-                rn = IsBadReadPtr((void *)q1, 0x868) ? 0 : *(char **)(q1 + 0x864);
-                if (!rn || IsBadReadPtr(rn, 8)) continue;
-                {
-                    int rl = 0;
-                    while (rl < 64 && rn[rl]) rl++;
-                    if (rl >= 64) continue;
-                }
-                if (my_stricmp(rn, b) == 0) { *p0 = q0; *p1 = q1; return 1; }
-            }
+/* Host-pair identity (loader GetLastCollisionPair export).
+ * The mid-dispatch tap this replaces (record-then-tailjump inside 0x40C5D0,
+ * hardcoding the [esp+0x54] frame) crashed at race finish (AV 0x40BEE9,
+ * bisect-proven): a client-side second hook on the dispatch path is not
+ * safe. The pair now comes from the host itself, which stores it before the
+ * mod event loop, so it is exact and synchronous with the event handled.
+ * Old loaders lack the export: resolve fails, pair stays 0, every consumer
+ * falls back to proximity (same as tap-off). */
+typedef void (__stdcall *HostPairFn)(int *, int *);
+int gm_hostP0 = 0, gm_hostP1 = 0;
+static HostPairFn s_hostPairFn = 0;
+static int s_hostPairTried = 0;
+static void gm_hostpair_resolve(void) {
+    HANDLE snap;
+    MODULEENTRY32 me;
+    if (s_hostPairTried) return;
+    s_hostPairTried = 1;
+    /* Self-configuring: walk our own loaded modules, first export wins.
+     * No hardcoded loader DLL name. */
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
+    if (snap == (HANDLE)-1) return;
+    me.dwSize = sizeof(me);
+    if (Module32First(snap, &me)) do {
+        HMODULE h = GetModuleHandleA(me.szModule);
+        if (h) {
+            HostPairFn f = (HostPairFn)GetProcAddress(h, "GetLastCollisionPair");
+            if (f) { s_hostPairFn = f; break; }
         }
-    }
-    return 0;
+    } while (Module32Next(snap, &me));
+    CloseHandle(snap);
+    { char lb[96]; int n2 = wsprintfA(lb, "[pair2] host %s\r\n", s_hostPairFn ? "GetLastCollisionPair resolved" : "export missing, proximity fallback"); wlog(lb, n2); }
+}
+/* Per-touch fetch: the host stored this touch's pair just before our event. */
+static void gm_hostpair_poll(void) {
+    int a = 0, b = 0;
+    gm_hostP0 = 0; gm_hostP1 = 0;
+    gm_hostpair_resolve();
+    if (!s_hostPairFn) return;
+    s_hostPairFn(&a, &b);
+    if (gm_valid_ptr(a)) gm_hostP0 = a;
+    if (gm_valid_ptr(b)) gm_hostP1 = b;
 }
 
-/* Exact touch identity from the pair2 tap (stage 4+).
- * ent = [[collObj]+0x47C] = entity owning the touched mesh, captured in-cave
- * with vanilla-safe derefs. No distance search: accept on family membership
- * alone (drawer member, or vtable match vs a live drawer obj of the same
- * family). Else 0 = caller falls back to nearest. via=3.
- * Stale ent (loader event runs ~1 touch ahead of the tap) costs at most one
- * touch on the previous deck per platform entry; ent resets on board change
- * so a new level never inherits the old deck.
- * Built because idx-0 legacy singletons (e.g. Wobbly #0) live in no drawer
- * slot: nearest confidently drove a far neighbor 159 touches straight
- * (ent #0 vs obj #1, user standing on #0, rider+tilt on the wrong deck). */
+/* Exact touch identity from the host pair (GetLastCollisionPair).
+ * The loader stores this touch's instance pair before our event, so p0/p1
+ * name the exact instance: drawer member match first, then vtable match
+ * vs a live drawer obj of the same family (covers idx-0 legacy singletons
+ * like Wobbly #0, which live in no drawer slot). Else 0 = caller falls
+ * back to nearest. via=3. No distance search on a hit. */
 static int gm_exact_obj(int board, void *ext, int family,
     float bx, float by, float bz, float maxR, int nogate)
 {
-    int ent, nd, si, refvt = 0, famok = 0;
+    int ent = 0, nd, si, refvt = 0, famok = 0;
     float gate2;
     if (!board || !ext) return 0;
-    ent = gm_pair2_ent;
-    if (!ent || !gm_valid_ptr(ent)) return 0;
-    if (IsBadReadPtr((void *)ent, 0x1524)) return 0;
+    /* Host pair names the exact touched instance (old loader = 0,0 and
+     * every caller falls back to nearest, same as tap-off). */
+    if (!gm_hostP0 && !gm_hostP1) return 0;
     nd = Gm_DrawerCount(ext, family);
     if (nd > 64) nd = 64;
     for (si = 1; si < nd; si++) {
@@ -1031,26 +980,21 @@ static int gm_exact_obj(int board, void *ext, int family,
         so = ((int *)sl)[2];
         if (!so || !gm_valid_ptr(so)) continue;
         if (IsBadReadPtr((void *)so, 16)) continue;
-        if (so == ent) { famok = 1; break; }
+        if (so == gm_hostP0 || so == gm_hostP1) { ent = so; famok = 1; break; }
         if (!refvt) refvt = *(int *)so;
     }
     if (!famok) {
         /* Not a drawer member (idx-0 legacy, e.g. Wobbly #0): vtable must
          * match some live drawer obj of the family (drawers mix vtables,
          * e.g. 13 = wobbly+wavy, so scan all, not just the first). */
-        if (IsBadReadPtr((void *)ent, 4)) return 0;
-        if (refvt && *(int *)ent == refvt) famok = 1;
-        else {
-            int ev = *(int *)ent;
-            for (si = 1; si < nd && !famok; si++) {
-                void *sl = Gm_DynSlotPtr(ext, family, si);
-                int so;
-                if (!sl || IsBadReadPtr(sl, 64)) continue;
-                so = ((int *)sl)[2];
-                if (!so || !gm_valid_ptr(so)) continue;
-                if (IsBadReadPtr((void *)so, 16)) continue;
-                if (*(int *)so == ev) famok = 1;
-            }
+        int cand[2];
+        int ci;
+        cand[0] = gm_hostP0; cand[1] = gm_hostP1;
+        for (ci = 0; ci < 2 && !famok; ci++) {
+            int px = cand[ci];
+            if (!px || !gm_valid_ptr(px)) continue;
+            if (IsBadReadPtr((void *)px, 4)) continue;
+            if (refvt && *(int *)px == refvt) { ent = px; famok = 1; }
         }
         if (!famok) return 0;
     }
@@ -1090,7 +1034,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             int i, known = 0;
             if (board != snfBoard) {
                 char bb[64]; int nbb;
-                snfBoard = board; gm_pair2_ent = 0;
+                snfBoard = board;
                 for (i = 0; i < 64; i++) snfSeen[i] = 0;
                 nbb = wsprintfA(bb, "[touch] BOARD board=0x%X\r\n", (unsigned)board);
                 wlog(bb, nbb);
@@ -1107,15 +1051,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
         }
     }
-    { int q0 = 0, q1 = 0, hit = 0;
-      if (a && b && !IsBadReadPtr(b, 16) && gm_pair2_on) {
-          int bl = 0; while (bl < 64 && ((char *)b)[bl]) bl++;
-          if (bl < 64) hit = gm_pair2_lookup((const char *)b, &q0, &q1);
-          /* Throttled: per-touch open/write/close here recreated the file
-           * I/O lag DebugLog was disabled for (bit 128 free, board reset
-           * via gm_throttle_board at event entry). */
-          if (gm_throttle(128)) { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] b=%s fires=%d p0=0x%X q0=0x%X ent=0x%X\r\n", (const char *)b, gm_pair2_fires, (unsigned)gm_pair2_p0, (unsigned)gm_pair2_q0, (unsigned)gm_pair2_ent); wlog(pd, pn); }
-      } }
+    { gm_hostpair_poll();
+      /* Throttled: per-touch open/write/close here recreated the file
+       * I/O lag DebugLog was disabled for (bit 128 free, board reset
+       * via gm_throttle_board at event entry). */
+      if ((gm_hostP0 || gm_hostP1) && gm_throttle(128) && a && b && !IsBadReadPtr(b, 16)) { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] host b=%s p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)gm_hostP0, (unsigned)gm_hostP1); wlog(pd, pn); } }
     if (!g_bus) return;
     if (!a || !b || IsBadReadPtr(b, 16)) return;
     /* E:CATAPULTBOTTOM rewire (frame: the native slot-29 arming doesn't fire
