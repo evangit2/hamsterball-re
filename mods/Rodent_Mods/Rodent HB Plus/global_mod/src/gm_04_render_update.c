@@ -595,10 +595,15 @@ void UniversalRenderImpl(void *board, int unk) {
         SkyBoxDraw(board, ext);
     }
     /* ── Sky Pillars (native render tail 0x410FBE-0x41107C, binary-verified) ──
-     * Renders the skypillar mesh (board+0x436C) at each PILLAR S1 position
-     * (g_skyPillarPos filled by scene-tails walk — the native +0x4394 hook
-     * list can't be used: Setup re-inits it and 0x453810 merges sublists,
-     * not items). Per pillar: Timer_Init, Timer-v[0x8] pose, mesh-v[0x1C]
+     * Renders the skypillar mesh at each PILLAR S1 position (g_skyPillarPos
+     * filled by scene-tails walk — the native +0x4394 hook list can't be
+     * used: Setup re-inits it and 0x453810 merges sublists, not items).
+     * MASHUP RULE: board+0x436C is cross-family shared (glass positions,
+     * wobbly meshes, neon objects) — native gives it one meaning per race,
+     * but a mashup level carries several families at once. So the mesh
+     * comes from ext+REND_SKY_MESH first (filled by SkySceneTails when
+     * PILLARs are present); board+0x436C is only a legacy fallback.
+     * Per pillar: Timer_Init, Timer-v[0x8] pose, mesh-v[0x1C]
      * render, Timer_Cleanup. Both v-calls are callee-clean (ret 12 / ret 8)
      * — hand-rolled asm, MinGW __thiscall caller-cleans and would corrupt
      * ESP (verified by objdump of thiscall shape).
@@ -609,7 +614,9 @@ void UniversalRenderImpl(void *board, int unk) {
     {
         extern float g_skyPillarPos[128 * 3];
         extern int g_skyPillarCount;
-        DWORD pmesh = *(DWORD *)((char *)board + 0x436C);
+        DWORD pmesh = *(DWORD *)((char *)ext + REND_SKY_MESH);
+        if ((!pmesh || IsBadReadPtr((void *)pmesh, 8)) && BoardHasOffset(board, 0x436C, 4))
+            pmesh = *(DWORD *)((char *)board + 0x436C);
         { static int pgOnce = 0; if (!pgOnce) { pgOnce = 1;
           char pg[96]; wsprintfA(pg, "SKY-PILLARS render n=%d mesh=0x%X",
             g_skyPillarCount, pmesh);
