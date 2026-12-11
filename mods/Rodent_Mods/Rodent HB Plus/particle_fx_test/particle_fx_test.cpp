@@ -131,8 +131,8 @@ static void setup_board(int ball) {
     g_homeX = *(float*)(ball + BALL_POS_X);
     g_homeY = *(float*)(ball + BALL_POS_Y);
     g_homeZ = *(float*)(ball + BALL_POS_Z);
-    g_mid = pMesh("Meshes\\Bell");
-    if (!g_mid) { tlog("test mesh load failed"); return; }
+    g_mid = pMesh(0);  /* native TarBubble object: zero loader risk */
+    if (!g_mid) { tlog("test native mesh failed"); return; }
     /* [3] 2D Star.png emitter, fixed at start spot */
     for (i = 0; i < (int)sizeof(e); i++) ((char*)&e)[i] = 0;
     e.max = 20; e.life = 45; e.every = 4; e.count = 1;
@@ -258,6 +258,12 @@ static void __thiscall test_update(void*) {
         r3.mesh = g_mid;
         pSpawn3D(&r3);
         if (g_burstLog == 1) { g_burstLog = 2; tlog("3d burst fired"); }
+    }
+    /* one-shot loader probe, long after the demo is visibly running:
+     * lowercase bell. Result only lands in the log. */
+    if (g_tick == 300) {
+        int bell = pMesh("Meshes\\bell");
+        tlog(bell ? "bell loaded" : "bell failed");
     }
 }
 

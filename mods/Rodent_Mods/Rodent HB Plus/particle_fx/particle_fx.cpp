@@ -93,6 +93,7 @@ typedef struct meshnode_s {
 } meshnode_t;
 static meshnode_t* g_meshHead = 0;
 static int g_meshNextId = 1;
+static char g_meshFail[64] = { 0 };  /* sticky: one failed file per boot */
 static meshnode_t* mesh_find(int id);
 static int m3_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size, float up,
@@ -366,6 +367,8 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define TIMER_VT_POSE_EXPECT 0x00457B80
 #define MESH_VT_DRAW      0x1C        /* slot7 = draw */
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
+#define APP_TAR_MESH      0x5A4       /* boot-loaded TarBubble mesh object */
+#define FX_NATIVE_MESH    -1          /* Mesh(NULL): use App+0x5A4, zero loader risk */
 #define FX_NATIVE_SCALE   0.35f
 #define FX_M3_MAX         64
 
@@ -420,7 +423,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn3D(const fx_req3d_t
     float x, y, z;
     if (!r || IsBadReadPtr((void*)r, sizeof(*r))) return 0;
     if (!g_ctorOk) return 0;
-    if (!mesh_find(r->mesh)) return 0;
+    if (r->mesh != FX_NATIVE_MESH && !mesh_find(r->mesh)) return 0;
     board = g_lastBoard;
     if (!valid_ptr(board) || IsBadReadPtr((void*)board, 0x900)) return 0;
     if (*(char*)(board + BOARD_PAUSED_FLAG)) return 0;
@@ -502,7 +505,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter3D(const fx_emitt
     emit3node_t* n;
     if (!e || IsBadReadPtr((void*)e, sizeof(*e))) return 0;
     if (!g_ctorOk) return 0;
-    if (!mesh_find(e->mesh)) return 0;
+    if (e->mesh != FX_NATIVE_MESH && !mesh_find(e->mesh)) return 0;
     if (e->max < 1 || e->max > 64) return 0;
     if (e->life < 1 || e->life > 600) return 0;
     if (e->every < 1 || e->every > 600) return 0;
@@ -785,22 +788,34 @@ static void* mesh_load_game(int app, const char* path) {
 }
 
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
-    int i, app;
+    int i, app, same;
     char path[64];
     void* mesh;
     meshnode_t* n;
-    if (!file || IsBadReadPtr((void*)file, 1)) return 0;
     if (!g_ctorOk) return 0;
+    if (!file) return FX_NATIVE_MESH;  /* native TarBubble, no loader call */
+    if (IsBadReadPtr((void*)file, 1)) return 0;
     for (i = 0; i < 64; i++) {
         if (IsBadReadPtr((void*)(file + i), 1)) return 0;
         path[i] = file[i];
         if (!file[i]) break;
     }
     if (i == 0 || i >= 64) return 0;
+    /* sticky refuse: one failed file per boot, never retry */
+    same = 1;
+    for (i = 0; i < 64; i++) {
+        if (path[i] != g_meshFail[i]) { same = 0; break; }
+        if (!path[i]) break;
+    }
+    if (same && g_meshFail[0]) return 0;
     app = get_app_raw();
     if (!app) return 0;
     mesh = mesh_load_game(app, path);
     if (!mesh) {
+        for (i = 0; i < 64; i++) {
+            g_meshFail[i] = path[i];
+            if (!path[i]) break;
+        }
         flogline("mesh load failed");
         return 0;
     }
@@ -821,7 +836,7 @@ static int m3_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size, float up,
                     int emit, int mesh) {
     int i;
-    if (!mesh_find(mesh)) return 0;
+    if (mesh != FX_NATIVE_MESH && !mesh_find(mesh)) return 0;
     for (i = 0; i < FX_M3_MAX; i++) {
         if (!g_m3[i].live) {
             m3_t* b = &g_m3[i];
@@ -914,9 +929,15 @@ static void m3_draw_all(int app) {
     for (i = 0; i < FX_M3_MAX; i++) {
         m3_t* b = &g_m3[i];
         if (!b->live) continue;
-        mn = mesh_find(b->mesh);
-        if (!mn) { b->live = 0; continue; }
-        mesh = mn->mesh;
+        if (b->mesh == FX_NATIVE_MESH) {
+            /* boot-loaded TarBubble object, no registry, no loader */
+            if (IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) { b->live = 0; continue; }
+            mesh = *(void**)(app + APP_TAR_MESH);
+        } else {
+            mn = mesh_find(b->mesh);
+            if (!mn) { b->live = 0; continue; }
+            mesh = mn->mesh;
+        }
         if (!valid_ptr((int)mesh) || IsBadReadPtr(mesh, 4)) { b->live = 0; continue; }
         mvt = *(int*)mesh;
         if (!valid_ptr(mvt)
