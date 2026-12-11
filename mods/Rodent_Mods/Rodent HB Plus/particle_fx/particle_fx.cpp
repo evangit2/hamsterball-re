@@ -320,9 +320,8 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
     return (HamsterballAPI*)obj;
 }
 
-/* ---- emitters: named, parameterized, mod-driven sources ---- */
-#define FX_MAX_EMIT 8
-
+/* ---- emitters: named, parameterized, mod-driven sources ----
+ * Heap-linked, unlimited: each brain holds its own id, no slot budget. */
 typedef struct {
     int live;
     int lastBoard;
@@ -336,19 +335,34 @@ typedef struct {
     float vx, vy, vz, grav;
     int tick;
 } fxemit_t;
-static fxemit_t g_emit[FX_MAX_EMIT];
+typedef struct emitnode_s {
+    fxemit_t d;
+    int id;
+    struct emitnode_s* next;
+} emitnode_t;
+static emitnode_t* g_emitHead = 0;
+static int g_emitNextId = 1;
 
-static int emit_live_count(int idx) {
-    int i, n = 0;
+static emitnode_t* emit_find(int id) {
+    emitnode_t* n;
+    if (id < 1) return 0;
+    for (n = g_emitHead; n; n = n->next)
+        if (n->id == id && n->d.live) return n;
+    return 0;
+}
+
+static int emit_live_count(emitnode_t* n) {
+    int i, c = 0;
     for (i = 0; i < FX_BB_MAX; i++)
-        if (g_bb[i].live && g_bb[i].emit == idx + 1) n++;
-    return n;
+        if (g_bb[i].live && g_bb[i].emit == n->id)
+            c++;
+    return c;
 }
 
 static void emit_tick(void) {
-    int i;
-    for (i = 0; i < FX_MAX_EMIT; i++) {
-        fxemit_t* e = &g_emit[i];
+    emitnode_t* n;
+    for (n = g_emitHead; n; n = n->next) {
+        fxemit_t* e = &n->d;
         float sx, sy, sz;
         int k, room, live;
         if (!e->live || e->lastBoard != g_lastBoard) continue;
@@ -365,7 +379,7 @@ static void emit_tick(void) {
         if (sx != sx || sy != sy || sz != sz) continue;
         if (--e->tick > 0) continue;
         e->tick = e->every;
-        live = emit_live_count(i);
+        live = emit_live_count(n);
         room = e->count;
         if (room > e->max - live) room = e->max - live;
         if (g_used >= FX_TICK_BUDGET) continue;
@@ -377,7 +391,7 @@ static void emit_tick(void) {
             if (x != x || y != y || z != z) continue;
             if (bb_spawn(x, y, z, e->vx, e->vy, e->vz, e->grav,
                          (float)e->life, e->size,
-                         e->cr, e->cg, e->cb, i + 1, e->tex)) {
+                         e->cr, e->cg, e->cb, n->id, e->tex)) {
                 g_used++;
                 g_spawned++;
             }
@@ -451,13 +465,15 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Spawn(const particle_req
     return made;
 }
 
-/* Create a named emitter. Loads file once via the game's texture loader.
- * Returns id 1..8, or 0 on failure. Emitters pause across board changes
- * until the owner Moves them (no stale sources). */
+/* Create a named emitter. Heap node, unlimited ids. Loads file once via
+ * the game's texture loader. Returns id (>=1), or 0 on failure.
+ * Dead nodes are recycled; ids never repeat within a boot. Emitters pause
+ * across board changes until the owner Moves them (no stale sources). */
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter_t* e) {
-    int i, free_i = -1, app;
+    int i, app;
     void* tex = 0;
     char path[64];
+    emitnode_t* n;
     if (!e || IsBadReadPtr((void*)e, sizeof(*e))) return 0;
     if (!g_ctorOk) return 0;
     for (i = 0; i < 64; i++) {
@@ -475,15 +491,17 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter
         flogline("emitter texture load failed");
         return 0;
     }
-    for (i = 0; i < FX_MAX_EMIT; i++) {
-        if (!g_emit[i].live) { free_i = i; break; }
+    for (n = g_emitHead; n; n = n->next) {
+        if (!n->d.live) break;  /* recycle dead node */
     }
-    if (free_i < 0) {
-        flogline("no emitter slots");
-        return 0;
+    if (!n) {
+        n = (emitnode_t*)g_op_new(sizeof(emitnode_t));
+        if (!n || IsBadReadPtr((void*)n, sizeof(emitnode_t))) return 0;
+        n->next = g_emitHead;
+        g_emitHead = n;
     }
     {
-        fxemit_t* e2 = &g_emit[free_i];
+        fxemit_t* e2 = &n->d;
         e2->live = 1;
         e2->lastBoard = g_lastBoard;
         e2->tex = tex;
@@ -505,26 +523,25 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter
         e2->grav = (e->grav != e->grav) ? 0.0f : e->grav;
         e2->tick = 0;
     }
-    return free_i + 1;
+    n->id = g_emitNextId++;
+    return n->id;
 }
 
 /* Retarget + re-arm. Clears follow (fixed source from here on). */
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Move(int id, float x, float y, float z) {
-    fxemit_t* e;
-    if (id < 1 || id > FX_MAX_EMIT) return 0;
-    e = &g_emit[id - 1];
-    if (!e->live) return 0;
+    emitnode_t* n = emit_find(id);
+    if (!n) return 0;
     if (x != x || y != y || z != z) return 0;
-    e->x = x; e->y = y; e->z = z;
-    e->follow = 0;
-    e->lastBoard = g_lastBoard;
+    n->d.x = x; n->d.y = y; n->d.z = z;
+    n->d.follow = 0;
+    n->d.lastBoard = g_lastBoard;
     return 1;
 }
 
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Kill(int id) {
-    if (id < 1 || id > FX_MAX_EMIT) return 0;
-    if (!g_emit[id - 1].live) return 0;
-    g_emit[id - 1].live = 0;
+    emitnode_t* n = emit_find(id);
+    if (!n) return 0;
+    n->d.live = 0;
     flogline("emitter killed");
     return 1;
 }

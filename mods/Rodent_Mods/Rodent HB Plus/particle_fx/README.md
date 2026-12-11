@@ -51,7 +51,7 @@ if (st->state == COLD_CHASE && (tick % 3) == 0 && sp) {
 fx_emitter_t e = { 24, 45, 3, 2, x, y, z, ballPtr,
                    18.0f, -10.0f, 30.0f,
                    0.6f, 0.85f, 1.0f, 0, 0, 0, 0.2f, "puff.png" };
-int id = ParticleFX_Emitter(&e);  // 1..8, 0 = failed
+int id = ParticleFX_Emitter(&e);  // >=1, unlimited, 0 = failed
 ParticleFX_Move(id, x, y, z);     // retarget + re-arm (clears follow)
 ParticleFX_Kill(id);              // stop (live puffs fade out)
 ```
@@ -62,6 +62,7 @@ fixed), `spread`, `up`, `size`, `cr/cg/cb`, `vx/vy/vz`, `grav`,
 `file` (in `Textures/`, loaded once via the game's own loader).
 Emitters pause across board changes until `Move`d — no stale sources.
 One-shot `Spawn` still works for bursts; emitters own the ongoing ones.
+Emitter ids are heap nodes with no cap — every brain holds its own id.
 
 ## Install
 
@@ -77,5 +78,5 @@ Reboot after adding. Log: `particle_fx.log` next to the DLL.
   Only TLVERTEX + blend states are touched; all restore to game defaults
   after (no `GetRenderState` — that slot faults). Zero D3D touch unless
   billboards are live.
-- Version gate: `ParticleFX_Version` = 2 (v1 had bubbles only).
+- Version gate: `ParticleFX_Version` = 3 (v1 bubbles only, v2 billboards).
 - No HamsterBus: direct exports.
