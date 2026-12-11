@@ -117,7 +117,7 @@ void Ui_SetHudText(float *rgb, int has);
 #define RVA_SawBlade_SetVariant      0x00034ab0
 #define RVA_Spinner_Level_ctor       0x000396f0
 #define RVA_Secret_ctor              0x0003DFB0 /* Secret_ctor (CreateSecretObjects, Ghidra-verified 2026-09-11) */
-#define RVA_Gear_Level_ctor          0x0003a150
+#define RVA_Judge_Level_ctor         0x0003a150
 #define RVA_Bell_ctor                0x00034d70
 #define RVA_Odd_Lifter_ctor          0x00034e60
 #define RVA_Lifter_ctor              0x00036920

@@ -1009,7 +1009,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "JUDGE", 5) == 0) {
         void *mem = g_operatorNew(0x1100);
         if (mem) {
-            obj = g_GearLevelCtor(mem, (int)board, x, y, z);
+            obj = g_JudgeLevelCtor(mem, (int)board, x, y, z);
             g_AthenaListAppend((void*)((char*)ext + UNI_JUDGE_LIST), (int)obj);
             /* Native appends judges to board+0x4BBC (the live judge list,
              * walked by native scene code). Mirror it — ext-only judges

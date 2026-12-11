@@ -32,7 +32,7 @@ typedef void (__thiscall *Level_AssignTexScales_t)(void *board, void *meshWorld)
 /* CreateDynamicObjects ctor typedefs */
 typedef void *__thiscall (*Ctor3_t)(void *mem, int board, int meshPtr);  /* Tipper, Gluebie, Catapult, Mace, Glass_Level */
 typedef void *__thiscall (*Ctor2_t)(void *mem, int board);  /* Trapdoor */
-typedef void *__thiscall (*Ctor4f_t)(void *mem, int board, float x, float y, float z);  /* Bonk, Bell, Gear_Level */
+typedef void *__thiscall (*Ctor4f_t)(void *mem, int board, float x, float y, float z);  /* Bonk, Bell, Judge */
 typedef void *__thiscall (*Ctor5f_t)(void *mem, int board, float x, float y, float z, float f);  /* Fan, Spinner_Level */
 typedef void *__thiscall (*Ctor3f_t)(void *mem, int board, float x, float y, float z, int meshPtr);  /* Rotator_Impossible, Fallout, NeonPlatform, ArenaStands, Looper, Pendulum, Lifter */
 typedef void *__thiscall (*Ctor6f_t)(void *mem, int board, float x, float y, float z, int meshPtr, int pathObj);  /* Saw, Saw2, Blockdawg */
@@ -97,7 +97,7 @@ static Ctor4f_t g_SawBladeCtor = NULL;
 static SawBlade_SetVariant_t g_SawBladeSetVariant = NULL;
 static Ctor5f_t g_SpinnerLevelCtor = NULL;
 static Ctor5f_t g_SecretCtor = NULL; /* Secret_ctor(mem,board,x,y,z,mesh) — same arity */
-static Ctor4f_t g_GearLevelCtor = NULL;
+static Ctor4f_t g_JudgeLevelCtor = NULL;
 static Ctor4f_t g_BellCtor = NULL;
 static Ctor4f_t g_OddLifterCtor = NULL;
 static Ctor_Lifter_t g_LifterCtor = NULL;
