@@ -1031,12 +1031,12 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                     }
                 }
                 g_AthenaListAppend((void*)((char*)board + 0x4BBC), (int)obj);
-                /* Native parity (0x434C40, run per 0x4BBC item by the native
-                 * Expert create walk): zero obj+0x10F4 + dedup-append obj to
-                 * board+0x2578. Out-params stay NULL by design (non-null out1
-                 * crashes the game-side consumer), so without this 0x2578
-                 * link judges never update or draw = invisible on LFL. */
-                *(BYTE *)((char *)obj + 0x10F4) = 0;
+                /* Native parity: the judge ctor (0x43A150) leaves obj+0x10F4=1
+                 * (down/hidden); the E:ALERTJUDGES plane-time Judge_Reset
+                 * (0x434C40) sets 0 (up). Do NOT stomp it here — zeroing it
+                 * at load spawns judges already-up. Dedup-append obj to
+                 * board+0x2578 (out-params stay NULL by design; without this
+                 * 0x2578 link judges never update or draw). */
                 {
                     void *ul = (void *)((char *)board + UNI_OBJ_LIST);
                     int un = *(int *)((char *)ul + 4);
