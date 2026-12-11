@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v2\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v3\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -1067,6 +1067,49 @@ static int gm_exact_obj(int board, void *ext, int family,
     }
     (void)maxR; (void)gate2;
     return ent;
+}
+
+/* Kind-filtered drawer scan (Wobbly 2026-12-11 fix): family-13 drawers mix
+ * Wobbly (vtable 0x4D53F8) and Wavy (0x4D5458) objects, and the mixed
+ * gm_nearest_obj fallback can hand a WAVY touch a WOBBLY object (log-proven:
+ * WAVY obj=0xC640870 = WOBBLY2). WavyActivate on a Wobbly writes +0x1AA64,
+ * 100KB past its heap block -> crash 0001:00039EFF. This scans drawers for
+ * the nearest slot whose live obj carries the wanted vtable (slot S1 pos
+ * for distance, same as the drawer pass). Returns 0 when no same-kind obj
+ * is in radius: callers then skip instead of driving the wrong kind.
+ * via=4. */
+static int gm_kind_obj(int board, void *ext, int family,
+    float bx, float by, float bz, float maxR, int wantVtbl)
+{
+    int nd, si, best = 0;
+    float bestD;
+    (void)board;
+    if (!ext || !wantVtbl) return 0;
+    bestD = maxR * maxR;
+    nd = Gm_DrawerCount(ext, family);
+    if (nd > 64) nd = 64;
+    for (si = 1; si < nd; si++) {
+        void *sl = Gm_DynSlotPtr(ext, family, si);
+        int o;
+        float dx, dy, dz, d2;
+        if (!sl || IsBadReadPtr(sl, 64)) continue;
+        o = ((int *)sl)[2];
+        if (!o || !gm_valid_ptr(o)) continue;
+        if (IsBadReadPtr((void *)o, 4)) continue;
+        if (*(int *)o != wantVtbl) continue;
+        dx = ((float *)sl)[3] - bx;
+        dy = ((float *)sl)[4] - by;
+        dz = ((float *)sl)[5] - bz;
+        d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD) { bestD = d2; best = o; }
+    }
+    return best;
+}
+
+static int gm_obj_vtable(int o) {
+    if (!o || !gm_valid_ptr(o)) return 0;
+    if (IsBadReadPtr((void *)o, 4)) return 0;
+    return *(int *)o;
 }
 
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
@@ -2310,6 +2353,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * mod-managed 0x768 reads live. Pass on either. */
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
                     if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
+                    /* Kind gate (Wobbly 2026-12-11): mixed drawers can hand a
+                     * SQUARE touch a Wavy object (vtable 0x4D5458); driving
+                     * it as Wobbly corrupts its rider list. Re-resolve to
+                     * the nearest same-kind drawer, else skip. via=4. */
+                    if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 1500.0f, VTBL_GameLevel); via = 4; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
@@ -2335,7 +2383,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         }
                     }
                     wlog(lb2, n2);
-                    if (o && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
+                    if (o && gm_obj_vtable(o) == VTBL_GameLevel && g_SquareWobblyActivate) g_SquareWobblyActivate((void *)o, (void *)lb);
                         { static int arc = 0;
                         if (!IsBadReadPtr((void *)o, 0x1524) && (++arc % 60) == 0) {
                             char tb3[96]; int tn3;
@@ -2350,6 +2398,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int da = 0, m8 = 0;
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
                     if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
+                    /* Kind gate (Wobbly 2026-12-11): mixed drawers handed a
+                     * WAVY touch the WOBBLY2 object (log-proven). WavyActivate
+                     * writes +0x1AA64, 100KB past a Wobbly heap block = crash
+                     * 0001:00039EFF. Re-resolve same-kind, else skip. via=4. */
+                    if (o && gm_obj_vtable(o) != VTBL_Wavy) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 800.0f, VTBL_Wavy); via = 4; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
                     if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {
@@ -2358,7 +2411,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         wlog(tb2, tn2);
                     } }
                     wlog(lb2, n2);
-                    if (o && g_WavyActivate) g_WavyActivate((void *)o, (void *)lb);
+                    if (o && gm_obj_vtable(o) == VTBL_Wavy && g_WavyActivate) g_WavyActivate((void *)o, (void *)lb);
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_ONROTATOR)) && my_strnicmp(nm, "N:ONROTATOR", 11) == 0) {
                     int o = 0;

@@ -1390,15 +1390,21 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         }
     }
 
-    /* ── Wobbly: N:SQUAREWOBBLY ── */
+    /* ── Wobbly: N:SQUAREWOBBLY ──
+     * Kind-gated (Wobbly 2026-12-11): family-13 meshObj can be either kind;
+     * SquareWobblyActivate on a Wavy object corrupts its rider list. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SQUAREWOBBLY)) && my_strnicmp(name, "N:SQUAREWOBBLY", 14) == 0) {
-        if (*(char *)((char *)ball + 0x768) && g_SquareWobblyActivate && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_SquareWobblyActivate && meshObj &&
+            !IsBadReadPtr((void *)meshObj, 4) && *(int *)meshObj == VTBL_GameLevel)
             g_SquareWobblyActivate((void *)meshObj, (int)ball);
     }
 
-    /* ── Wobbly: N:WAVY ── */
+    /* ── Wobbly: N:WAVY ──
+     * Kind-gated (Wobbly 2026-12-11): WavyActivate on a Wobbly object
+     * writes +0x1AA64, 100KB past its heap block -> crash 0001:00039EFF. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_WAVY)) && my_strnicmp(name, "N:WAVY", 6) == 0) {
-        if (*(char *)((char *)ball + 0x768) && g_WavyActivate && meshObj)
+        if (*(char *)((char *)ball + 0x768) && g_WavyActivate && meshObj &&
+            !IsBadReadPtr((void *)meshObj, 4) && *(int *)meshObj == VTBL_Wavy)
             g_WavyActivate((void *)meshObj, (int)ball);
     }
 

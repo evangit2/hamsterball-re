@@ -906,6 +906,15 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define RVA_NeonPlatform_Activate     0x00037300
 #define RVA_SquareWobbly_Activate     0x0003ACB0
 #define RVA_Wavy_Activate             0x0003AEF0
+/* Object vtables (binary-verified via objdump on Hamsterball.exe):
+ * GameLevel_ctor 0x4351F0 writes 0x4D53F8 (Wobbly platforms via mod
+ * DYNCREATE); WavyCtor 0x43AD40 writes 0x4D5458 (WAVY1). Family-13
+ * drawers mix both kinds, so touch handlers must gate Activate calls
+ * on vtable: WavyActivate on a Wobbly object writes +0x1AA64 (100KB
+ * past its 0x1524 heap block) = heap corruption -> Update crash
+ * 0001:00039EFF (Wobbly 2026-12-11). */
+#define VTBL_GameLevel                0x004D53F8
+#define VTBL_Wavy                     0x004D5458
 #define RVA_Spinner_Activate          0x0003DCF0
 #define RVA_Gear_AddBall              0x0003E9C0
 #define RVA_NormalGravityReset        0x000030B0
