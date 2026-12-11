@@ -381,6 +381,24 @@ static void SkySceneTails(void *board, void *ext) {
     { char hdbg[96];
       wsprintfA(hdbg, "SKY-PILLARS stored=%d", g_skyPillarCount); SkyDiag(hdbg); }
     { void Gm_LogSkip(const char *line); char sl[96]; wsprintfA(sl, "SKYTAILS stored=%d found=%d", g_skyPillarCount, g_skyFoundPillars); Gm_LogSkip(sl); }
+    /* Pillar mesh (native Sky ctor 0x41FA44): meshes\skypillar via
+     * MeshNode_ctor (0x471C20) into board+0x436C — the mesh the pillar
+     * render reads. Static preload was removed and nothing else fills
+     * it, so pmesh is empty and no pillar draws. Fill only when empty:
+     * 0x436C is shared (glass pane positions, wobbly meshes), and never
+     * stomp a board that uses it — glass takes precedence, native would
+     * collide there too. */
+    if (g_skyPillarCount > 0 && BoardHasOffset(board, 0x436C, 4) &&
+        !(*(BYTE *)((char *)ext + COLL_FLAG_GLASS))) {
+        DWORD curM = *(DWORD *)((char *)board + 0x436C);
+        if (!curM || IsBadReadPtr((void *)curM, 8)) {
+            void *pnd = S1EnsureMeshNode(board, ext, REND_SKY_MESH, "meshes\\skypillar");
+            if (pnd) {
+                *(DWORD *)((char *)board + 0x436C) = (DWORD)pnd;
+                { char ml[96]; wsprintfA(ml, "SKY-PILLARS mesh=0x%X", (unsigned)pnd); Gm_LogSkip(ml); }
+            }
+        }
+    }
     /* CLOUDSCAPE mesh ref (native 0x4109FE-0x410A2C). Re-enabled 2026-11-21
      * with exact native shape (the 2026-11-16 crash was MinGW __thiscall
      * caller-cleanup vs native callee-clean ret $0xC). */
