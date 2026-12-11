@@ -55,6 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
+#define FX_BUILD_TAG "v4c-lowercase"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -155,6 +156,13 @@ static void flogline(const char* tag) {
 
 static int valid_ptr(int p) { return p != 0 && p >= 0x10000; }
 
+/* game loader keys are lowercase (boot passes dust.png, Meshes\tarbubble):
+ * normalize A-Z before every load so any user spelling hits. */
+static void fx_lower(char* s, int n) {
+    int i;
+    for (i = 0; i < n && s[i]; i++)
+        if (s[i] >= 'A' && s[i] <= 'Z') s[i] = (char)(s[i] + 32);
+}
 /* -1..1 from a tiny LCG (no CRT rand under -nostdlib). */
 static float frand2(void) {
     int v;
@@ -263,7 +271,7 @@ static void __thiscall init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     dll_dir_plus(g_logPath, sizeof(g_logPath), "particle_fx.log");
-    flogline("INIT log=particle_fx.log bubble primitive (op_new+0x44FB50+0x3B00)");
+    flogline("INIT " FX_BUILD_TAG " bubble primitive (op_new+0x44FB50+0x3B00)");
     /* verify-or-skip: bubble ctor prologue must match the exe */
     exe = GetModuleHandleA(NULL);
     site = exe ? (unsigned char*)exe + (BUBBLE_CTOR_ADDR - 0x00400000) : NULL;
@@ -677,6 +685,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter
         if (!e->file[i]) break;
     }
     if (i == 0 || i >= 64) return 0;
+    fx_lower(path, 64);
     if (e->max < 1 || e->max > 64) return 0;
     if (e->life < 1 || e->life > 600) return 0;
     if (e->every < 1 || e->every > 600) return 0;
@@ -801,6 +810,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
         if (!file[i]) break;
     }
     if (i == 0 || i >= 64) return 0;
+    fx_lower(path, 64);
     /* sticky refuse: one failed file per boot, never retry */
     same = 1;
     for (i = 0; i < 64; i++) {
