@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4c-lowercase"
+#define FX_BUILD_TAG "v4d-loaderfree"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -95,6 +95,7 @@ typedef struct meshnode_s {
 static meshnode_t* g_meshHead = 0;
 static int g_meshNextId = 1;
 static char g_meshFail[64] = { 0 };  /* sticky: one failed file per boot */
+static char g_texFail[64] = { 0 };   /* sticky: one failed texture per boot */
 static meshnode_t* mesh_find(int id);
 static int m3_spawn(float x, float y, float z, float vx, float vy, float vz,
                     float grav, float life, float size, float up,
@@ -376,6 +377,7 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define MESH_VT_DRAW      0x1C        /* slot7 = draw */
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
 #define APP_TAR_MESH      0x5A4       /* boot-loaded TarBubble mesh object */
+#define APP_TAR_TEX       0x3A0       /* boot-loaded star.png texture object */
 #define FX_NATIVE_MESH    -1          /* Mesh(NULL): use App+0x5A4, zero loader risk */
 #define FX_NATIVE_SCALE   0.35f
 #define FX_M3_MAX         64
@@ -684,17 +686,41 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Emitter(const fx_emitter
         path[i] = e->file[i];
         if (!e->file[i]) break;
     }
-    if (i == 0 || i >= 64) return 0;
-    fx_lower(path, 64);
+    if (i >= 64) return 0;
     if (e->max < 1 || e->max > 64) return 0;
     if (e->life < 1 || e->life > 600) return 0;
     if (e->every < 1 || e->every > 600) return 0;
     if (e->count < 1 || e->count > 16) return 0;
     app = get_app_raw();
     if (!app) return 0;
-    if (!fx_load_texture(app, path, &tex) || !tex) {
-        flogline("emitter texture load failed");
-        return 0;
+    if (i == 0) {
+        /* empty file: boot-loaded star, zero loader calls */
+        if (IsBadReadPtr((void*)(app + APP_TAR_TEX), 4)) {
+            flogline("native star missing");
+            return 0;
+        }
+        tex = *(void**)(app + APP_TAR_TEX);
+        if (!tex || IsBadReadPtr(tex, 16)) {
+            flogline("native star missing");
+            return 0;
+        }
+    } else {
+        int same;
+        fx_lower(path, 64);
+        same = 1;
+        for (i = 0; i < 64; i++) {
+            if (path[i] != g_texFail[i]) { same = 0; break; }
+            if (!path[i]) break;
+        }
+        if (same && g_texFail[0]) return 0;
+        if (!fx_load_texture(app, path, &tex) || !tex) {
+            for (i = 0; i < 64; i++) {
+                g_texFail[i] = path[i];
+                if (!path[i]) break;
+            }
+            flogline("emitter texture load failed");
+            return 0;
+        }
     }
     for (n = g_emitHead; n; n = n->next) {
         if (!n->d.live) break;  /* recycle dead node */

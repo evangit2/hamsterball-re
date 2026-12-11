@@ -66,7 +66,7 @@ typedef struct {
     float cr, cg, cb;/* color 0..1 */
     float vx, vy, vz;/* initial velocity */
     float grav;      /* gravity per tick */
-    char file[64];   /* Textures/ filename, e.g. "puff.png" */
+    char file[64];   /* sprite file; "" = boot-loaded star (no loader call) */
 } fx_emitter_t;
 
 typedef int (__cdecl *fx_emit_fn)(const fx_emitter_t* e);

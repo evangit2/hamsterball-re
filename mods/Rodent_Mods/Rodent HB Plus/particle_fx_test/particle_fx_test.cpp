@@ -141,9 +141,7 @@ static void setup_board(int ball) {
     e.spread = 30.0f; e.up = 40.0f; e.size = 22.0f;
     e.cr = 1.0f; e.cg = 0.9f; e.cb = 0.4f;
     e.vx = 0.0f; e.vy = 1.5f; e.vz = 0.0f; e.grav = 0.05f;
-    e.file[0] = 'S'; e.file[1] = 't'; e.file[2] = 'a'; e.file[3] = 'r';
-    e.file[4] = '.'; e.file[5] = 'p'; e.file[6] = 'n'; e.file[7] = 'g';
-    e.file[8] = 0;
+    e.file[0] = 0;  /* empty = boot-loaded star, zero loader calls */
     g_emit2d = pEmit(&e);
     /* [4] 3D bell emitter, follows the player */
     for (i = 0; i < (int)sizeof(e3); i++) ((char*)&e3)[i] = 0;
@@ -258,12 +256,6 @@ static void __thiscall test_update(void*) {
         r3.mesh = g_mid;
         pSpawn3D(&r3);
         if (g_burstLog == 1) { g_burstLog = 2; tlog("3d burst fired"); }
-    }
-    /* one-shot loader probe, long after the demo is visibly running:
-     * lowercase bell. Result only lands in the log. */
-    if (g_tick == 300) {
-        int bell = pMesh("Meshes\\bell");
-        tlog(bell ? "bell loaded" : "bell failed");
     }
 }
 
