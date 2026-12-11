@@ -365,7 +365,7 @@ static void Neon_BallGlow(DWORD ball, int pnum, float r, float g, float b) {
 }
 
 /* Build ONE follower light. Native values: emitter (10,10,0), Range 400. */
-static void *Neon_BuildOneLight(void *board, void *gfx, DWORD ball,
+static void *Neon_BuildOneLight(void *board, void *ext, void *gfx, DWORD ball,
                                 int slot, DWORD boardOff,
                                 float r, float g, float b) {
     void *mem, *light;
@@ -382,15 +382,25 @@ static void *Neon_BuildOneLight(void *board, void *gfx, DWORD ball,
     if (!mem || IsBadReadPtr(mem, 0xD4)) return NULL;
     light = s_NeonLightCtor(mem, gfx);
     if (!light || IsBadReadPtr(light, 0xD4)) return NULL;
+    /* MASHUP RULE: ext slot is authoritative; the board slot is cross-family
+     * shared (glass pane floats, tipper/wobbly meshes). Mirror to board only
+     * when it holds no live value — never stomp another family. */
+    if (ext && ExtHasOffset(ext, (slot == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1, 4))
+        *(DWORD *)((char *)ext + ((slot == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1)) = (DWORD)light;
     {
-        DWORD old = *(DWORD *)((char *)board + boardOff);
-        if (old) {
-            wsprintfA(dbg, "Neon: board+0x%X had 0x%08X, overwriting with light",
+        DWORD old = 0;
+        if (BoardHasOffset(board, boardOff, 4)) old = *(DWORD *)((char *)board + boardOff);
+        if (!old || IsBadReadPtr((void *)old, 8)) {
+            if (BoardHasOffset(board, boardOff, 4))
+                *(DWORD *)((char *)board + boardOff) = (DWORD)light;
+            wsprintfA(dbg, "Neon: board+0x%X <- light (was empty)", boardOff);
+            DebugLog(dbg);
+        } else {
+            wsprintfA(dbg, "Neon: board+0x%X owned by 0x%08X, light lives in ext only",
                       boardOff, old);
             DebugLog(dbg);
         }
     }
-    *(DWORD *)((char *)board + boardOff) = (DWORD)light;
     *(int *)((char *)light + 0xD0) = 1;            /* TYPE POINT */
     *(float *)((char *)light + 0x94) = r * 10.0f;  /* emitter = color x10 */
     *(float *)((char *)light + 0x98) = g * 10.0f;
@@ -478,11 +488,11 @@ static void Neon_BuildLights(void *board, void *ext,
     gfx = *(void **)((char *)app + 0x174);
     if (!gfx) { DebugLog("Neon: no gfx, build skipped"); return; }
     ball1 = *(DWORD *)(app + APP_BALL_PTR);
-    l1 = Neon_BuildOneLight(board, gfx, ball1, 0, 0x436C, r, g, b);
+    l1 = Neon_BuildOneLight(board, ext, gfx, ball1, 0, 0x436C, r, g, b);
     if (l1) Neon_BallGlow(ball1, 1, r, g, b);
     if (!*(char *)(app + 0x677)) {
         DWORD b2 = *(DWORD *)(app + 0x67C);
-        if (Neon_BuildOneLight(board, gfx, b2, 1, 0x4370, r, g, b))
+        if (Neon_BuildOneLight(board, ext, gfx, b2, 1, 0x4370, r, g, b))
             Neon_BallGlow(b2, 2, r, g, b);
     } else {
         if (BoardHasOffset(board, 0x4370, 4))

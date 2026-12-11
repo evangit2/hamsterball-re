@@ -772,9 +772,9 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
                         m88 = *(int *)((char *)board + 0x4388);
                     }
                     if (gm_valid_ptr(m1) && !IsBadReadPtr((void *)m1, 8)) {
-                        if (BoardHasOffset((void *)board, 0x436C, 4) &&
-                            *(int *)((char *)board + 0x436C) == 0)
-                            *(int *)((char *)board + 0x436C) = m1;
+                        /* 0x436C intentionally untouched: native Sky ctor keeps
+                         * the skypillar mesh there (pillar fill owns it) — a
+                         * popcyl mirror here would pose pillars as popcylinders. */
                         if (BoardHasOffset((void *)board, 0x4384, 4) &&
                             *(int *)((char *)board + 0x4384) == 0)
                             *(int *)((char *)board + 0x4384) = m1;
@@ -1851,17 +1851,17 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int cands[4];
                     int ncd = 0, ci2;
                     int phys;
-                    if (!IsBadReadPtr((void *)(board + 0x4380), 8)) {
-                        int s0 = *(int *)((char *)board + 0x4380);
-                        int s1 = *(int *)((char *)board + 0x4384);
-                        if (s0) cands[ncd++] = s0;
-                        if (s1 && ncd < 4) cands[ncd++] = s1;
-                    }
                     {
                         int e1 = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
                         int e2 = *(int *)((char *)ext + UNI_SAW2_TOOB_OBJ);
-                        if (e1 && ncd < 4) cands[ncd++] = e1;
-                        if (e2 && ncd < 4) cands[ncd++] = e2;
+                        if (e1 && !IsBadReadPtr((void *)e1, 4) && ncd < 4) cands[ncd++] = e1;
+                        if (e2 && !IsBadReadPtr((void *)e2, 4) && ncd < 4) cands[ncd++] = e2;
+                    }
+                    if (!IsBadReadPtr((void *)(board + 0x4380), 8)) {
+                        int s0 = *(int *)((char *)board + 0x4380);
+                        int s1 = *(int *)((char *)board + 0x4384);
+                        if (s0 && !IsBadReadPtr((void *)s0, 4) && ncd < 4) cands[ncd++] = s0;
+                        if (s1 && !IsBadReadPtr((void *)s1, 4) && ncd < 4) cands[ncd++] = s1;
                     }
                     phys = *(int *)(lb + 0x69 * 4);
                     if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && *(int *)((char *)lb + 0x7DC) < 1) {

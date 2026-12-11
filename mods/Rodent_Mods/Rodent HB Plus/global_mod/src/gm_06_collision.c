@@ -791,8 +791,11 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             int neon_pidx = ball[6];
             if (neon_pidx < 0) neon_pidx = 0;
             if (neon_pidx > 1) neon_pidx = 1;
-            if (BoardHasOffset(board, 0x436C + (DWORD)neon_pidx * 4, 4))
-                renderObj = *(DWORD **)((char *)board + 0x436C + (DWORD)neon_pidx * 4);
+            { DWORD extOff = (neon_pidx == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1;
+              DWORD cand = *(DWORD *)((char *)ext + extOff);
+              if (cand && !IsBadReadPtr((void *)cand, 4)) renderObj = (DWORD *)cand;
+              else if (BoardHasOffset(board, 0x436C + (DWORD)neon_pidx * 4, 4))
+                renderObj = *(DWORD **)((char *)board + 0x436C + (DWORD)neon_pidx * 4); }
             if (renderObj) {
                 DWORD *vtbl = *(DWORD **)renderObj;
                 if (vtbl) {
@@ -823,8 +826,11 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             int neon_pidx = ball[6];
             if (neon_pidx < 0) neon_pidx = 0;
             if (neon_pidx > 1) neon_pidx = 1;
-            if (BoardHasOffset(board, 0x436C + (DWORD)neon_pidx * 4, 4))
-                renderObj = *(DWORD **)((char *)board + 0x436C + (DWORD)neon_pidx * 4);
+            { DWORD extOff2 = (neon_pidx == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1;
+              DWORD cand2 = *(DWORD *)((char *)ext + extOff2);
+              if (cand2 && !IsBadReadPtr((void *)cand2, 4)) renderObj = (DWORD *)cand2;
+              else if (BoardHasOffset(board, 0x436C + (DWORD)neon_pidx * 4, 4))
+                renderObj = *(DWORD **)((char *)board + 0x436C + (DWORD)neon_pidx * 4); }
             if (renderObj) {
                 DWORD *vtbl = *(DWORD **)renderObj;
                 if (vtbl) {
@@ -1423,7 +1429,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG1) = 1;
                 if (g_SoundPlay3D && app) {
                     DWORD snd = *(DWORD *)(app + 0x52C);
-                    if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x436C), *(float *)((char *)board + 0x4370), *(float *)((char *)board + 0x4374), 1.0f);
+                    float tpx = *(float *)((char *)ext + REND_GLASS_S1_X), tpy = *(float *)((char *)ext + REND_GLASS_S1_Y), tpz = *(float *)((char *)ext + REND_GLASS_S1_Z);
+                    if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x436C); tpy = *(float *)((char *)board + 0x4370); tpz = *(float *)((char *)board + 0x4374); }
+                    if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                 }
                 if (app) {
                     int gameMode = *(int *)(app + 0x220);
@@ -1446,7 +1454,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 if (*(char *)((char *)board + 0x438C) == 0) {
                     if (g_SoundPlay3D && app) {
                         DWORD snd = *(DWORD *)(app + 0x4D0);
-                        if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x436C), *(float *)((char *)board + 0x4370), *(float *)((char *)board + 0x4374), 1.0f);
+                        float tpx = *(float *)((char *)ext + REND_GLASS_S1_X), tpy = *(float *)((char *)ext + REND_GLASS_S1_Y), tpz = *(float *)((char *)ext + REND_GLASS_S1_Z);
+                        if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x436C); tpy = *(float *)((char *)board + 0x4370); tpz = *(float *)((char *)board + 0x4374); }
+                        if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                     }
                 }
             }
@@ -1468,7 +1478,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                      * TB2 uses 0x4D0 (whose head is "ting"), but the smash
                      * effect is the GlassBonus crash — user-confirmed. */
                     DWORD snd = *(DWORD *)(app + 0x52C);
-                    if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x4378), *(float *)((char *)board + 0x437C), *(float *)((char *)board + 0x4380), 1.0f);
+                    float tpx = *(float *)((char *)ext + REND_GLASS_S2_X), tpy = *(float *)((char *)ext + REND_GLASS_S2_Y), tpz = *(float *)((char *)ext + REND_GLASS_S2_Z);
+                    if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x4378); tpy = *(float *)((char *)board + 0x437C); tpz = *(float *)((char *)board + 0x4380); }
+                    if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                 }
                 if (app) {
                     int gameMode = *(int *)(app + 0x220);
@@ -1491,7 +1503,9 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 if (*(char *)((char *)board + 0x438D) == 0) {
                     if (g_SoundPlay3D && app) {
                         DWORD snd = *(DWORD *)(app + 0x4D0);
-                        if (snd) g_SoundPlay3D((void *)snd, *(float *)((char *)board + 0x4378), *(float *)((char *)board + 0x437C), *(float *)((char *)board + 0x4380), 1.0f);
+                        float tpx = *(float *)((char *)ext + REND_GLASS_S2_X), tpy = *(float *)((char *)ext + REND_GLASS_S2_Y), tpz = *(float *)((char *)ext + REND_GLASS_S2_Z);
+                        if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x4378); tpy = *(float *)((char *)board + 0x437C); tpz = *(float *)((char *)board + 0x4380); }
+                        if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                     }
                 }
             }

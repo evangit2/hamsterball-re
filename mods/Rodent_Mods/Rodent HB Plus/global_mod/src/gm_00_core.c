@@ -1224,6 +1224,11 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_CHOMP_TIMER      0xB9F8  /* Chomper Wave_Sin timer (mirror board+0x43A4, +=3.0/frame) */
 #define UNI_PENNANT_WAVER    0xB9FC  /* Dedicated pennant waver* (lf_09; second FlagWaver for PENNANT* refs) */
 #define UNI_NEON_GLOW_ACTIVE 0xBA00  /* byte: 1 = lf_10 built follower lights (S3-gap gate passed) */
+#define UNI_NEON_LIGHT_P1  0xBEC8  /* dword: P1 follower light obj (ext-first; board+0x436C legacy fallback) */
+#define UNI_NEON_LIGHT_P2  0xBECC  /* dword: P2 follower light obj (ext-first; board+0x4370 legacy fallback) */
+#define UNI_SKY_CLOUD_X    0xBED0  /* float: CLOUDSCAPE S1 pos (ext-first; board+0x4378/7C/80 legacy fallback) */
+#define UNI_SKY_CLOUD_Y    0xBED4
+#define UNI_SKY_CLOUD_Z    0xBED8
 #define UNI_NEON_HAS_NATIVE  0xBA04  /* byte: cached S3 scan — 1 = file has its own light(s) */
 /* Next free: 0xBA08, tail to 0xC000 remaining */
 #define UNI_CONTENT_FILE  0xBA08  /* dword: stock-file content id 1..15 (0=custom/unknown), from level filename — NEVER slot */

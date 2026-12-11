@@ -1265,20 +1265,22 @@ static void Feature_Windmill(void *board, int level) {
             *(float *)((char *)board + 0x438C) = *extAng;
         /* Draw target: native board+0x437C object when valid (today's Tower
          * visual), else the ext REND_TOWER_WINDMILL render. */
-        DWORD wmr = 0;
-        if (BoardHasOffset(board, 0x437C, 4)) {
-            DWORD bm = *(DWORD *)((char *)board + 0x437C);
-            if (bm && !IsBadReadPtr((void *)bm, 4)) wmr = bm;
+        DWORD wmr = *(DWORD *)((char *)ext5 + REND_TOWER_WINDMILL);
+        if (!wmr || IsBadReadPtr((void *)wmr, 4)) {
+            wmr = 0;
+            if (BoardHasOffset(board, 0x437C, 4)) {
+                DWORD bm = *(DWORD *)((char *)board + 0x437C);
+                if (bm && !IsBadReadPtr((void *)bm, 4)) wmr = bm;
+            }
         }
-        if (!wmr) wmr = *(DWORD *)((char *)ext5 + REND_TOWER_WINDMILL);
         {
             int ai = (int)*extAng;
             if (ai % 0x5A == 0x2D && g_SoundPlay3D) {
                 DWORD snd = *(DWORD *)(app5 + 0x4A4);
                 if (snd) g_SoundPlay3D((void *)snd,
-                    *(float *)((char *)board + 0x4380),
-                    *(float *)((char *)board + 0x4384),
-                    *(float *)((char *)board + 0x4388), 1.0f);
+                    *(float *)((char *)ext5 + UNI_BRIDGE_ANGLE),
+                    *(float *)((char *)ext5 + UNI_BRIDGE_STATE),
+                    *(float *)((char *)ext5 + UNI_BRIDGE_COUNTER), 1.0f);
             }
         }
         if (wmr && !IsBadReadPtr((void *)wmr, 4) &&
@@ -1294,9 +1296,9 @@ static void Feature_Windmill(void *board, int level) {
             g_TimerInit(timerBuf);
             g_GfxScaleY(timerBuf, *extAng);
             g_GfxSetPosition(timerBuf,
-                *(float *)((char *)board + 0x4380),
-                *(float *)((char *)board + 0x4384),
-                *(float *)((char *)board + 0x4388));
+                *(float *)((char *)ext5 + UNI_WINDMILL_X),
+                *(float *)((char *)ext5 + UNI_WINDMILL_Y),
+                *(float *)((char *)ext5 + UNI_WINDMILL_Z));
             DWORD *vt = *(DWORD **)wmr;
             if (vt) {
                 void (__fastcall *fn58)(DWORD, DWORD) = (void (__fastcall *)(DWORD, DWORD))vt[0x16];
@@ -1554,8 +1556,9 @@ static void Feature_NeonCamera(void *board, int level) {
     float ballZ = *(float *)(ball + BALL_POS_Z_OFS);
 
     /* Position P1 follower light (board+0x436C, built by Neon_PostSetup) */
-    DWORD render1 = BoardHasOffset(board, 0x436C, 4) ?
-        *(DWORD *)((char *)board + 0x436C) : 0;
+    DWORD render1 = *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P1);
+    if ((!render1 || IsBadReadPtr((void *)render1, 4)) && BoardHasOffset(board, 0x436C, 4))
+        render1 = *(DWORD *)((char *)board + 0x436C);
     if (render1) {
         DWORD *vtbl = *(DWORD **)render1;
         if (vtbl) {
@@ -1572,8 +1575,9 @@ static void Feature_NeonCamera(void *board, int level) {
             float b2X = *(float *)(ball2 + BALL_POS_X_OFS);
             float b2Y = *(float *)(ball2 + BALL_POS_Y_OFS);
             float b2Z = *(float *)(ball2 + BALL_POS_Z_OFS);
-            DWORD render2 = BoardHasOffset(board, 0x4370, 4) ?
-                *(DWORD *)((char *)board + 0x4370) : 0;
+            DWORD render2 = *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P2);
+            if ((!render2 || IsBadReadPtr((void *)render2, 4)) && BoardHasOffset(board, 0x4370, 4))
+                render2 = *(DWORD *)((char *)board + 0x4370);
             if (render2) {
                 DWORD *vtbl2 = *(DWORD **)render2;
                 if (vtbl2) {

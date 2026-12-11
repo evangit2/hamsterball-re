@@ -423,6 +423,9 @@ static void SkySceneTails(void *board, void *ext) {
     {
         float cp[3];
         if (FindS1Position((void *)meshWorld, "CLOUDSCAPE", cp)) {
+            *(float *)((char *)ext + UNI_SKY_CLOUD_X) = cp[0];
+            *(float *)((char *)ext + UNI_SKY_CLOUD_Y) = cp[1];
+            *(float *)((char *)ext + UNI_SKY_CLOUD_Z) = cp[2];
             *(float *)((char *)board + 0x4378) = cp[0];
             *(float *)((char *)board + 0x437C) = cp[1];
             *(float *)((char *)board + 0x4380) = cp[2];

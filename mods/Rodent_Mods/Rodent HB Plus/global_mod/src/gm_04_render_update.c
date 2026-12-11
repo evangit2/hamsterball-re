@@ -74,9 +74,14 @@ static void SkyBoxDraw(void *board, void *ext)
          * heap garbage -> NaN into D3D -> d3d8 crash, the Sky Draw fault). */
         if (g_SpriteRenderQuad) {
             DWORD sprite = *(DWORD *)((char *)ext + REND_SKY_SPRITE);
-            float sp1 = *(float *)((char *)board + 0x4378);
-            float sp2 = *(float *)((char *)board + 0x437C);
-            float sp3 = *(float *)((char *)board + 0x4380);
+            float sp1 = *(float *)((char *)ext + UNI_SKY_CLOUD_X);
+            float sp2 = *(float *)((char *)ext + UNI_SKY_CLOUD_Y);
+            float sp3 = *(float *)((char *)ext + UNI_SKY_CLOUD_Z);
+            if (sp1 == 0.0f && sp2 == 0.0f && sp3 == 0.0f) {
+                sp1 = *(float *)((char *)board + 0x4378);
+                sp2 = *(float *)((char *)board + 0x437C);
+                sp3 = *(float *)((char *)board + 0x4380);
+            }
             if (sprite) g_SpriteRenderQuad((void *)sprite, sp1, sp2, sp3, 23.0f, 0);
         }
 
@@ -197,9 +202,9 @@ void UniversalRenderImpl(void *board, int unk) {
           if (board != gdiagBoardF) {
               char gd[160]; gdiagBoardF = board;
               wsprintfA(gd, "[glass] REND via=feature p1=%d,%d,%d p2=%d,%d,%d\r\n",
-                  (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
-                  (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
-                  (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
+                  (int)*(float *)((char *)ext + REND_GLASS_S1_X), (int)*(float *)((char *)ext + REND_GLASS_S1_Y),
+                  (int)*(float *)((char *)ext + REND_GLASS_S1_Z), (int)*(float *)((char *)ext + REND_GLASS_S2_X),
+                  (int)*(float *)((char *)ext + REND_GLASS_S2_Y), (int)*(float *)((char *)ext + REND_GLASS_S2_Z));
               Gm_LogSkip(gd);
           } }
         features |= REND_GLASS;
