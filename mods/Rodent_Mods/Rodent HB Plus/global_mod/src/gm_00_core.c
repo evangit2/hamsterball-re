@@ -915,6 +915,12 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
  * 0001:00039EFF (Wobbly 2026-12-11). */
 #define VTBL_GameLevel                0x004D53F8
 #define VTBL_Wavy                     0x004D5458
+/* SpeedCylinder vtable (binary-verified: SpeedCylinder_ctor 0x436A20 writes
+ * 0x4D57D0, pos at +0x10D4 like all native lifter-family ctors). N:SPEEDCYLINDER
+ * must only drive this kind: Pendulum_PlayCollisionSound writes +0x1508/+0x808
+ * (exact-fit for 0x150C SpeedCylinder, OOB for 0x10F4 Lifter/0x10E8 TimeButton)
+ * and positions from +0x10D4 (mesh-ptr garbage on GameLevel-layout objects). */
+#define VTBL_SpeedCylinder            0x004D57D0
 #define RVA_Spinner_Activate          0x0003DCF0
 #define RVA_Gear_AddBall              0x0003E9C0
 #define RVA_NormalGravityReset        0x000030B0

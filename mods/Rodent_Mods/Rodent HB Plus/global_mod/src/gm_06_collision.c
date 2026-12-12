@@ -730,9 +730,14 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         }
     }
 
-    /* ── Up: N:SPEEDCYLINDER ── */
+    /* ── Up: N:SPEEDCYLINDER ──
+     * Kind-gated (Up 2026-12-12): family-15 drawers mix 11 kinds; driving a
+     * non-SpeedCylinder mispositions the sound (GameLevel-layout objects keep
+     * a mesh ptr at +0x10D4) and Pendulum_PlayCollisionSound's +0x1508/+0x808
+     * writes run past smaller heaps (0x10F4 Lifter, 0x10E8 TimeButton). */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SPEEDCYLINDER)) && my_stricmp(name, "N:SPEEDCYLINDER") == 0) {
-        if (g_PendulumPlayCollisionSound && meshObj)
+        if (g_PendulumPlayCollisionSound && meshObj &&
+            !IsBadReadPtr((void *)meshObj, 4) && *(int *)meshObj == VTBL_SpeedCylinder)
             g_PendulumPlayCollisionSound((void *)meshObj, (int)ball);
     }
 

@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v7\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v8\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2577,8 +2577,12 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int o = gm_exact_obj(board, ext, 15, bx, by, bz, 150.0f, 0);
                     int via = 3;
                     if (!o) { o = gm_nearest_obj(board, ext, 15, bx, by, bz, 150.0f); via = g_nearest_via; }
+                    /* Kind gate (Up 2026-12-12, same class as the Wobbly crash):
+                     * family-15 mixes 11 kinds; only SpeedCylinder-kind owns the
+                     * +0x10D4 sound position and the +0x1508/+0x808 writes. */
+                    if (o && gm_obj_vtable(o) != VTBL_SpeedCylinder) { o = gm_kind_obj(board, ext, 15, bx, by, bz, 150.0f, VTBL_SpeedCylinder); via = o ? g_nearest_via : 4; }
                     if (o || gm_throttle(16)) { char lb2[80]; int n2 = wsprintfA(lb2, "[up] SPEEDCYL obj=0x%X via=%d\r\n", (unsigned)o, via); wlog(lb2, n2); }
-                    if (o && g_PendulumPlayCollisionSound) g_PendulumPlayCollisionSound((void *)o, lb);
+                    if (o && gm_obj_vtable(o) == VTBL_SpeedCylinder && g_PendulumPlayCollisionSound) g_PendulumPlayCollisionSound((void *)o, lb);
                 }
             }
         }

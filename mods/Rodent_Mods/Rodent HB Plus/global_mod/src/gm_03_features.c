@@ -1277,10 +1277,13 @@ static void Feature_Windmill(void *board, int level) {
             int ai = (int)*extAng;
             if (ai % 0x5A == 0x2D && g_SoundPlay3D) {
                 DWORD snd = *(DWORD *)(app5 + 0x4A4);
+                /* Position = the windmill itself (was: bridge angle/state/
+                 * counter fields, which sit near the origin — the reported
+                 * "swoosh from world zero" bug, Wobbly 2026-12-12). */
                 if (snd) g_SoundPlay3D((void *)snd,
-                    *(float *)((char *)ext5 + UNI_BRIDGE_ANGLE),
-                    *(float *)((char *)ext5 + UNI_BRIDGE_STATE),
-                    *(float *)((char *)ext5 + UNI_BRIDGE_COUNTER), 1.0f);
+                    *(float *)((char *)ext5 + UNI_WINDMILL_X),
+                    *(float *)((char *)ext5 + UNI_WINDMILL_Y),
+                    *(float *)((char *)ext5 + UNI_WINDMILL_Z), 1.0f);
             }
         }
         if (wmr && !IsBadReadPtr((void *)wmr, 4) &&
