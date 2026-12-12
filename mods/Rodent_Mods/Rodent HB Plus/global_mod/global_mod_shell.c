@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v3\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v4\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -450,7 +450,23 @@ static int gm_nearest_obj(int board, void *ext, int family,
         }
     }
     g_nearest_via = best ? 1 : 0;
-    /* S1-anchored fallback (recovers idx-0 singletons the drawers miss).
+    /* idx-0 legacy singleton (first-created per family, e.g. WOBBLY1): no
+     * drawer slot, so the loop above never sees it — touching the beginning
+     * square platform resolved to the next drawer instead (Wobbly 2026-12-11).
+     * via=5. Kind-blind like the drawer pass; kind gates live at callers. */
+    if (family >= 0 && family < GM_DYN_MAXTYPES &&
+        !IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        int o0 = (int)t0[family * 4];
+        if (o0 && gm_valid_ptr(o0) && !IsBadReadPtr((void *)o0, 4)) {
+            float dx = ((float *)t0)[family * 4 + 1] - bx;
+            float dy = ((float *)t0)[family * 4 + 2] - by;
+            float dz = ((float *)t0)[family * 4 + 3] - bz;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD) { bestD = d2; best = o0; g_nearest_via = 5; }
+        }
+    }
+    /* S1-anchored fallback (recovers unregistered late S1s).
      * Per-touch cost is the lag source, so: anchors cached per board+family,
      * resolved object cached while the ball stays near it. */
     if (!best) {
@@ -1032,6 +1048,16 @@ static int gm_exact_obj(int board, void *ext, int family,
         if (so == gm_hostP0 || so == gm_hostP1) { ent = so; famok = 1; break; }
         if (!refvt) refvt = *(int *)so;
     }
+    /* idx-0 legacy singleton has no drawer — check it for identity too. */
+    if (!famok && family >= 0 && family < GM_DYN_MAXTYPES &&
+        !IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        int so0 = (int)t0[family * 4];
+        if (so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 16) &&
+            (so0 == gm_hostP0 || so0 == gm_hostP1)) { ent = so0; famok = 1; }
+        if (!refvt && so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 4))
+            refvt = *(int *)so0;
+    }
     if (!famok) {
         /* Not a drawer member (idx-0 legacy, e.g. Wobbly #0): vtable must
          * match some live drawer obj of the family (drawers mix vtables,
@@ -1085,6 +1111,7 @@ static int gm_kind_obj(int board, void *ext, int family,
     float bestD;
     (void)board;
     if (!ext || !wantVtbl) return 0;
+    if (family < 0 || family >= GM_DYN_MAXTYPES) return 0;
     bestD = maxR * maxR;
     nd = Gm_DrawerCount(ext, family);
     if (nd > 64) nd = 64;
@@ -1101,7 +1128,20 @@ static int gm_kind_obj(int board, void *ext, int family,
         dy = ((float *)sl)[4] - by;
         dz = ((float *)sl)[5] - bz;
         d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < bestD) { bestD = d2; best = o; }
+        if (d2 < bestD) { bestD = d2; best = o; g_nearest_via = 4; }
+    }
+    /* idx-0 legacy singleton with matching vtable (Wobbly 2026-12-11). */
+    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        int o0 = (int)t0[family * 4];
+        if (o0 && gm_valid_ptr(o0) && !IsBadReadPtr((void *)o0, 4) &&
+            *(int *)o0 == wantVtbl) {
+            float dx = ((float *)t0)[family * 4 + 1] - bx;
+            float dy = ((float *)t0)[family * 4 + 2] - by;
+            float dz = ((float *)t0)[family * 4 + 3] - bz;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD) { bestD = d2; best = o0; g_nearest_via = 5; }
+        }
     }
     return best;
 }
@@ -2357,7 +2397,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * SQUARE touch a Wavy object (vtable 0x4D5458); driving
                      * it as Wobbly corrupts its rider list. Re-resolve to
                      * the nearest same-kind drawer, else skip. via=4. */
-                    if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 1500.0f, VTBL_GameLevel); via = 4; }
+                    if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 1500.0f, VTBL_GameLevel); via = o ? g_nearest_via : 4; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
@@ -2402,7 +2442,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * WAVY touch the WOBBLY2 object (log-proven). WavyActivate
                      * writes +0x1AA64, 100KB past a Wobbly heap block = crash
                      * 0001:00039EFF. Re-resolve same-kind, else skip. via=4. */
-                    if (o && gm_obj_vtable(o) != VTBL_Wavy) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 800.0f, VTBL_Wavy); via = 4; }
+                    if (o && gm_obj_vtable(o) != VTBL_Wavy) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 800.0f, VTBL_Wavy); via = o ? g_nearest_via : 4; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
                     if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {

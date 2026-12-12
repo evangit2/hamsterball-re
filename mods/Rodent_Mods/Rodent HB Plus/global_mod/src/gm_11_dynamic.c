@@ -10,6 +10,14 @@
 static void Gm_LogCreated(const char *line);
 #define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + 16 * 4)  /* void* overflow block */
 #define GM_DYN_OVF_CAP  (GM_DYN_BASE + 0x60 + 16 * 4 + 4)  /* int slots per family */
+/* idx-0 legacy singletons (first-created per family, e.g. WOBBLY1): Gm_CreateSlot
+ * writes nothing for idx 0, so drawer scans (1..nd-1) never see them — touching
+ * the beginning square platform resolved to the next drawer instead (Wobbly
+ * 2026-12-11). Track {obj,x,y,z} per family here: 16 x 16B at 0xBEE0..0xBFE0
+ * (verified free: last UNI_ define ends 0xBEE0, EXT_SIZE is 0xC000). Board-scoped
+ * automatically (lives in per-board ext, zeroed fresh per board + cleared in
+ * Gm_EnsureDynamic). via=5 when a resolver returns one. */
+#define GM_DYN_IDX0_BASE 0xBEE0  /* 16 families x {obj:U32, x/y/z:F32} */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
  *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 spare
@@ -270,7 +278,14 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
     }
     cursors[type] = idx + 1;
     if (idx == 0) {
-        /* Legacy singleton owns drawer 0 — nothing extra to write. */
+        /* Legacy singleton owns drawer 0 — nothing extra to write, EXCEPT the
+         * idx-0 table (resolvers scan 1..nd-1 and would otherwise never see
+         * the first-created instance, e.g. WOBBLY1). */
+        { DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+          t0[type * 4] = (DWORD)obj;
+          ((float *)t0)[type * 4 + 1] = x;
+          ((float *)t0)[type * 4 + 2] = y;
+          ((float *)t0)[type * 4 + 3] = z; }
         g_dynLastBoard[type] = board;
         g_dynLastObj[type] = (DWORD)obj;
         g_dynLastIdx[type] = 0;
@@ -379,6 +394,8 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     *(DWORD *)((char *)ext + GM_DYN_BASE) = GM_DYN_MAGIC;
     *(int *)((char *)ext + GM_DYN_BASE + 4) = GM_DYN_MAXTYPES;
     for (t = 0; t < GM_DYN_MAXTYPES; t++) Gm_DynCounts(ext)[t] = counts[t];
+    { int zi; DWORD *zt = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+      for (zi = 0; zi < 16 * 4; zi++) zt[zi] = 0; }
     { int zi; int *zc = (int *)((char *)ext + GM_DYN_CURSOR_BASE); for (zi = 0; zi < GM_DYN_MAXTYPES; zi++) zc[zi] = 0; }
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
