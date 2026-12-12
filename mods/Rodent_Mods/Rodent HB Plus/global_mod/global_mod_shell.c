@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v4\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v5\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -1150,6 +1150,35 @@ static int gm_obj_vtable(int o) {
     if (!o || !gm_valid_ptr(o)) return 0;
     if (IsBadReadPtr((void *)o, 4)) return 0;
     return *(int *)o;
+}
+
+/* S1 anchor position of a live drawer/idx-0 object (Wobbly hysteresis).
+ * Searches family slots for obj; returns 1 with xyz when found. */
+static int gm_anchor_of(void *ext, int family, int obj, float *px, float *py, float *pz)
+{
+    int nd, si;
+    if (!ext || !obj || !px || !py || !pz) return 0;
+    if (family < 0 || family >= GM_DYN_MAXTYPES) return 0;
+    nd = Gm_DrawerCount(ext, family);
+    if (nd > 64) nd = 64;
+    for (si = 1; si < nd; si++) {
+        void *sl = Gm_DynSlotPtr(ext, family, si);
+        if (!sl || IsBadReadPtr(sl, 64)) continue;
+        if (((int *)sl)[2] == obj) {
+            *px = ((float *)sl)[3]; *py = ((float *)sl)[4]; *pz = ((float *)sl)[5];
+            return 1;
+        }
+    }
+    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        if ((int)t0[family * 4] == obj) {
+            *px = ((float *)t0)[family * 4 + 1];
+            *py = ((float *)t0)[family * 4 + 2];
+            *pz = ((float *)t0)[family * 4 + 3];
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char* b) {
@@ -2398,6 +2427,26 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * it as Wobbly corrupts its rider list. Re-resolve to
                      * the nearest same-kind drawer, else skip. via=4. */
                     if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 1500.0f, VTBL_GameLevel); via = o ? g_nearest_via : 4; }
+                    /* Ownership hysteresis (Wobbly 2026-12-11 #2): per-frame
+                     * nearest flips at deck seams (user log: C52F690<->C491EA0
+                     * flap) — old deck untilts under the ball = fling. Keep the
+                     * owned deck until a same-kind rival wins by 80u. via=6. */
+                    { static int owBoard = 0, owObj = 0, owEpoch = -1;
+                      if (o && gm_obj_vtable(o) == VTBL_GameLevel) {
+                          if (owBoard == board && owObj && owEpoch == g_epoch &&
+                              gm_obj_vtable(owObj) == VTBL_GameLevel && o != owObj) {
+                              float ox, oy, oz, nx, ny, nz;
+                              if (gm_anchor_of(ext, 13, owObj, &ox, &oy, &oz) &&
+                                  gm_anchor_of(ext, 13, o, &nx, &ny, &nz)) {
+                                  float odx = ox - bx, ody = oy - by, odz = oz - bz;
+                                  float ndx = nx - bx, ndy = ny - by, ndz = nz - bz;
+                                  float od2 = odx*odx + ody*ody + odz*odz;
+                                  float nd2 = ndx*ndx + ndy*ndy + ndz*ndz;
+                                  if (!(nd2 + 6400.0f < od2)) { o = owObj; via = 6; }
+                                  else { owObj = o; }
+                              } else { owObj = o; }
+                          } else { owBoard = board; owObj = o; owEpoch = g_epoch; }
+                      } else if (!o) { owBoard = 0; owObj = 0; owEpoch = -1; } }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
