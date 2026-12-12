@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4k-presenthook"
+#define FX_BUILD_TAG "v4l-presentbare"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -360,15 +360,12 @@ static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
                         pEnd = (pfn_endsc_t)pe;
                 }
                 if (pBegin && pEnd) {
-                    if (pBegin(dev) == 0) {
-                        if (any & 2) m3_draw_all(app);
-                        if (any & 1) fx_draw_billboards(app, NULL);
-                        pEnd(dev);
-                        if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
-                    } else if (!g_presBusy) {
-                        g_presBusy = 1;
-                        flogline("present busy (scene open), draws skipped");
-                    }
+                    /* NOTE: BeginScene fails here (scene already open at
+                     * Present time), so draw straight into the open scene.
+                     * No End: the scene isn't ours to close. */
+                    if (any & 2) m3_draw_all(app);
+                    if (any & 1) fx_draw_billboards(app, NULL);
+                    if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
                 }
             }
         }
