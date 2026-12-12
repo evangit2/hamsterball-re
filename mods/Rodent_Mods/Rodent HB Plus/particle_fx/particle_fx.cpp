@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4r-emissive"
+#define FX_BUILD_TAG "v4s-bubhook"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -64,6 +64,7 @@ static float spread_cl(float s);
 static void bb_clear(void);
 static void bb_sim(void);
 static void emit_tick(void);
+static void bub_hook_install(void);
 static void emit3_tick(void);
 static void m3_sim(void);
 static void m3_clear(void);
@@ -294,6 +295,7 @@ static void __thiscall game_update_impl(void*) {
     if (!g_installed) {
         g_installed = 1;
         flogline("installed (spawn primitive, brains choreograph)");
+        bub_hook_install();
     }
     app = get_app_raw();
     if (!app) return;
@@ -335,13 +337,101 @@ typedef HRESULT (__stdcall *pfn_present_t)(void*, void*, void*, void*, void*);
 typedef HRESULT (__stdcall *pfn_beginsc_t)(void*);
 typedef HRESULT (__stdcall *pfn_endsc_t)(void*);
 typedef HRESULT (__stdcall *pfn_setrs_t)(void*, int, unsigned);
-/* game-verified: engine calls [dev+0x3C] to present */
+typedef HRESULT (__stdcall *pfn_setmat_t)(void*, const void*);
+typedef HRESULT (__stdcall *pfn_settex_t)(void*, unsigned, void*);
+#define D3D_RS_LIGHTING 137
+#define BUBBLE_VT 0x004D6E48
+#define BUBBLE_VT_RENDER 0x08  /* slot 2 = Bubble_Render 0x44F910 */
 #define D3D_DEV_PRESENT_EARLY   0x3C
 #define D3D_DEV_BEGINSC_EARLY   0x8C
 #define D3D_DEV_ENDSCENE_EARLY  0x90
+#define D3D_DEV_SETRS_EARLY     0xC8
+#define D3D_DEV_SETTEX_EARLY    0xF4
+#define D3D_DEV_SETMAT_EARLY    0xEC
 #define APP_GFX_OFF             0x174
 #define GFX_DEV_OFF             0x154
 #define APP_TAR_MESH            0x5A4   /* boot-loaded TarBubble mesh object */
+
+typedef void (__thiscall *bub_render_t)(void* obj, void* mtx);
+static bub_render_t g_origBubRender = 0;
+static int g_bubHooked = 0;
+static int g_bubLitLog = 0;
+static float g_whiteMat[17] = {
+    1.0f, 1.0f, 1.0f, 1.0f,
+    0.0f, 0.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+};
+
+/* Bubble-render hook (probe v4s): force a known-good state around the
+ * native Bubble_Render so a lightless Warm-Up can't leave it black:
+ * LIGHTING off, stage-0 texture unbound, white diffuse material. */
+static void __thiscall bub_render_hook(void* obj, void* mtx) {
+    bub_render_t orig = g_origBubRender;
+    int app = get_app_raw();
+    pfn_setrs_t pRS = 0;
+    int dev = 0;
+    if (app && !IsBadReadPtr((void*)(app + APP_GFX_OFF), 4)) {
+        int gfx = *(int*)(app + APP_GFX_OFF);
+        if (valid_ptr(gfx) && !IsBadReadPtr((void*)(gfx + GFX_DEV_OFF), 4)) {
+            dev = *(int*)(gfx + GFX_DEV_OFF);
+            if (valid_ptr(dev) && !IsBadReadPtr((void*)dev, 4)) {
+                int vt = *(int*)dev;
+                if (valid_ptr(vt)
+                    && !IsBadReadPtr((void*)(vt + D3D_DEV_SETMAT_EARLY), 4)) {
+                    pfn_settex_t pTex =
+                        (pfn_settex_t)(*(int*)(vt + D3D_DEV_SETTEX_EARLY));
+                    pfn_setmat_t pMat =
+                        (pfn_setmat_t)(*(int*)(vt + D3D_DEV_SETMAT_EARLY));
+                    pRS = (pfn_setrs_t)(*(int*)(vt + D3D_DEV_SETRS_EARLY));
+                    {
+                        int okRS = valid_ptr((int)pRS)
+                            && !IsBadReadPtr((void*)pRS, 16);
+                        int okTex = valid_ptr((int)pTex)
+                            && !IsBadReadPtr((void*)pTex, 16);
+                        int okMat = valid_ptr((int)pMat)
+                            && !IsBadReadPtr((void*)pMat, 16);
+                        if (okRS || okTex || okMat) {
+                            if (!g_bubLitLog) {
+                                char lb[96];
+                                int nn;
+                                g_bubLitLog = 1;
+                                nn = wsprintfA(lb, "[particle_fx] bubhook rs=%d tex=%d mat=%d\r\n",
+                                               okRS, okTex, okMat);
+                                flog(lb, nn);
+                            }
+                            if (okRS)
+                                pRS((void*)dev, D3D_RS_LIGHTING, 0);
+                            if (okTex)
+                                pTex((void*)dev, 0, 0);
+                            if (okMat)
+                                pMat((void*)dev, g_whiteMat);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (orig) orig(obj, mtx);
+    if (pRS && dev) pRS((void*)dev, D3D_RS_LIGHTING, 1);
+}
+
+static void bub_hook_install(void) {
+    int* slot;
+    DWORD old;
+    if (g_bubHooked) return;
+    if (!valid_ptr(BUBBLE_VT) || IsBadReadPtr((void*)BUBBLE_VT, 16)) return;
+    slot = (int*)(BUBBLE_VT + BUBBLE_VT_RENDER);
+    if ((bub_render_t)*slot == bub_render_hook) { g_bubHooked = 1; return; }
+    if (!valid_ptr(*slot) || IsBadReadPtr((void*)*slot, 16)) return;
+    if (!VirtualProtect(slot, 4, 0x40, &old)) return;
+    g_origBubRender = (bub_render_t)*slot;
+    *slot = (int)bub_render_hook;
+    VirtualProtect(slot, 4, old, &old);
+    g_bubHooked = 1;
+    flogline("bubhook installed");
+}
+/* game-verified: engine calls [dev+0x3C] to present */
 static pfn_present_t g_origPresent = 0;
 static int g_presDrawn = 0; /* per-board: logged first present-phase draw */
 static int g_presBusy = 0;  /* per-board: logged scene-open skip once */
@@ -1258,7 +1348,6 @@ typedef struct { float x, y, z, rhw; unsigned color; float u, v; } tlvert_t;  /*
 typedef HRESULT (__stdcall *pfn_settss_t)(void*, unsigned, unsigned, unsigned);
 typedef HRESULT (__stdcall *pfn_setup_t)(void*, unsigned, unsigned, const void*, unsigned);
 typedef HRESULT (__stdcall *pfn_setfvf_t)(void*, unsigned);
-typedef HRESULT (__stdcall *pfn_settex_t)(void*, unsigned, void*);
 typedef HRESULT (__stdcall *pfn_gettrans_t)(void*, unsigned, float*);
 
 /* ---- texture loader: game's own (obj = [App+0x22C], vtable slot 0x58) ---- */
