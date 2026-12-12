@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4e-projfix"
+#define FX_BUILD_TAG "v4f-ringdiag"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -136,6 +136,7 @@ static bb_t g_bb[FX_BB_MAX];
 static int g_bbDrawn = 0;   /* per-board: logged first billboard draw */
 static int g_bbFull = 0;    /* per-board: logged pool-full once */
 static int g_projBad = 0;   /* per-board: logged proj-unavailable once */
+static int g_diagTick = 0;  /* throttled bbdiag counter */
 
 static void flog(const char* msg, int len) {
     HANDLE h;
@@ -1305,5 +1306,24 @@ static void fx_draw_billboards(int app, const float* view) {
         g_bbDrawn = 1;
         n = wsprintfA(lb, "[particle_fx] billboards drew %d\r\n", drew);
         flog(lb, n);
+    }
+    /* throttled live diag: first live particle's world->screen path */
+    {
+        int di;
+        for (di = 0; di < FX_BB_MAX; di++) if (g_bb[di].live) break;
+        if (di < FX_BB_MAX && (g_diagTick++ % 600) == 0) {
+            float dsx, dsy, dw;
+            int dok;
+            char lb[192];
+            int n;
+            dok = fx_project(comb, g_bb[di].x, g_bb[di].y, g_bb[di].z,
+                             vw, vh, ox, oy, &dsx, &dsy, &dw);
+            n = wsprintfA(lb, "[particle_fx] bbdiag drew=%d ok=%d xyz=%d/%d/%d sxsy=%d/%d w=%d vw=%d vh=%d p5=%d v121314=%d/%d/%d\r\n",
+                drew, dok, (int)g_bb[di].x, (int)g_bb[di].y, (int)g_bb[di].z,
+                (int)dsx, (int)dsy, (int)dw, (int)vw, (int)vh,
+                (int)(proj[5] * 1000.0f),
+                (int)view[12], (int)view[13], (int)view[14]);
+            flog(lb, n);
+        }
     }
 }
