@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4o-bubblefix"
+#define FX_BUILD_TAG "v4p-bubbleregs"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -210,27 +210,26 @@ static void dll_dir_plus(char* out, int outsz, const char* tail) {
 }
 
 /*
- * Native-shape bubble create: sub $12 for the xyz triple, push app,
- * ECX=mem, callee cleans 16 (RET 0x10). Replicas 0x41D772/0x420FF6.
+ * Native-shape bubble create: stack [app][x][y][z], ECX=mem,
+ * callee cleans 16 (RET 0x10). Replicas 0x41D772/0x420FF6.
  * noinline: the compiler must not inline push/call traffic.
+ * Pure push sequence, no scratch register and no sub-$12: the v4o
+ * crash was stale "m" operands after sub-$12, and v4p-tr1 lost app
+ * by scratching the register the compiler had put it in.
  */
 __attribute__((noinline)) static int bubble_create(int mem, int app, const float* xyz) {
     int p;
     int fn = g_bubbleCtor;
     __asm__ __volatile__(
         "movl %1, %%edx\n\t"
-        "subl $12, %%esp\n\t"
-        "movl 0(%%edx), %%eax\n\t"
-        "movl %%eax, 0(%%esp)\n\t"
-        "movl 4(%%edx), %%eax\n\t"
-        "movl %%eax, 4(%%esp)\n\t"
-        "movl 8(%%edx), %%eax\n\t"
-        "movl %%eax, 8(%%esp)\n\t"
+        "pushl 8(%%edx)\n\t"
+        "pushl 4(%%edx)\n\t"
+        "pushl (%%edx)\n\t"
         "pushl %2\n\t"
         "movl %3, %%ecx\n\t"
         "call *%4\n\t"
         : "=a"(p)
-        : "r"(xyz), "m"(app), "m"(mem), "r"(fn)
+        : "r"(xyz), "r"(app), "r"(mem), "r"(fn)
         : "ecx", "edx", "memory", "cc");
     return p;
 }
