@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4l-presentbare"
+#define FX_BUILD_TAG "v4m-m3diag"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -575,17 +575,21 @@ static int emit3_live_count(emit3node_t* n) {
     return c;
 }
 
+static int m3eDiagB = 0, m3eTick = 0, m3eLogged = 0;
 static void emit3_tick(void) {
     emit3node_t* n;
+    int nemis = 0, nok = 0, nfol = 0, nsp = 0;
     for (n = g_emit3Head; n; n = n->next) {
         fxemit3_t* e = &n->d;
         float sx, sy, sz;
         int k, room, live;
+        nemis++;
         if (!e->live || e->lastBoard != g_lastBoard) continue;
+        nok++;
         if (e->follow) {
             int b = e->follow;
-            if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0x200)) continue;
-            if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) continue;
+            if (!valid_ptr(b) || IsBadReadPtr((void*)b, 0x200)) { nfol++; continue; }
+            if (IsBadReadPtr((void*)(b + BALL_POS_X), 12)) { nfol++; continue; }
             sx = *(float*)(b + BALL_POS_X);
             sy = *(float*)(b + BALL_POS_Y);
             sz = *(float*)(b + BALL_POS_Z);
@@ -609,8 +613,19 @@ static void emit3_tick(void) {
                          (float)e->life, e->size, e->up, n->id, e->mesh)) {
                 g_used++;
                 g_spawned++;
+                nsp++;
             }
         }
+    }
+    if (m3eDiagB != g_lastBoard) { m3eDiagB = g_lastBoard; m3eTick = 0; m3eLogged = 0; }
+    m3eTick++;
+    if (!m3eLogged && (nsp > 0 || m3eTick >= 30)) {
+        char lb[128];
+        int nn;
+        m3eLogged = 1;
+        nn = wsprintfA(lb, "[particle_fx] m3emit emis=%d ok=%d folbad=%d sp=%d t=%d\r\n",
+                       nemis, nok, nfol, nsp, m3eTick);
+        flog(lb, nn);
     }
 }
 
@@ -1086,6 +1101,27 @@ static void m3_draw_all(int app) {
     if (drew && !m3_drawnLog) {
         m3_drawnLog = 1;
         flogline("3D mesh draws live");
+    }
+    {
+        static int m3dB = 0, m3dN = 0, m3dSp = 0;
+        if (m3dB != g_lastBoard) { m3dB = g_lastBoard; m3dN = 0; m3dSp = 0; }
+        m3dN++;
+        if ((drew > 0 && !m3dSp) || (m3dN == 60 && !m3dSp)) {
+            char lb[160];
+            int nn, lv = 0, tvtok, poseok, meshok = 0;
+            int k2;
+            m3dSp = 1;
+            for (k2 = 0; k2 < FX_M3_MAX; k2++) if (g_m3[k2].live) lv++;
+            tvtok = (tvt == TIMER_VT);
+            poseok = (pPoseA != 0);
+            if (!IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) {
+                void* am = *(void**)(app + APP_TAR_MESH);
+                if (valid_ptr((int)am) && !IsBadReadPtr(am, 4)) meshok = 1;
+            }
+            nn = wsprintfA(lb, "[particle_fx] m3draw tvtok=%d pose=%d appmesh=%d live=%d drew=%d\r\n",
+                           tvtok, poseok, meshok, lv, drew);
+            flog(lb, nn);
+        }
     }
 }
 
