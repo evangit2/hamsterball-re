@@ -123,6 +123,19 @@ static void resolve_fx(void) {
     }
 }
 
+/* exact sin/cos via x87 (Taylor drifts light-years past ~1 rad) */
+static void t_sincos(float a, float* s, float* c) {
+    float fs = 0.0f, fc = 1.0f;
+    __asm__ __volatile__(
+        "flds %2\n\t"
+        "fsincos\n\t"
+        "fstps %0\n\t"
+        "fstps %1\n\t"
+        : "=m"(fc), "=m"(fs)
+        : "m"(a));
+    *s = fs; *c = fc;
+}
+
 /* wsprintfA is int-only: no floats in log lines, ever */
 static void setup_board(int ball) {
     fx_emitter_t e;
@@ -206,6 +219,8 @@ static void __thiscall test_update(void*) {
         g_tick = 0;
         g_setupDone = 0;
         g_burstLog = 0;
+        if (g_emit2d) pKill(g_emit2d);  /* paused-forever otherwise: heap leak */
+        if (g_emit3d) pKill(g_emit3d);
         g_emit2d = 0;
         g_emit3d = 0;
     }
@@ -221,11 +236,7 @@ static void __thiscall test_update(void*) {
     g_orbit += 0.005236f;
     if (g_orbit >= 6.2832f) g_orbit -= 6.2832f;
     a = g_orbit;
-    {
-        float a2 = a * a, a3 = a2 * a, a5 = a3 * a2;
-        c = 1.0f - a2 * 0.5f + a2 * a2 * 0.0416667f;
-        s = a - a3 * 0.1666667f + a5 * 0.0083333f;
-    }
+    t_sincos(a, &s, &c);
     /* orbit the two emitters (stations 3 and 4) */
     pMove(g_emit2d, px + c * RING_R, py + RING_UP, pz + s * RING_R);
     pMove(g_emit3d, px - c * RING_R, py + RING_UP, pz - s * RING_R);
@@ -268,6 +279,8 @@ static void __thiscall test_nop6(void*, void*, char*) {}
 static void __thiscall test_nop7(void*) {}
 static void __thiscall test_nop8(void*, void*, void*) {}
 static void __thiscall test_reset(void*) {
+    if (g_emit2d && pKill) pKill(g_emit2d);
+    if (g_emit3d && pKill) pKill(g_emit3d);
     g_setupDone = 0;
     g_emit2d = 0;
     g_emit3d = 0;
