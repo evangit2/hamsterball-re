@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4g-ringvisible"
+#define FX_BUILD_TAG "v4h-drawhr"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -137,6 +137,7 @@ static int g_bbDrawn = 0;   /* per-board: logged first billboard draw */
 static int g_bbFull = 0;    /* per-board: logged pool-full once */
 static int g_projBad = 0;   /* per-board: logged proj-unavailable once */
 static int g_diagTick = 0;  /* throttled bbdiag counter */
+static int g_lastHr = 0;    /* last DrawPrimitiveUP HRESULT */
 
 static void flog(const char* msg, int len) {
     HANDLE h;
@@ -1291,7 +1292,7 @@ static void fx_draw_billboards(int app, const float* view) {
         v[0].color = v[1].color = v[2].color = v[3].color =
             ((unsigned)a << 24) | ((unsigned)rr << 16)
             | ((unsigned)gg << 8) | (unsigned)bb2;
-        pDrawUP((void*)dev, D3D_PT_STRIP, 2, v, 28);
+        g_lastHr = (int)pDrawUP((void*)dev, D3D_PT_STRIP, 2, v, 28);
         drew++;
     }
     pSetTex((void*)dev, 0, 0);
@@ -1325,8 +1326,8 @@ static void fx_draw_billboards(int app, const float* view) {
             int n;
             dok = fx_project(comb, g_bb[di].x, g_bb[di].y, g_bb[di].z,
                              vw, vh, ox, oy, &dsx, &dsy, &dw);
-            n = wsprintfA(lb, "[particle_fx] bbdiag drew=%d ok=%d xyz=%d/%d/%d sxsy=%d/%d w=%d vw=%d vh=%d p5=%d v121314=%d/%d/%d\r\n",
-                drew, dok, (int)g_bb[di].x, (int)g_bb[di].y, (int)g_bb[di].z,
+            n = wsprintfA(lb, "[particle_fx] bbdiag drew=%d hr=%d ok=%d xyz=%d/%d/%d sxsy=%d/%d w=%d vw=%d vh=%d p5=%d v121314=%d/%d/%d\r\n",
+                drew, g_lastHr, dok, (int)g_bb[di].x, (int)g_bb[di].y, (int)g_bb[di].z,
                 (int)dsx, (int)dsy, (int)dw, (int)vw, (int)vh,
                 (int)(proj[5] * 1000.0f),
                 (int)view[12], (int)view[13], (int)view[14]);
