@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4j-textphase"
+#define FX_BUILD_TAG "v4k-presenthook"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -315,6 +315,85 @@ static void __thiscall game_update_impl(void*) {
 }
 
 static void __thiscall ball_update_impl(void*, void*) {}
+typedef HRESULT (__stdcall *pfn_present_t)(void*, void*, void*, void*, void*);
+typedef HRESULT (__stdcall *pfn_beginsc_t)(void*);
+typedef HRESULT (__stdcall *pfn_endsc_t)(void*);
+/* game-verified: engine calls [dev+0x3C] to present */
+#define D3D_DEV_PRESENT_EARLY   0x3C
+#define D3D_DEV_BEGINSC_EARLY   0x8C
+#define D3D_DEV_ENDSCENE_EARLY  0x90
+static pfn_present_t g_origPresent = 0;
+static int g_presDrawn = 0; /* per-board: logged first present-phase draw */
+static int g_presBusy = 0;  /* per-board: logged scene-open skip once */
+static int g_lastDrew = 0;  /* draws submitted by the last billboard pass */
+
+/* Present hook: post-world draws that survive to the screen. render_apply
+ * fires pre-render (its draws are wiped by the later clear+world passes),
+ * so billboards + meshes draw here instead, inside our own Begin/End. */
+static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
+                                         void* wnd, void* dirty) {
+    pfn_present_t orig = g_origPresent;
+    int app = get_app_raw();
+    if (app && !IsBadReadPtr((void*)(app + APP_QUIT_FLAG), 1)
+        && !*((unsigned char*)((char*)app + APP_QUIT_FLAG))) {
+        int board = profile_board(app);
+        if (board && board == g_lastBoard
+            && !IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG), 1)
+            && !*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG))) {
+            int i, any = 0;
+            for (i = 0; i < FX_BB_MAX; i++) if (g_bb[i].live) { any = 1; break; }
+            if (!any) {
+                for (i = 0; i < FX_M3_MAX; i++) if (g_m3[i].live) { any = 2; break; }
+            }
+            if (any && valid_ptr((int)dev) && !IsBadReadPtr(dev, 4)) {
+                int vt = *(int*)dev;
+                pfn_beginsc_t pBegin = 0;
+                pfn_endsc_t pEnd = 0;
+                if (valid_ptr(vt) && !IsBadReadPtr((void*)(vt + D3D_DEV_BEGINSC_EARLY), 8)) {
+                    int pb = *(int*)(vt + D3D_DEV_BEGINSC_EARLY);
+                    int pe = *(int*)(vt + D3D_DEV_ENDSCENE_EARLY);
+                    if (valid_ptr(pb) && !IsBadReadPtr((void*)pb, 16))
+                        pBegin = (pfn_beginsc_t)pb;
+                    if (valid_ptr(pe) && !IsBadReadPtr((void*)pe, 16))
+                        pEnd = (pfn_endsc_t)pe;
+                }
+                if (pBegin && pEnd) {
+                    if (pBegin(dev) == 0) {
+                        if (any & 2) m3_draw_all(app);
+                        if (any & 1) fx_draw_billboards(app, NULL);
+                        pEnd(dev);
+                        if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
+                    } else if (!g_presBusy) {
+                        g_presBusy = 1;
+                        flogline("present busy (scene open), draws skipped");
+                    }
+                }
+            }
+        }
+    }
+    if (orig) return orig(dev, src, dst, wnd, dirty);
+    return 0;
+}
+
+static void fx_hook_present(int app) {
+    int gfx, dev, vt, cur;
+    DWORD old;
+    if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_GFX_OFF), 4)) return;
+    gfx = *(int*)(app + APP_GFX_OFF);
+    if (!valid_ptr(gfx) || IsBadReadPtr((void*)(gfx + GFX_DEV_OFF), 4)) return;
+    dev = *(int*)(gfx + GFX_DEV_OFF);
+    if (!valid_ptr(dev) || IsBadReadPtr((void*)dev, 4)) return;
+    vt = *(int*)dev;
+    if (!valid_ptr(vt) || IsBadReadPtr((void*)(vt + D3D_DEV_PRESENT_EARLY), 4)) return;
+    cur = *(int*)(vt + D3D_DEV_PRESENT_EARLY);
+    if (cur == (int)fx_present_hook) return;  /* already hooked */
+    if (!valid_ptr(cur) || IsBadReadPtr((void*)cur, 16)) return;
+    if (!VirtualProtect((void*)(vt + D3D_DEV_PRESENT_EARLY), 4, 0x40, &old)) return;
+    g_origPresent = (pfn_present_t)cur;
+    *(int*)(vt + D3D_DEV_PRESENT_EARLY) = (int)fx_present_hook;
+    VirtualProtect((void*)(vt + D3D_DEV_PRESENT_EARLY), 4, old, &old);
+}
+
 static void __thiscall render_apply_impl(void*, void* this_ptr, float* viewMatrix) {
     int app, board;
     int i, any = 0;
@@ -331,8 +410,10 @@ static void __thiscall render_apply_impl(void*, void* this_ptr, float* viewMatri
     if (!board || board != g_lastBoard) return;
     if (IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG), 1)) return;
     if (*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG))) return;
-    if (any & 2) m3_draw_all(app);  /* world-space meshes first */
-    if (any & 1) fx_draw_billboards(app, viewMatrix);
+    /* draws happen in the Present hook (post-world, survives to screen);
+     * render_apply only maintains the hook. */
+    (void)viewMatrix;
+    fx_hook_present(app);
 }
 static void __thiscall button_toggle_impl(void*, const char*, bool) {}
 static void __thiscall slider_change_impl(void*, const char*, const char*) {}
@@ -1058,6 +1139,9 @@ static void m3_draw_all(int app) {
 #define D3D_DEV_SETUP     0x120
 #define D3D_DEV_SETFVF    0x130
 #define D3D_DEV_SETTEX    0xF4
+#define D3D_DEV_PRESENT   0x3C  /* game-verified: engine calls [dev+0x3C] to present */
+#define D3D_DEV_BEGINSC   0x8C
+#define D3D_DEV_ENDSCENE  0x90
 #define D3D_DEV_GETTRANS  0x98
 #define D3DTS_PROJECTION  3
 #define D3DTS_VIEW        2
@@ -1106,6 +1190,9 @@ static void bb_clear(void) {
     for (i = 0; i < FX_BB_MAX; i++) g_bb[i].live = 0;
     g_bbDrawn = 0;
     g_textDrawn = 0;
+    g_presDrawn = 0;
+    g_presBusy = 0;
+    g_lastDrew = 0;
     g_bbFull = 0;
     g_projBad = 0;
 }
@@ -1335,6 +1422,7 @@ static void fx_draw_billboards(int app, const float* view) {
         g_lastHr = (int)pDrawUP((void*)dev, D3D_PT_STRIP, 2, v, 28);
         drew++;
     }
+    g_lastDrew = drew;
     pSetTex((void*)dev, 0, 0);
     pSetRS((void*)dev, D3D_RS_ZENABLE, 0);
     pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_MODULATE);
