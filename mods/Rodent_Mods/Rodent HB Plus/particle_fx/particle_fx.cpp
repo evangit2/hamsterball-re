@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4h-drawhr"
+#define FX_BUILD_TAG "v4i-zenable"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1009,6 +1009,7 @@ static void m3_draw_all(int app) {
 #define D3D_FVF_TLVERTEX_TEX1 0x144
 #define D3D_FVF_RESTORE   0x112
 #define D3D_RS_ZWRITE     14
+#define D3D_RS_ZENABLE    7
 #define D3D_RS_ABLEND     27
 #define D3D_RS_SRCBLEND   19
 #define D3D_RS_DSTBLEND   20
@@ -1229,6 +1230,10 @@ static void fx_draw_billboards(int app, const float* view) {
     if (vw != vw || vh != vh || vw < 100.0f || vw > 4096.0f
         || vh < 100.0f || vh > 4096.0f) { vw = 800.0f; vh = 600.0f; }
     pSetFVF((void*)dev, D3D_FVF_TLVERTEX_TEX1);
+    /* depth-test ON while we draw: the frame has Z disabled (later world+sky
+     * passes would otherwise paint straight over us in order). z=0 (nearest)
+     * wins every test; entry value is 0, restored below. */
+    pSetRS((void*)dev, D3D_RS_ZENABLE, 1);
     pSetRS((void*)dev, D3D_RS_ABLEND, 1);
     pSetRS((void*)dev, D3D_RS_SRCBLEND, D3D_BLEND_SRCALPHA);
     pSetRS((void*)dev, D3D_RS_DSTBLEND, D3D_BLEND_INVSRC);
@@ -1296,6 +1301,7 @@ static void fx_draw_billboards(int app, const float* view) {
         drew++;
     }
     pSetTex((void*)dev, 0, 0);
+    pSetRS((void*)dev, D3D_RS_ZENABLE, 0);
     pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_MODULATE);
     pSetTSS((void*)dev, 0, D3D_TSS_CARG1, D3D_TA_TEXTURE);
     pSetTSS((void*)dev, 0, D3D_TSS_CARG2, D3D_TA_DIFFUSE);

@@ -276,8 +276,8 @@ static void __thiscall test_update(void*) {
             r.count = 1;
             r.x = px + rc * 60.0f; r.y = py + 20.0f; r.z = pz + rs * 60.0f;
             r.spread = 3.0f; r.up = 0.0f;
-            r.scale = 0.0f; r.life = 0.0f;  /* native defaults: size 25, life 25..49 */
-            r.kind = 0;  /* native TarBubble: game renders it in its own pass */
+            r.scale = 18.0f; r.life = 40;
+            r.kind = 1;  /* billboard: Z-forced visible */
             r.vx = 0.0f; r.vy = 1.0f; r.vz = 0.0f; r.grav = 0.05f;
             r.cr = 1.0f; r.cg = 0.8f; r.cb = 0.2f;
             pSpawn(&r);
