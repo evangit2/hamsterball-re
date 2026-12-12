@@ -196,7 +196,7 @@ static void __thiscall test_init(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     dll_dir_plus(g_logPath, sizeof(g_logPath), TEST_LOG);
-    tlog("INIT test driver (ring of 4: 2 spawn + 2 emitters)");
+    tlog("INIT test driver v2 (gold XZ ring + 2 emitters)");
 }
 
 static void __thiscall test_update(void*) {
@@ -240,33 +240,25 @@ static void __thiscall test_update(void*) {
     /* orbit the two emitters (stations 3 and 4) */
     pMove(g_emit2d, px + c * RING_R, py + RING_UP, pz + s * RING_R);
     pMove(g_emit3d, px - c * RING_R, py + RING_UP, pz - s * RING_R);
-    /* stations 1+2: bursts every few seconds at the other ring points */
-    if (g_tick % BURST_EVERY == 0) {
-        particle_req_t r;
-        int i;
-        for (i = 0; i < (int)sizeof(r); i++) ((char*)&r)[i] = 0;
-        r.count = 6;
-        r.x = px + s * RING_R; r.y = py + RING_UP; r.z = pz - c * RING_R;
-        r.spread = 25.0f; r.up = 0.0f;
-        r.scale = 18.0f; r.life = 50;
-        r.kind = 1;
-        r.vx = 0.0f; r.vy = 2.0f; r.vz = 0.0f; r.grav = 0.08f;
-        r.cr = 1.0f; r.cg = 0.8f; r.cb = 0.2f;
-        pSpawn(&r);
-        if (!g_burstLog) { g_burstLog = 1; tlog("2d burst fired"); }
-    }
-    if (g_tick % BURST_EVERY == BURST_EVERY / 2) {
-        fx_req3d_t r3;
-        int i;
-        for (i = 0; i < (int)sizeof(r3); i++) ((char*)&r3)[i] = 0;
-        r3.count = 4;
-        r3.x = px - s * RING_R; r3.y = py + RING_UP; r3.z = pz + c * RING_R;
-        r3.spread = 20.0f; r3.up = 0.0f;
-        r3.life = 70; r3.size = 0.3f;
-        r3.vx = 0.0f; r3.vy = 1.0f; r3.vz = 0.0f; r3.grav = 0.03f;
-        r3.mesh = g_mid;
-        pSpawn3D(&r3);
-        if (g_burstLog == 1) { g_burstLog = 2; tlog("3d burst fired"); }
+    /* ring: 12 gold sparks on the XZ circle around the ball, refreshed often */
+    if (g_tick % 8 == 0) {
+        int k2;
+        for (k2 = 0; k2 < 12; k2++) {
+            particle_req_t r;
+            int i;
+            float rs, rc;
+            t_sincos(g_orbit + (float)k2 * 0.5236f, &rs, &rc);
+            for (i = 0; i < (int)sizeof(r); i++) ((char*)&r)[i] = 0;
+            r.count = 1;
+            r.x = px + rc * 60.0f; r.y = py + 20.0f; r.z = pz + rs * 60.0f;
+            r.spread = 3.0f; r.up = 0.0f;
+            r.scale = 18.0f; r.life = 40;
+            r.kind = 1;
+            r.vx = 0.0f; r.vy = 1.0f; r.vz = 0.0f; r.grav = 0.05f;
+            r.cr = 1.0f; r.cg = 0.8f; r.cb = 0.2f;
+            pSpawn(&r);
+        }
+        if (!g_burstLog) { g_burstLog = 1; tlog("ring firing"); }
     }
 }
 
