@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v5\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v6\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -985,14 +985,22 @@ static void gm_snd3d(int app, int devOff, int lb)
  * safe. The pair now comes from the host itself, which stores it before the
  * mod event loop, so it is exact and synchronous with the event handled.
  * Old loaders lack the export: resolve fails, pair stays 0, every consumer
- * falls back to proximity (same as tap-off). */
+ * falls back to proximity (same as tap-off).
+ * Resolve tries the plain C name AND the stdcall-decorated form (a C++
+ * __declspec(dllexport) __stdcall without extern "C" leaves only the
+ * decorated export, which the plain lookup misses). Retried on every new
+ * board until it succeeds, so loader load-order can never wedge it. */
 typedef void (__stdcall *HostPairFn)(int *, int *);
 int gm_hostP0 = 0, gm_hostP1 = 0;
 static HostPairFn s_hostPairFn = 0;
 static int s_hostPairTried = 0;
+static int s_hostPairBoard = 0;
+static int s_hostPairEpoch = -1;
+static int s_hostPairLogged = 0;
 static void gm_hostpair_resolve(void) {
     HANDLE snap;
     MODULEENTRY32 me;
+    int nmod = 0;
     if (s_hostPairTried) return;
     s_hostPairTried = 1;
     /* Self-configuring: walk our own loaded modules, first export wins.
@@ -1002,18 +1010,35 @@ static void gm_hostpair_resolve(void) {
     me.dwSize = sizeof(me);
     if (Module32First(snap, &me)) do {
         HMODULE h = GetModuleHandleA(me.szModule);
-        if (h) {
+        nmod++;
+        if (!s_hostPairLogged) {
+            char ml[96]; int mn;
+            mn = wsprintfA(ml, "[pair2] mod %.60s\r\n", me.szModule);
+            wlog(ml, mn);
+        }
+        if (h && !s_hostPairFn) {
             HostPairFn f = (HostPairFn)GetProcAddress(h, "GetLastCollisionPair");
-            if (f) { s_hostPairFn = f; break; }
+            const char *hit = "GetLastCollisionPair";
+            if (!f) { f = (HostPairFn)GetProcAddress(h, "_GetLastCollisionPair@8"); hit = "_GetLastCollisionPair@8"; }
+            if (f) {
+                char hl[128]; int hn;
+                s_hostPairFn = f;
+                hn = wsprintfA(hl, "[pair2] host %s resolved from %.60s\r\n", hit, me.szModule);
+                wlog(hl, hn);
+            }
         }
     } while (Module32Next(snap, &me));
     CloseHandle(snap);
-    { char lb[96]; int n2 = wsprintfA(lb, "[pair2] host %s\r\n", s_hostPairFn ? "GetLastCollisionPair resolved" : "export missing, proximity fallback"); wlog(lb, n2); }
+    s_hostPairLogged = 1;
+    { char lb[96]; int n2 = wsprintfA(lb, "[pair2] host %s (%d mods)\r\n", s_hostPairFn ? "exact ACTIVE" : "export missing, proximity fallback", nmod); wlog(lb, n2); }
 }
 /* Per-touch fetch: the host stored this touch's pair just before our event. */
-static void gm_hostpair_poll(void) {
+static void gm_hostpair_poll(int board) {
     int a = 0, b = 0;
     gm_hostP0 = 0; gm_hostP1 = 0;
+    if (!s_hostPairFn && board && (board != s_hostPairBoard || g_epoch != s_hostPairEpoch)) {
+        s_hostPairBoard = board; s_hostPairEpoch = g_epoch; s_hostPairTried = 0;
+    }
     gm_hostpair_resolve();
     if (!s_hostPairFn) return;
     s_hostPairFn(&a, &b);
@@ -1212,7 +1237,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             }
         }
     }
-    { gm_hostpair_poll();
+    { gm_hostpair_poll(gm_app_board());
       /* Throttled: per-touch open/write/close here recreated the file
        * I/O lag DebugLog was disabled for (bit 128 free, board reset
        * via gm_throttle_board at event entry). */
