@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4m-m3diag"
+#define FX_BUILD_TAG "v4n-m3scanfix"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -344,10 +344,8 @@ static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
             && !IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG), 1)
             && !*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG))) {
             int i, any = 0;
-            for (i = 0; i < FX_BB_MAX; i++) if (g_bb[i].live) { any = 1; break; }
-            if (!any) {
-                for (i = 0; i < FX_M3_MAX; i++) if (g_m3[i].live) { any = 2; break; }
-            }
+            for (i = 0; i < FX_BB_MAX; i++) if (g_bb[i].live) { any |= 1; break; }
+            for (i = 0; i < FX_M3_MAX; i++) if (g_m3[i].live) { any |= 2; break; }
             if (any && valid_ptr((int)dev) && !IsBadReadPtr(dev, 4)) {
                 int vt = *(int*)dev;
                 pfn_beginsc_t pBegin = 0;
