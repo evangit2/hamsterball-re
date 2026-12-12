@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4n-m3scanfix"
+#define FX_BUILD_TAG "v4o-bubblefix"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -230,7 +230,7 @@ __attribute__((noinline)) static int bubble_create(int mem, int app, const float
         "movl %3, %%ecx\n\t"
         "call *%4\n\t"
         : "=a"(p)
-        : "m"(xyz), "m"(app), "m"(mem), "r"(fn)
+        : "r"(xyz), "m"(app), "m"(mem), "r"(fn)
         : "ecx", "edx", "memory", "cc");
     return p;
 }

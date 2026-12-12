@@ -35,6 +35,7 @@ static int g_tick = 0;
 static char g_logPath[260];
 static int g_setupDone = 0;
 static int g_burstLog = 0;
+static int g_natLog = 0;
 
 /* resolved particle_fx exports */
 static particle_spawn_fn pSpawn = 0;
@@ -219,6 +220,7 @@ static void __thiscall test_update(void*) {
         g_tick = 0;
         g_setupDone = 0;
         g_burstLog = 0;
+        g_natLog = 0;
         if (g_emit2d) pKill(g_emit2d);  /* paused-forever otherwise: heap leak */
         if (g_emit3d) pKill(g_emit3d);
         g_emit2d = 0;
@@ -259,6 +261,19 @@ static void __thiscall test_update(void*) {
             pSpawn(&r);
         }
         if (!g_burstLog) { g_burstLog = 1; tlog("ring firing"); }
+    }
+    /* native-bubble self-test: one kind=0 spawn per 120 ticks */
+    if (g_tick % 120 == 0) {
+        particle_req_t rn;
+        int i;
+        for (i = 0; i < (int)sizeof(rn); i++) ((char*)&rn)[i] = 0;
+        rn.count = 1;
+        rn.x = px; rn.y = py + 10.0f; rn.z = pz;
+        rn.spread = 0.0f; rn.up = 0.0f;
+        rn.scale = 25.0f; rn.life = 40;
+        rn.kind = 0;  /* native bubble object */
+        rn.vx = 0.0f; rn.vy = 0.5f; rn.vz = 0.0f; rn.grav = 0.0f;
+        if (pSpawn(&rn) && !g_natLog) { g_natLog = 1; tlog("native spawn ok"); }
     }
 }
 
