@@ -49,7 +49,6 @@ static int g_gotFx = 0;
 static int g_mid = 0;      /* Bell.MESH id */
 static int g_emit2d = 0;   /* Star.png, fixed at start spot */
 static int g_emit3d = 0;   /* Bell.MESH, follows player */
-static int g_ringEm[12] = { 0 };  /* gold star ring around the ball */
 static float g_orbit = 0.0f;
 static float g_homeX, g_homeY, g_homeZ;
 
@@ -166,24 +165,8 @@ static void setup_board(int ball) {
     e3.vx = 0.0f; e3.vy = 0.5f; e3.vz = 0.0f; e3.grav = 0.02f;
     e3.mesh = g_mid;
     g_emit3d = pEmit3D(&e3);
-    /* ring: 12 fixed gold-star emitters on the XZ circle, r=60, y+20 */
-    for (i = 0; i < 12; i++) {
-        float rs, rc;
-        fx_emitter_t er;
-        int k;
-        t_sincos((float)i * 0.5236f, &rs, &rc);
-        for (k = 0; k < (int)sizeof(er); k++) ((char*)&er)[k] = 0;
-        er.max = 4; er.life = 40; er.every = 8; er.count = 1;
-        er.x = g_homeX + rc * 60.0f; er.y = g_homeY + 20.0f; er.z = g_homeZ + rs * 60.0f;
-        er.follow = 0;
-        er.spread = 3.0f; er.up = 0.0f; er.size = 200.0f;
-        er.cr = 1.0f; er.cg = 1.0f; er.cb = 1.0f;
-        er.vx = 0.0f; er.vy = 1.0f; er.vz = 0.0f; er.grav = 0.05f;
-        er.file[0] = 0;  /* boot-loaded star: proven-visible textured path */
-        g_ringEm[i] = pEmit(&er);
-    }
     g_setupDone = (g_emit2d && g_emit3d);
-    tlog(g_setupDone ? "test setup ok + star ring" : "test setup partial");
+    tlog(g_setupDone ? "test setup ok" : "test setup partial");
 }
 
 static void __thiscall test_dtor(void* thisptr, int flags) {
@@ -238,13 +221,6 @@ static void __thiscall test_update(void*) {
         g_burstLog = 0;
         if (g_emit2d) pKill(g_emit2d);  /* paused-forever otherwise: heap leak */
         if (g_emit3d) pKill(g_emit3d);
-        {
-            int k2;
-            for (k2 = 0; k2 < 12; k2++) {
-                if (g_ringEm[k2]) pKill(g_ringEm[k2]);
-                g_ringEm[k2] = 0;
-            }
-        }
         g_emit2d = 0;
         g_emit3d = 0;
     }
@@ -295,13 +271,8 @@ static void __thiscall test_nop6(void*, void*, char*) {}
 static void __thiscall test_nop7(void*) {}
 static void __thiscall test_nop8(void*, void*, void*) {}
 static void __thiscall test_reset(void*) {
-    int k2;
     if (g_emit2d && pKill) pKill(g_emit2d);
     if (g_emit3d && pKill) pKill(g_emit3d);
-    for (k2 = 0; k2 < 12; k2++) {
-        if (g_ringEm[k2] && pKill) pKill(g_ringEm[k2]);
-        g_ringEm[k2] = 0;
-    }
     g_setupDone = 0;
     g_emit2d = 0;
     g_emit3d = 0;
