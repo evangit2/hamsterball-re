@@ -328,6 +328,7 @@ static pfn_present_t g_origPresent = 0;
 static int g_presDrawn = 0; /* per-board: logged first present-phase draw */
 static int g_presBusy = 0;  /* per-board: logged scene-open skip once */
 static int g_lastDrew = 0;  /* draws submitted by the last billboard pass */
+static int g_m3seen = 0;    /* per-board: logged first hook sight of live m3 */
 
 /* Present hook: post-world draws that survive to the screen. render_apply
  * fires pre-render (its draws are wiped by the later clear+world passes),
@@ -363,7 +364,10 @@ static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
                     /* NOTE: BeginScene fails here (scene already open at
                      * Present time), so draw straight into the open scene.
                      * No End: the scene isn't ours to close. */
-                    if (any & 2) m3_draw_all(app);
+                    if (any & 2) {
+                        if (!g_m3seen) { g_m3seen = 1; flogline("present m3live seen"); }
+                        m3_draw_all(app);
+                    }
                     if (any & 1) fx_draw_billboards(app, NULL);
                     if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
                 }
@@ -1073,8 +1077,11 @@ static void m3_draw_all(int app) {
         tvt = probe[0];
         pClean((void*)probe);
     }
-    if (tvt != TIMER_VT || IsBadReadPtr((void*)(tvt + TIMER_VT_POSE), 4))
+    if (tvt != TIMER_VT || IsBadReadPtr((void*)(tvt + TIMER_VT_POSE), 4)) {
+        static int m3g2 = 0;
+        if (!m3g2) { m3g2 = 1; flogline("m3draw gate2 tvt-mismatch"); }
         return;
+    }
     pPoseA = (pose3_t)(*(int*)(tvt + TIMER_VT_POSE));
     if (!pPoseA || IsBadReadPtr((void*)pPoseA, 16)) return;
     for (i = 0; i < FX_M3_MAX; i++) {
@@ -1225,6 +1232,7 @@ static void bb_clear(void) {
     g_textDrawn = 0;
     g_presDrawn = 0;
     g_presBusy = 0;
+    g_m3seen = 0;
     g_lastDrew = 0;
     g_bbFull = 0;
     g_projBad = 0;
