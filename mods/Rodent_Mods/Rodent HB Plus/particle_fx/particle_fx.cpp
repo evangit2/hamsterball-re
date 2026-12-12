@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4f-ringdiag"
+#define FX_BUILD_TAG "v4g-ringvisible"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1023,7 +1023,8 @@ static void m3_draw_all(int app) {
 #define D3D_TSS_AARG1     5
 #define D3D_TSS_AARG2     6
 #define D3D_TOP_DISABLE   1
-#define D3D_TOP_SELECTARG 2
+#define D3D_TOP_SELECTARG1 2
+#define D3D_TOP_SELECTARG2 3
 #define D3D_TOP_MODULATE  4
 #define D3D_TA_DIFFUSE    0
 #define D3D_TA_TEXTURE    2
@@ -1255,7 +1256,13 @@ static void fx_draw_billboards(int app, const float* view) {
             lastMode = mode;
             pSetTex((void*)dev, 0, mode ? raw : 0);
             if (!mode) {
-                pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_DISABLE);
+                /* untextured: output diffuse color+alpha straight through.
+                 * DISABLE renders black (its stage output is void); SELECTARG
+                 * routes the vertex color we actually set per quad. */
+                pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_SELECTARG2);
+                pSetTSS((void*)dev, 0, D3D_TSS_CARG2, D3D_TA_DIFFUSE);
+                pSetTSS((void*)dev, 0, D3D_TSS_ALPHAOP, D3D_TOP_SELECTARG2);
+                pSetTSS((void*)dev, 0, D3D_TSS_AARG2, D3D_TA_DIFFUSE);
             } else {
                 pSetTSS((void*)dev, 0, D3D_TSS_COLOROP, D3D_TOP_MODULATE);
                 pSetTSS((void*)dev, 0, D3D_TSS_CARG1, D3D_TA_TEXTURE);
