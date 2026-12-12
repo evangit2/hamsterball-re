@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4i-zenable"
+#define FX_BUILD_TAG "v4j-textphase"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -134,6 +134,7 @@ typedef struct {
 } bb_t;
 static bb_t g_bb[FX_BB_MAX];
 static int g_bbDrawn = 0;   /* per-board: logged first billboard draw */
+static int g_textDrawn = 0; /* per-board: logged first text-phase draw */
 static int g_bbFull = 0;    /* per-board: logged pool-full once */
 static int g_projBad = 0;   /* per-board: logged proj-unavailable once */
 static int g_diagTick = 0;  /* throttled bbdiag counter */
@@ -337,7 +338,28 @@ static void __thiscall button_toggle_impl(void*, const char*, bool) {}
 static void __thiscall slider_change_impl(void*, const char*, const char*) {}
 static void __thiscall cycle_change_impl(void*, const char*, const char*) {}
 static void __thiscall event_collide_impl(void*, void*, char*) {}
-static void __thiscall text_render_impl(void*) {}
+static void __thiscall text_render_impl(void*) {
+    int app, board;
+    int i, any = 0;
+    if (!g_api) return;
+    for (i = 0; i < FX_BB_MAX; i++) if (g_bb[i].live) { any = 1; break; }
+    if (!any) return;  /* zero D3D touch when no billboards live */
+    app = get_app_raw();
+    if (!app) return;
+    if (IsBadReadPtr((void*)(app + APP_QUIT_FLAG), 1)) return;
+    if (*((unsigned char*)((char*)app + APP_QUIT_FLAG))) return;
+    board = profile_board(app);
+    if (!board || board != g_lastBoard) return;
+    if (IsBadReadPtr((void*)(board + BOARD_PAUSED_FLAG), 1)) return;
+    if (*((unsigned char*)((char*)board + BOARD_PAUSED_FLAG))) return;
+    /* HUD-phase draw: fires later in the frame than render_apply, survives
+     * to Present. NULL view = resolve live VIEW+PROJ from the device. */
+    fx_draw_billboards(app, NULL);
+    if (!g_textDrawn) {
+        g_textDrawn = 1;
+        flogline("text-phase billboards drew");
+    }
+}
 static void __thiscall ball_bump_impl(void*, void*, void*) {}
 static void __thiscall scene_end_impl(void*) { g_lastBoard = 0; bb_clear(); m3_clear(); }
 static void __thiscall level_start_impl(void*) { g_lastBoard = 0; bb_clear(); m3_clear(); }
@@ -1038,6 +1060,7 @@ static void m3_draw_all(int app) {
 #define D3D_DEV_SETTEX    0xF4
 #define D3D_DEV_GETTRANS  0x98
 #define D3DTS_PROJECTION  3
+#define D3DTS_VIEW        2
 #define TEX_OBJ_D3D       0x04
 
 typedef struct { float x, y, z, rhw; unsigned color; float u, v; } tlvert_t;  /* 28B */
@@ -1082,6 +1105,7 @@ static void bb_clear(void) {
     int i;
     for (i = 0; i < FX_BB_MAX; i++) g_bb[i].live = 0;
     g_bbDrawn = 0;
+    g_textDrawn = 0;
     g_bbFull = 0;
     g_projBad = 0;
 }
@@ -1184,9 +1208,13 @@ static void fx_draw_billboards(int app, const float* view) {
     pfn_setfvf_t pSetFVF;
     pfn_settex_t pSetTex;
     pfn_gettrans_t pGetTrans;
-    if (!view || IsBadReadPtr((void*)view, 64)) return;
-    for (k = 0; k < 16; k++)
-        if (view[k] != view[k]) return;
+    const float* V = view;
+    float viewBuf[16];
+    if (V) {
+        if (IsBadReadPtr((void*)V, 64)) return;
+        for (k = 0; k < 16; k++)
+            if (V[k] != V[k]) return;
+    }
     if (IsBadReadPtr((void*)(app + APP_GFX_OFF), 4)) return;
     gfx = *(int*)(app + APP_GFX_OFF);
     if (!valid_ptr(gfx) || IsBadReadPtr((void*)gfx, 0x800)) return;
@@ -1209,9 +1237,16 @@ static void fx_draw_billboards(int app, const float* view) {
     pGetTrans = (pfn_gettrans_t)(*(int*)(vt + D3D_DEV_GETTRANS));
     if (!pSetRS || !pSetTSS || !pDrawUP || !pSetFVF || !pSetTex || !pGetTrans)
         return;
-    /* projection matrix from the device; view comes from the caller */
+    /* projection matrix from the device; view from caller, or live if NULL */
     for (k = 0; k < 16; k++) proj[k] = 0.0f;
     pGetTrans((void*)dev, D3DTS_PROJECTION, proj);
+    if (!V) {
+        for (k = 0; k < 16; k++) viewBuf[k] = 0.0f;
+        pGetTrans((void*)dev, D3DTS_VIEW, viewBuf);
+        for (k = 0; k < 16; k++)
+            if (viewBuf[k] != viewBuf[k]) return;
+        V = viewBuf;
+    }
     if (proj[0] != proj[0] || proj[5] != proj[5] || proj[10] != proj[10]
         || proj[5] < 0.001f || proj[5] > 1000.0f) {
         if (!g_projBad) {
@@ -1220,7 +1255,7 @@ static void fx_draw_billboards(int app, const float* view) {
         }
         return;
     }
-    fx_mul_vp(view, proj, comb);
+    fx_mul_vp(V, proj, comb);
     if (IsBadReadPtr((void*)(gfx + GFX_OX_OFF), 8)) return;
     if (IsBadReadPtr((void*)(gfx + GFX_VW_OFF), 8)) return;
     ox = *(int*)(gfx + GFX_OX_OFF);
@@ -1336,7 +1371,7 @@ static void fx_draw_billboards(int app, const float* view) {
                 drew, g_lastHr, dok, (int)g_bb[di].x, (int)g_bb[di].y, (int)g_bb[di].z,
                 (int)dsx, (int)dsy, (int)dw, (int)vw, (int)vh,
                 (int)(proj[5] * 1000.0f),
-                (int)view[12], (int)view[13], (int)view[14]);
+                (int)V[12], (int)V[13], (int)V[14]);
             flog(lb, n);
         }
     }
