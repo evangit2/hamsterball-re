@@ -322,6 +322,8 @@ typedef HRESULT (__stdcall *pfn_endsc_t)(void*);
 #define D3D_DEV_PRESENT_EARLY   0x3C
 #define D3D_DEV_BEGINSC_EARLY   0x8C
 #define D3D_DEV_ENDSCENE_EARLY  0x90
+#define APP_GFX_OFF             0x174
+#define GFX_DEV_OFF             0x154
 static pfn_present_t g_origPresent = 0;
 static int g_presDrawn = 0; /* per-board: logged first present-phase draw */
 static int g_presBusy = 0;  /* per-board: logged scene-open skip once */
@@ -1098,8 +1100,6 @@ static void m3_draw_all(int app) {
  * XYZRHW|DIFFUSE, header-verified) + blend states are touched; everything
  * restores to game defaults after (no GetRenderState — slot 0xCC faults).
  * Z states untouched: v1 quads draw on top (known tradeoff vs walls). */
-#define APP_GFX_OFF     0x174
-#define GFX_DEV_OFF     0x154
 #define GFX_SCALE_OFF   0x5C
 #define GFX_SX_OFF      0x1F8
 #define GFX_SY_OFF      0x1FC
