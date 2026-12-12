@@ -176,8 +176,8 @@ static void setup_board(int ball) {
         er.max = 4; er.life = 40; er.every = 8; er.count = 1;
         er.x = g_homeX + rc * 60.0f; er.y = g_homeY + 20.0f; er.z = g_homeZ + rs * 60.0f;
         er.follow = 0;
-        er.spread = 3.0f; er.up = 0.0f; er.size = 18.0f;
-        er.cr = 1.0f; er.cg = 0.8f; er.cb = 0.2f;
+        er.spread = 3.0f; er.up = 0.0f; er.size = 200.0f;
+        er.cr = 1.0f; er.cg = 1.0f; er.cb = 1.0f;
         er.vx = 0.0f; er.vy = 1.0f; er.vz = 0.0f; er.grav = 0.05f;
         er.file[0] = 0;  /* boot-loaded star: proven-visible textured path */
         g_ringEm[i] = pEmit(&er);
