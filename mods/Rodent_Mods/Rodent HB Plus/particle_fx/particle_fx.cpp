@@ -1056,6 +1056,7 @@ static void m3_draw_all(int app) {
     mesh_draw_t pDraw;
     void* mesh;
     int mvt;
+    int nBadMesh = 0, nBadVt = 0, nBadDraw = 0, mvtSeen = 0, drawSlotSeen = 0;
     meshnode_t* mn;
     if (!valid_ptr(TIMER_INIT_ADDR)
         || IsBadReadPtr((void*)TIMER_INIT_ADDR, 16)) return;
@@ -1094,12 +1095,14 @@ static void m3_draw_all(int app) {
             if (!mn) { b->live = 0; continue; }
             mesh = mn->mesh;
         }
-        if (!valid_ptr((int)mesh) || IsBadReadPtr(mesh, 4)) { b->live = 0; continue; }
+        if (!valid_ptr((int)mesh) || IsBadReadPtr(mesh, 4)) { nBadMesh++; b->live = 0; continue; }
         mvt = *(int*)mesh;
+        mvtSeen = mvt;
         if (!valid_ptr(mvt)
-            || IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) continue;
+            || IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) { nBadVt++; continue; }
         pDraw = (mesh_draw_t)(*(int*)(mvt + MESH_VT_DRAW));
-        if (!pDraw || IsBadReadPtr((void*)pDraw, 16)) continue;
+        drawSlotSeen = (int)pDraw;
+        if (!pDraw || IsBadReadPtr((void*)pDraw, 16)) { nBadDraw++; continue; }
         m3_draw_one(b, mesh, pInit, pPoseA, pPoseB, pDraw, pClean);
         drew++;
     }
@@ -1125,6 +1128,9 @@ static void m3_draw_all(int app) {
             }
             nn = wsprintfA(lb, "[particle_fx] m3draw tvtok=%d pose=%d appmesh=%d live=%d drew=%d\r\n",
                            tvtok, poseok, meshok, lv, drew);
+            flog(lb, nn);
+            nn = wsprintfA(lb, "[particle_fx] m3draw2 mvt=%d slot=%d badM=%d badV=%d badD=%d\r\n",
+                           mvtSeen, drawSlotSeen, nBadMesh, nBadVt, nBadDraw);
             flog(lb, nn);
         }
     }
