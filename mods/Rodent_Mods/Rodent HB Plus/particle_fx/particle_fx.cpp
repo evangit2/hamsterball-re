@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4s-bubhook"
+#define FX_BUILD_TAG "v4u-cleanup"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -117,8 +117,6 @@ static int g_lastBoard = 0;
 static int g_tick = 0;
 static int g_used = 0;
 static int g_natSpawnTick = -1000000; /* service tick of last kind=0 spawn */
-static int g_emiOn = 0;               /* TarBubble emissive lent out */
-static float g_emiSave[6];            /* original mat0/mat1 emissive */
 static unsigned g_seed = 0x254B1943u;
 static int g_spawned = 0;
 static char g_logPath[260];
@@ -412,8 +410,7 @@ static void __thiscall bub_render_hook(void* obj, void* mtx) {
             }
         }
     }
-    if (orig) orig(obj, mtx);
-    if (pRS && dev) pRS((void*)dev, D3D_RS_LIGHTING, 1);
+    if (orig) orig(obj, mtx);  /* slot2 IS the pixels (v4t nodraw proved it) */
 }
 
 static void bub_hook_install(void) {
@@ -476,51 +473,11 @@ static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
                     }
                     if (any & 1) fx_draw_billboards(app, NULL);
                     if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
-                    /* Warm-Up ships zero D3D lights: LIGHTING=1 entity draws
-                     * (native bubbles) go pure black. The TarBubble MW
-                     * materials are game-heap: lend mat0/mat1 white
-                     * emissive while our native bubbles are alive so they
-                     * glow with no light; restore after. */
-                    {
-                        void* mwo = NULL;
-                        int fresh = (g_tick - g_natSpawnTick) < 200;
-                        if (!IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) {
-                            void* to = *(void**)(app + APP_TAR_MESH);
-                            if (valid_ptr((int)to) && !IsBadReadPtr(to, 8))
-                                mwo = *(void**)((char*)to + 8);
-                        }
-                        if (mwo && valid_ptr((int)mwo)
-                            && !IsBadReadPtr((char*)mwo + 0x28, 4)) {
-                            float* arr =
-                                *(float**)((char*)mwo + 0x28);
-                            if (valid_ptr((int)arr)
-                                && !IsBadReadPtr((char*)arr + 0x50 + 0x3C, 4)) {
-                                float* e0 = (float*)((char*)arr + 0x34);
-                                float* e1 =
-                                    (float*)((char*)arr + 0x50 + 0x34);
-                                if (fresh) {
-                                    if (!g_emiOn) {
-                                        int k;
-                                        g_emiOn = 1;
-                                        for (k = 0; k < 3; k++) {
-                                            g_emiSave[k] = e0[k];
-                                            g_emiSave[3 + k] = e1[k];
-                                            e0[k] = 1.0f;
-                                            e1[k] = 1.0f;
-                                        }
-                                        flogline("emissive up for bubbles");
-                                    }
-                                } else if (g_emiOn) {
-                                    int k;
-                                    g_emiOn = 0;
-                                    for (k = 0; k < 3; k++) {
-                                        e0[k] = g_emiSave[k];
-                                        e1[k] = g_emiSave[3 + k];
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    /* NOTE v4r/v4s: TarBubble emissive-white + hook-forced
+                     * unlit-white both proven no-effect: the native draw
+                     * uses its black TarBlot texture regardless. The black
+                     * blobs ARE stock-faithful tar rendering (v4t nodraw
+                     * proved slot2 draws them; TarBlot.png is 98% black). */
                 }
             }
         }
