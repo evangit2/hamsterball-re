@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v6\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v7\r\n", 48);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2467,11 +2467,32 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                   float ndx = nx - bx, ndy = ny - by, ndz = nz - bz;
                                   float od2 = odx*odx + ody*ody + odz*odz;
                                   float nd2 = ndx*ndx + ndy*ndy + ndz*ndz;
-                                  if (!(nd2 + 6400.0f < od2)) { o = owObj; via = 6; }
+                                  if (!(nd2 + 6400.0f < od2)) {
+                                      int rival = o;
+                                      o = owObj; via = 6;
+                                      { static int hldc = 0;
+                                        if ((++hldc % 60) == 0) {
+                                            char hb[128]; int hn;
+                                            hn = wsprintfA(hb, "[wob] HOLD obj=0x%X rival=0x%X b=%d,%d,%d od2=%d nd2=%d\r\n", (unsigned)o, (unsigned)rival, (int)bx, (int)by, (int)bz, (int)od2, (int)nd2);
+                                            wlog(hb, hn);
+                                        } }
+                                  }
                                   else { owObj = o; }
                               } else { owObj = o; }
                           } else { owBoard = board; owObj = o; owEpoch = g_epoch; }
                       } else if (!o) { owBoard = 0; owObj = 0; owEpoch = -1; } }
+                    /* Switch telemetry (probe, no behavior change): log every
+                     * driven-object change with ball pos so switch points can
+                     * be mapped against deck geometry. */
+                    { static int swLast = 0;
+                      if (o && o != swLast) {
+                          if (swLast) {
+                              char sb[128]; int sn;
+                              sn = wsprintfA(sb, "[wob] SWITCH 0x%X->0x%X b=%d,%d,%d via=%d\r\n", (unsigned)swLast, (unsigned)o, (int)bx, (int)by, (int)bz, via);
+                              wlog(sb, sn);
+                          }
+                          swLast = o;
+                      } else if (!o) swLast = 0; }
                     n2 = wsprintfA(lb2, "[wob] SQUARE obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     /* gm_throttle is one-shot-per-board (bitmask), useless for
                      * sampling: use a rolling counter for repeated reads. */
