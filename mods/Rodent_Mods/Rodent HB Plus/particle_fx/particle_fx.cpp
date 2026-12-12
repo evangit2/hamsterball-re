@@ -305,6 +305,19 @@ static void __thiscall game_update_impl(void*) {
         g_tick = 0;
         g_used = 0;
         bb_clear();
+        {
+            static int brdLogged = 0;
+            if (!brdLogged) {
+                char lb[128];
+                int nn, bv = 0;
+                brdLogged = 1;
+                if (!IsBadReadPtr((void*)(board + 0x878), 4))
+                    bv = *(int*)(board + 0x878);
+                nn = wsprintfA(lb, "[particle_fx] brd app=%d b878=%d eq=%d\r\n",
+                               app, bv, (app == bv));
+                flog(lb, nn);
+            }
+        }
     }
     g_tick++;
     g_used = 0;  /* per-tick spawn budget */
