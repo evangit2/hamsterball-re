@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4p-bubbleregs"
+#define FX_BUILD_TAG "v4r-emissive"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -115,6 +115,9 @@ static int g_installed = 0;
 static int g_lastBoard = 0;
 static int g_tick = 0;
 static int g_used = 0;
+static int g_natSpawnTick = -1000000; /* service tick of last kind=0 spawn */
+static int g_emiOn = 0;               /* TarBubble emissive lent out */
+static float g_emiSave[6];            /* original mat0/mat1 emissive */
 static unsigned g_seed = 0x254B1943u;
 static int g_spawned = 0;
 static char g_logPath[260];
@@ -243,6 +246,7 @@ static int fx_spawn_one(int board, int app, float x, float y, float z,
     xyz[0] = x; xyz[1] = y; xyz[2] = z;
     p = bubble_create((int)g_op_new(BUBBLE_ALLOC), app, xyz);
     if (!valid_ptr(p) || IsBadReadPtr((void*)p, 0x20)) return 0;
+    g_natSpawnTick = g_tick;  /* native bubble alive: keep lights up */
     if (scale == scale && scale > 0.0f) {
         float s = scale > FX_MAX_SCALE ? FX_MAX_SCALE : scale;
         nc_memcpy((void*)(p + BUBBLE_SIZE_OFF), &s, 4);
@@ -330,12 +334,14 @@ static void __thiscall ball_update_impl(void*, void*) {}
 typedef HRESULT (__stdcall *pfn_present_t)(void*, void*, void*, void*, void*);
 typedef HRESULT (__stdcall *pfn_beginsc_t)(void*);
 typedef HRESULT (__stdcall *pfn_endsc_t)(void*);
+typedef HRESULT (__stdcall *pfn_setrs_t)(void*, int, unsigned);
 /* game-verified: engine calls [dev+0x3C] to present */
 #define D3D_DEV_PRESENT_EARLY   0x3C
 #define D3D_DEV_BEGINSC_EARLY   0x8C
 #define D3D_DEV_ENDSCENE_EARLY  0x90
 #define APP_GFX_OFF             0x174
 #define GFX_DEV_OFF             0x154
+#define APP_TAR_MESH            0x5A4   /* boot-loaded TarBubble mesh object */
 static pfn_present_t g_origPresent = 0;
 static int g_presDrawn = 0; /* per-board: logged first present-phase draw */
 static int g_presBusy = 0;  /* per-board: logged scene-open skip once */
@@ -380,6 +386,51 @@ static HRESULT __stdcall fx_present_hook(void* dev, void* src, void* dst,
                     }
                     if (any & 1) fx_draw_billboards(app, NULL);
                     if (!g_presDrawn) { g_presDrawn = 1; flogline("present-phase draws live"); }
+                    /* Warm-Up ships zero D3D lights: LIGHTING=1 entity draws
+                     * (native bubbles) go pure black. The TarBubble MW
+                     * materials are game-heap: lend mat0/mat1 white
+                     * emissive while our native bubbles are alive so they
+                     * glow with no light; restore after. */
+                    {
+                        void* mwo = NULL;
+                        int fresh = (g_tick - g_natSpawnTick) < 200;
+                        if (!IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) {
+                            void* to = *(void**)(app + APP_TAR_MESH);
+                            if (valid_ptr((int)to) && !IsBadReadPtr(to, 8))
+                                mwo = *(void**)((char*)to + 8);
+                        }
+                        if (mwo && valid_ptr((int)mwo)
+                            && !IsBadReadPtr((char*)mwo + 0x28, 4)) {
+                            float* arr =
+                                *(float**)((char*)mwo + 0x28);
+                            if (valid_ptr((int)arr)
+                                && !IsBadReadPtr((char*)arr + 0x50 + 0x3C, 4)) {
+                                float* e0 = (float*)((char*)arr + 0x34);
+                                float* e1 =
+                                    (float*)((char*)arr + 0x50 + 0x34);
+                                if (fresh) {
+                                    if (!g_emiOn) {
+                                        int k;
+                                        g_emiOn = 1;
+                                        for (k = 0; k < 3; k++) {
+                                            g_emiSave[k] = e0[k];
+                                            g_emiSave[3 + k] = e1[k];
+                                            e0[k] = 1.0f;
+                                            e1[k] = 1.0f;
+                                        }
+                                        flogline("emissive up for bubbles");
+                                    }
+                                } else if (g_emiOn) {
+                                    int k;
+                                    g_emiOn = 0;
+                                    for (k = 0; k < 3; k++) {
+                                        e0[k] = g_emiSave[k];
+                                        e1[k] = g_emiSave[3 + k];
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -494,7 +545,6 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define TIMER_VT_POSE_EXPECT 0x00457B80
 #define MESH_VT_DRAW      0x1C        /* slot7 = draw */
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
-#define APP_TAR_MESH      0x5A4       /* boot-loaded TarBubble mesh object */
 #define APP_TAR_TEX       0x3A0       /* boot-loaded star.png texture object */
 #define FX_NATIVE_MESH    -1          /* Mesh(NULL): use App+0x5A4, zero loader risk */
 #define FX_NATIVE_SCALE   0.35f
@@ -1205,7 +1255,6 @@ static void m3_draw_all(int app) {
 
 typedef struct { float x, y, z, rhw; unsigned color; float u, v; } tlvert_t;  /* 28B */
 
-typedef HRESULT (__stdcall *pfn_setrs_t)(void*, int, unsigned);
 typedef HRESULT (__stdcall *pfn_settss_t)(void*, unsigned, unsigned, unsigned);
 typedef HRESULT (__stdcall *pfn_setup_t)(void*, unsigned, unsigned, const void*, unsigned);
 typedef HRESULT (__stdcall *pfn_setfvf_t)(void*, unsigned);
@@ -1250,6 +1299,7 @@ static void bb_clear(void) {
     g_presBusy = 0;
     g_m3seen = 0;
     g_lastDrew = 0;
+    g_natSpawnTick = -1000000;
     g_bbFull = 0;
     g_projBad = 0;
 }
