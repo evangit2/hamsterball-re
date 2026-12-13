@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5e-o1pin"
+#define FX_BUILD_TAG "v5f-steptrace"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1151,12 +1151,21 @@ static void m3_draw_one6(m3_t* b, void* mesh,
     int buf[32];
     void* timer = (void*)buf;
     int i;
+    /* v5f: one-shot step trace — first one6 execution crashed (0001:0006F160). */
+    static int one6trace = 0;
+    int tr = !one6trace;
+    if (tr) { one6trace = 1; flogline("one6 enter"); }
     for (i = 0; i < 32; i++) buf[i] = 0;
     pInit(timer);
+    if (tr) flogline("one6 pInit ok");
     pPoseA(timer, b->size, b->size, b->size);
+    if (tr) flogline("one6 poseA ok");
     pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
+    if (tr) flogline("one6 poseB ok");
     pDraw6(mesh, (void*)((char*)timer + 4));
+    if (tr) flogline("one6 draw ok");
     pClean(timer);
+    if (tr) flogline("one6 exit");
 }
 
 static int m3_drawnLog = 0;
