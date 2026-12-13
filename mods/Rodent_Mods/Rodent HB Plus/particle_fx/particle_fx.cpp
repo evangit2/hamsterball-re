@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5p-mvtlog"
+#define FX_BUILD_TAG "v5q-noeax"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1072,9 +1072,12 @@ static void* mesh_load_game(int app, const char* path) {
     if (mtr) flogline("meshload fn returned");
     out = outbuf[0];
     if (mtr) {
-        char lb[96];
-        int nn = wsprintfA(lb, "[particle_fx] meshload out=%d eax=%d\r\n",
-                           (int)out, (int)r);
+        /* v5q: dump dest[0..3] — mesh may sit past dword 0; EAX harvest
+         * REMOVED (returned a code address as "mesh", crashed draws). */
+        char lb[128];
+        int nn = wsprintfA(lb, "[particle_fx] meshload d0=%d d1=%d d2=%d d3=%d\r\n",
+                           (int)outbuf[0], (int)outbuf[1],
+                           (int)outbuf[2], (int)outbuf[3]);
         flog(lb, nn);
     }
     /* validate the LOADED mesh as drawable now: vtable + draw slots must
@@ -1093,12 +1096,10 @@ static void* mesh_load_game(int app, const char* path) {
             return out;
         }
     }
-    if (r && valid_ptr((int)r) && !IsBadReadPtr(r, 4)) {
-        int mvt = *(int*)r;
-        if (valid_ptr(mvt) && !IsBadReadPtr((void*)(mvt + 0x18), 4)
-            && !IsBadReadPtr((void*)(mvt + 0x1C), 4))
-            return r;
-    }
+    /* v5q: EAX channel DISABLED — the loader's EAX is a status/cookie
+     * (observed 0x4010914, a code address) not a mesh; harvesting it
+     * returned garbage that crashed draws. Dest-only now. */
+    (void)r;
     return 0;
 }
 
