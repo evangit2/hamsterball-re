@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5j-regmat50"
+#define FX_BUILD_TAG "v5k-handmat"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1158,30 +1158,28 @@ static void m3_draw_one6(m3_t* b, void* mesh, void* ctx,
                          timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
                          regmat_t pReg, mesh_draw6_t pDraw6,
                          timer_clean_t pClean) {
-    int buf[32];
-    void* timer = (void*)buf;
+    /* v5k: compose the D3D matrix by hand (identity*size + translation).
+     * Native poses write scale@timer+4 but world@timer+12 while regmat
+     * copies [mstruct+4] — a 4B skew we sidestep with an explicit struct:
+     * {pad, m[16]} so [struct+4] IS the matrix. Timer/poses dropped. */
+    struct { int pad; float m[16]; } mm;
     int i;
-    /* v5f: one-shot step trace — first one6 execution crashed (0001:0006F160). */
     static int one6trace = 0;
     int tr = !one6trace;
+    (void)pInit; (void)pPoseA; (void)pPoseB; (void)pClean;
     if (tr) { one6trace = 1; flogline("one6 enter"); }
-    for (i = 0; i < 32; i++) buf[i] = 0;
-    pInit(timer);
-    if (tr) flogline("one6 pInit ok");
-    pPoseA(timer, b->size, b->size, b->size);
-    if (tr) flogline("one6 poseA ok");
-    pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
-    if (tr) flogline("one6 poseB ok");
-    /* v5i: register composed matrix native-style, then RenderFull(obj,0). */
+    for (i = 0; i < 16; i++) mm.m[i] = 0.0f;
+    mm.pad = 0;
+    mm.m[0] = b->size; mm.m[5] = b->size; mm.m[10] = b->size;
+    mm.m[15] = 1.0f;
+    mm.m[12] = b->x; mm.m[13] = b->y + b->up; mm.m[14] = b->z;
+    if (tr) flogline("one6 compose ok");
     if (ctx && pReg) {
-        pReg(ctx, (void*)((char*)timer + 4));
+        pReg(ctx, (void*)&mm);
         if (tr) flogline("one6 reg ok");
     } else if (tr) flogline("one6 reg skip");
-    /* v5h: native shape — wrapper passes b=0, matrix travels via reg call. */
     pDraw6(mesh, 0);
     if (tr) flogline("one6 draw0 ok");
-    pClean(timer);
-    if (tr) flogline("one6 exit");
 }
 
 static int m3_drawnLog = 0;
