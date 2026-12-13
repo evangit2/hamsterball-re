@@ -190,6 +190,8 @@ static void Magnifier_Build(void *board, void *ext) {
     DebugLog("Sky: magnifier built");
 }
 
+static void Magnifier_Build(void *board, void *ext);
+static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld);
 static void SkySceneTails(void *board, void *ext);
 static int g_skyFoundPillars = 0;
 float g_skyPillarPos[128 * 3];
@@ -286,6 +288,22 @@ static void UniversalPostSetup(void *board) {
      * above). Content-gated: no-op on levels without VAC-IN/MAGNIFYER S1s. */
     Vac_BuildTubes(board, ext);
     Magnifier_Build(board, ext);
+    /* Glass smasher DAT (native S1-create 0x40AD80 replica at load).
+     * The create-time mirror never fires on some paths (native scene
+     * consumes the SMASHER S1s itself), leaving pane slots at init zero =
+     * degenerate scale-0 pane (one finish never draws). File-direct fill
+     * covers both panes unconditionally; identical values when create
+     * already filled them. */
+    { DWORD fillMW = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+      FillGlassSmasherDat(board, ext, (void *)fillMW);
+      { void Gm_LogSkip(const char *line); static int gfillB = 0;
+        if (gfillB != (int)board) { gfillB = (int)board;
+            char gf[128];
+            wsprintfA(gf, "[glass] fill p1=%d,%d,%d p2=%d,%d,%d\r\n",
+                (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
+                (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
+                (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
+            Gm_LogSkip(gf); } } }
     /* Sky loader-tail replica (native 0x410900, content-13 only): hooks only
      * (cloudscape lookup disabled 2026-11-16 — 0x4605E0 convention crashed
      * postscan, aborting Sky load). Magnifier NOT replicated here
