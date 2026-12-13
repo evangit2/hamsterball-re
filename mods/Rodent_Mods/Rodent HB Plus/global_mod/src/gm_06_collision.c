@@ -595,7 +595,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
           float rlz = *(float *)((char *)ball + 0x16C) - cz;
           float rl2 = rlx*rlx + rly*rly + rlz*rlz;
           embc++;
-          if ((embc % 120) == 0 || rl2 > 90000.0f) {
+          if (embc <= 8 || (embc % 120) == 0 || rl2 > 90000.0f) {
               char elb[160]; int eln;
               eln = wsprintfA(elb, "[diz] EMBED b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n",
                   (int)*(float *)((char *)ball + 0x164), (int)*(float *)((char *)ball + 0x168), (int)*(float *)((char *)ball + 0x16C),
