@@ -498,20 +498,10 @@ static void Feature_LifterLoop(void *board)
                 char rg[128];
                 wsprintfA(rg, "[up] RANGES rmin=0x%X rmax=0x%X\r\n", rmin, rmax);
                 Gm_LogSkip(rg); }
-            /* VOLFLOOR (v32): +0x838 is slider-derived at load ("Sound
-             * Volume"). On LOW slider it lands ~0.139: native 0.25-scale
-             * hum falls below audibility (silent even in range). MEDIUM
-             * sessions read 0.465 and sound right. Floor the broken case
-             * to the known-good value; leave MEDIUM/HIGH untouched. */
-            if (ok && !IsBadReadPtr((void *)snd, 0x83C)) {
-                float vv = *(float *)((void *)snd + 0x838);
-                if (vv < 0.40f) {
-                    char vf2[128];
-                    union { float f; DWORD u; } vb;
-                    vb.f = vv;
-                    *(DWORD *)((void *)snd + 0x838) = 0x3EE62432u;
-                    wsprintfA(vf2, "[up] VOLFLOOR was=0x%X now=0x3EE62432\r\n", vb.u);
-                    Gm_LogSkip(vf2); } }
+            /* v33: VOLFLOOR reverted per vanilla-fidelity directive. Native
+             * +0x838 is slider-derived at load; LOW-slider silence is
+             * authentic engine behavior ("if vanilla is broken, that's
+             * okay"). The mod writes nothing to the lifter sound. */
             if (!IsBadReadPtr((void *)ch, 0x420)) {
                 chm = *(DWORD *)((void *)ch + 0xC);
                 chc = *(DWORD *)((void *)ch + 0x10);
