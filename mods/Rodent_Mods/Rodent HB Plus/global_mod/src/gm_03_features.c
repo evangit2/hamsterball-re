@@ -973,33 +973,23 @@ static void Feature_SwirlZones(void *board, int level) {
                         *(float *)(carr + BALL_POS_Z_OFS) = nwz - 0.0087265f * ry + 0.9999619f * rz;
                     }
                 }
-                /* swirl capture/carry: +0.5 Ry step (native block-5 constants) */
+                /* swirl capture/carry: Ry step EVERY frame while marked
+                 * (native 0x41DE90 hasS path: keepalive 0x78C=5 + carry per
+                 * tick; the old 1-in-6 throttle misread the release countdown
+                 * (native 0x41E1C4), which only runs on UNMARKED balls).
+                 * Angle follows App+0x23C like the visual: 0.5 normal,
+                 * 0.25 practice (native 0x41DDD0/DA). */
                 if (hasS && !inTar) {
                     if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; }
                     else {
-                        int cd = *(int *)(carr + 0x78C);
-                        if (cd != 0) {
-                            cd--; *(int *)(carr + 0x78C) = cd;
-                            if (cd == 0) {
-                                float cap = (float)(*(int *)(carr + 0x788)) * 0.0001f;
-                                DWORD phys = *(DWORD *)(carr + BALL_PHYS_PTR_OFS);
-                                if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && cap > 0.0f) {
-                                    float vx = *(float *)(phys + BALL_PHYS_VEL_X);
-                                    float vy = *(float *)(phys + BALL_PHYS_VEL_Y);
-                                    float vz = *(float *)(phys + BALL_PHYS_VEL_Z);
-                                    float sp = sqrtf(vx*vx + vy*vy + vz*vz);
-                                    if (sp > cap && sp > 0.0f) { float k = cap / sp;
-                                        *(float *)(phys + BALL_PHYS_VEL_X) = vx * k;
-                                        *(float *)(phys + BALL_PHYS_VEL_Y) = vy * k;
-                                        *(float *)(phys + BALL_PHYS_VEL_Z) = vz * k; }
-                                }
-                            }
-                        } else {
-                            *(int *)(carr + 0x78C) = 5;
-                            { float rx = bx - nsx, ry2 = by - nsy, rz2 = bz - nsz;
+                        float st, ct;
+                        *(int *)(carr + 0x78C) = 5;
+                        if (app && !IsBadReadPtr((void *)app, 0x300) && *(int *)(app + APP_DIFFICULTY) == 0) { ct = 0.99999048f; st = 0.00436331f; }
+                        else { ct = 0.99996192f; st = 0.00872654f; }
+                        { float rx = bx - nsx, ry2 = by - nsy, rz2 = bz - nsz;
                               float o0 = rx, o2 = rz2;
-                              float nx = 0.9999619f * rx + 0.0087265f * rz2;
-                              float nz = -0.0087265f * rx + 0.9999619f * rz2;
+                              float nx = ct * rx + st * rz2;
+                              float nz = -st * rx + ct * rz2;
                               rx = nx; rz2 = nz;
                               *(float *)(carr + BALL_POS_X_OFS) = nsx + rx;
                               *(float *)(carr + BALL_POS_Y_OFS) = nsy + ry2;
@@ -1021,6 +1011,26 @@ static void Feature_SwirlZones(void *board, int level) {
                                       *(float *)(phys + BALL_PHYS_VEL_Y) = nvy;
                                       *(float *)(phys + BALL_PHYS_VEL_Z) = nvz; }
                                 } }
+                        }
+                    }
+                } else {
+                    /* Release countdown (native 0x41E1C4): the cap fires
+                     * once, 6 ticks after the mark drops. */
+                    int cd = *(int *)(carr + 0x78C);
+                    if (cd != 0) {
+                        cd--; *(int *)(carr + 0x78C) = cd;
+                        if (cd == 0) {
+                            float cap = (float)(*(int *)(carr + 0x788)) * 0.0001f;
+                            DWORD phys = *(DWORD *)(carr + BALL_PHYS_PTR_OFS);
+                            if (phys && !IsBadReadPtr((void *)phys, 0xCB0) && cap > 0.0f) {
+                                float vx = *(float *)(phys + BALL_PHYS_VEL_X);
+                                float vy = *(float *)(phys + BALL_PHYS_VEL_Y);
+                                float vz = *(float *)(phys + BALL_PHYS_VEL_Z);
+                                float sp = sqrtf(vx*vx + vy*vy + vz*vz);
+                                if (sp > cap && sp > 0.0f) { float k = cap / sp;
+                                    *(float *)(phys + BALL_PHYS_VEL_X) = vx * k;
+                                    *(float *)(phys + BALL_PHYS_VEL_Y) = vy * k;
+                                    *(float *)(phys + BALL_PHYS_VEL_Z) = vz * k; }
                             }
                         }
                     }

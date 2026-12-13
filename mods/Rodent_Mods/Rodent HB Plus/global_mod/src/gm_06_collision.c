@@ -567,7 +567,11 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             g_TimerInit(timerBuf);
             g_GfxScaleY(timerBuf, -5.0f);
             { float rel[3] = { dx, dy, dz };
-              g_MatrixTransformVec3(timerBuf, rel);
+              /* Matrix rows live at timer+4, behind the vtable word: native
+               * passes timer+4 (0x40D5DB-40D5E5: 2nd push = S+0x18, timer at
+               * S+0x14). timerBuf+0 reads the vtable pointer as m00 = garbage
+               * transform = fling/center-poof on paddle contact. */
+              g_MatrixTransformVec3((float *)(timerBuf + 4), rel);
               dx = rel[0]; dy = rel[1]; dz = rel[2]; }
             dx += cx;
             dy += cy;
