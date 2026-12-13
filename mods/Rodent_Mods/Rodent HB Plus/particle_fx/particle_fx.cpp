@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5b-letitcall"
+#define FX_BUILD_TAG "v5c-render6"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -590,7 +590,9 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define TIMER_VT          0x004CF338
 #define TIMER_VT_POSE     0x18        /* slot6 = scale pose */
 #define TIMER_VT_POSE_EXPECT 0x00457B80
-#define MESH_VT_DRAW      0x1C        /* slot7 = draw */
+#define MESH_VT_DRAW      0x1C        /* slot7 = BeginFrame+delegate wrapper */
+#define MESH_VT_RENDER    0x18        /* slot6 = RenderFull 0x470150 (stable) */
+typedef void (__thiscall *mesh_draw6_t)(void* mesh, void* matrix); /* ret4 */
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
 #define APP_TAR_TEX       0x3A0       /* boot-loaded star.png texture object */
 #define FX_NATIVE_MESH    -1          /* Mesh(NULL): use App+0x5A4, zero loader risk */
@@ -1137,12 +1139,12 @@ static void m3_clear(void) {
     for (i = 0; i < FX_M3_MAX; i++) g_m3[i].live = 0;
 }
 
-/* one native-drawn mesh puff. buf mirrors the render's stack frame:
- * timer at +0 (68B init), scale-pose out +4, world-pose out +8,
- * draw matrix +4. All fns validated per frame by the caller. */
-static void m3_draw_one(m3_t* b, void* mesh,
-                        timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
-                        mesh_draw_t pDraw, timer_clean_t pClean) {
+/* one native-drawn mesh puff, slot6 RenderFull direct:
+ * buf mirrors the render's stack frame: timer at +0 (68B init),
+ * scale-pose out +4, world-pose out +8, draw matrix +4. */
+static void m3_draw_one6(m3_t* b, void* mesh,
+                         timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
+                         mesh_draw6_t pDraw6, timer_clean_t pClean) {
     int buf[32];
     void* timer = (void*)buf;
     int i;
@@ -1150,7 +1152,7 @@ static void m3_draw_one(m3_t* b, void* mesh,
     pInit(timer);
     pPoseA(timer, b->size, b->size, b->size);
     pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
-    pDraw(mesh, (void*)((char*)timer + 4), 0);
+    pDraw6(mesh, (void*)((char*)timer + 4));
     pClean(timer);
 }
 
@@ -1162,7 +1164,7 @@ static void m3_draw_all(int app) {
     timer_init_t pInit;
     timer_clean_t pClean;
     pose3_t pPoseA, pPoseB;
-    mesh_draw_t pDraw;
+    mesh_draw6_t pDraw6;
     void* mesh;
     int mvt;
     int nBadMesh = 0, nBadVt = 0, nBadDraw = 0, mvtSeen = 0, drawSlotSeen = 0;
@@ -1208,14 +1210,26 @@ static void m3_draw_all(int app) {
         mvt = *(int*)mesh;
         mvtSeen = mvt;
         if (!valid_ptr(mvt)
-            || IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) { nBadVt++; continue; }
-        pDraw = (mesh_draw_t)(*(int*)(mvt + MESH_VT_DRAW));
-        drawSlotSeen = (int)pDraw;
-        /* v5b: IsBadReadPtr on code is nondeterministic here (same addr
-         * 0x46F390 probed 0 then nonzero back-to-back). Slot value is
-         * disasm-verified native code; NULL-check only, let it call. */
-        if (!pDraw) { nBadDraw++; continue; }
-        m3_draw_one(b, mesh, pInit, pPoseA, pPoseB, pDraw, pClean);
+            || IsBadReadPtr((void*)(mvt + MESH_VT_RENDER), 4)) { nBadVt++; continue; }
+        pDraw6 = (mesh_draw6_t)(*(int*)(mvt + MESH_VT_RENDER));
+        drawSlotSeen = (int)pDraw6;
+        /* v5c: slot6 RenderFull direct (ret4 thiscall, matches wrapper's
+         * tail-call). One-shot: log slot6+slot7 raw values for the record. */
+        {
+            static int pdsLog = 0;
+            if (!pdsLog) {
+                char lb[96];
+                int nn, s7 = 0;
+                pdsLog = 1;
+                if (!IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4))
+                    s7 = *(int*)(mvt + MESH_VT_DRAW);
+                nn = wsprintfA(lb, "[particle_fx] m3slots render6=%d wrap7=%d\r\n",
+                               drawSlotSeen, s7);
+                flog(lb, nn);
+            }
+        }
+        if (!pDraw6) { nBadDraw++; continue; }
+        m3_draw_one6(b, mesh, pInit, pPoseA, pPoseB, pDraw6, pClean);
         drew++;
     }
     if (drew && !m3_drawnLog) {
