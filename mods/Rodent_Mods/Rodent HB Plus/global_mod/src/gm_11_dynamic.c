@@ -532,7 +532,19 @@ static void Feature_LifterLoop(void *board)
             (int)*(float *)((char *)found[0] + 0x10D8));
         Gm_LogSkip(tb);
     }
-    if (1) return;
+    /* VOICE PROBE (v28): plays RE-ENABLED on the 40-frame rhythm. Log the
+     * voice array on play frames: pointers appearing = engine accepts the
+     * sound (then it's gain/attenuation); array staying empty = engine
+     * rejects it (then it's sample/voice state). */
+    { if (llTick % 40u == 0 && ch && !IsBadReadPtr((void *)ch, 0x420)) {
+        DWORD *va = *(DWORD **)((void *)ch + 0x414);
+        char vb[160]; int v0 = 0, v1 = 0, v2 = 0;
+        DWORD vm = *(DWORD *)((void *)ch + 0xC);
+        DWORD vc = *(DWORD *)((void *)ch + 0x10);
+        if (va && !IsBadReadPtr(va, 12)) { v0 = (int)va[0]; v1 = (int)va[1]; v2 = (int)va[2]; }
+        wsprintfA(vb, "[up] VOICES t=%d chm=0x%X chc=0x%X va=0x%X v0=0x%X v1=0x%X v2=0x%X\r\n",
+            (int)llTick, vm, vc, (unsigned)va, v0, v1, v2);
+        Gm_LogSkip(vb); } }
     for (k = 0; k < fn; k++) {
         int o = found[k];
         /* Native state-1 rhythm (0x43D502: idiv 40, remainder!=0 skips):
