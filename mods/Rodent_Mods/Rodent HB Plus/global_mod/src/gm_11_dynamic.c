@@ -513,6 +513,18 @@ static void Feature_LifterLoop(void *board)
      * state-1 pulses (restart every few frames = near silence) and the
      * replica gets deleted. If still silent, native's path is broken too
      * (init gap) and the fix goes there. */
+    /* TRAJECTORY PROBE (v24+): first 200 frames, first lifter — state,
+     * counter, Y every frame. Shows whether the native state machine
+     * actually cycles (rise/carry/lower) or is frozen while the mesh bobs
+     * visually. One line/frame x200. */
+    if (llTick <= 200 && fn > 0 && !IsBadReadPtr((void *)found[0], 0x10F0)) {
+        char tb[128];
+        wsprintfA(tb, "[up] LIFTERTRK t=%d st=%d ctr=%d y=%d\r\n", (int)llTick,
+            *(int *)((char *)found[0] + 0x10E4),
+            *(int *)((char *)found[0] + 0x10E8),
+            (int)*(float *)((char *)found[0] + 0x10D8));
+        Gm_LogSkip(tb);
+    }
     if (1) return;
     for (k = 0; k < fn; k++) {
         int o = found[k];
