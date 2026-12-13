@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5g-bisect"
+#define FX_BUILD_TAG "v5h-drawzero"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1162,9 +1162,10 @@ static void m3_draw_one6(m3_t* b, void* mesh,
     if (tr) flogline("one6 poseA ok");
     pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
     if (tr) flogline("one6 poseB ok");
-    /* v5g BISECT: draw call disabled — poses-only run. */
-    /* pDraw6(mesh, (void*)((char*)timer + 4)); */
-    if (tr) flogline("one6 draw skipped");
+    /* v5h: native shape — wrapper passes b=0, matrix travels via reg call.
+     * If this is clean, v5i adds the 0x453B40 registration for placement. */
+    pDraw6(mesh, 0);
+    if (tr) flogline("one6 draw0 ok");
     pClean(timer);
     if (tr) flogline("one6 exit");
 }
