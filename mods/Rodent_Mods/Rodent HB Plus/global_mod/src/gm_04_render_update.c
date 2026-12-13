@@ -178,6 +178,32 @@ void UniversalRenderImpl(void *board, int unk) {
     /* Call shared base render (Level_RenderDynamicObjects) — forward gfx ctx (native ret $0x4) */
     g_RenderDynamicObjects(board, unk);
 
+    /* Sky magnifier (native Sky render 0x4110A0, binary-verified:
+     * shared base (0x40B600) THEN magnifier->vtable[2] (0x4362D0, timer/
+     * matrix-compose draw prelude) when difficulty (App+0x23C) != 0.
+     * Object presence-gated (MAGNIFYER S1 build) — no content gate,
+     * same as native. This call was missing: update tick + collision
+     * ran, but nothing ever drew the glass. */
+    { DWORD mapp = *(DWORD *)((char *)board + BOARD_APP_PTR);
+      if (mapp && !IsBadReadPtr((void *)mapp, 0x240) && *(int *)(mapp + APP_DIFFICULTY) != 0) {
+          DWORD mgObj = 0;
+          if (BoardHasOffset(board, 0x47AC, 4) &&
+              !IsBadReadPtr((void *)((char *)board + 0x47AC), 4))
+              mgObj = *(DWORD *)((char *)board + 0x47AC);
+          if (!mgObj)
+              mgObj = *(DWORD *)((char *)ext + UNI_MAGNIFYING_GLASS);
+          { static int magB = 0;
+            if (magB != (int)board) { magB = (int)board;
+              char mg[96];
+              wsprintfA(mg, "[mag] obj=0x%X\r\n", mgObj);
+              Gm_LogSkip(mg); } }
+          if (mgObj && !IsBadReadPtr((void *)mgObj, 4)) {
+              DWORD *mvt = *(DWORD **)mgObj;
+              if (mvt && !IsBadReadPtr((void *)mvt, 12)) {
+                  void (__fastcall *mfn)(DWORD) = (void (__fastcall *)(DWORD))mvt[2];
+                  if (mfn) mfn(mgObj);
+              } } } }
+
     DWORD meshWorld = *(DWORD *)((char *)board + BOARD_MESHWORLD);
 
     /* Compute render features dynamically based on what's actually enabled.
