@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5r-latearrive"
+#define FX_BUILD_TAG "v5s-ballmesh"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -349,6 +349,7 @@ typedef HRESULT (__stdcall *pfn_settex_t)(void*, unsigned, void*);
 #define APP_GFX_OFF             0x174
 #define GFX_DEV_OFF             0x154
 #define APP_TAR_MESH            0x5A4   /* boot-loaded TarBubble mesh object */
+#define APP_BALLMESH_ARR        0x244   /* array of loaded ball meshes */
 
 typedef void (__thiscall *bub_render_t)(void* obj, void* mtx);
 static bub_render_t g_origBubRender = 0;
@@ -1237,6 +1238,37 @@ static void m3_draw_one6(m3_t* b, void* mesh, void* ctx,
 
 static int m3_drawnLog = 0;
 
+static void* ball_mesh(int app) {
+    int i;
+    /* v5s: prefer an already-loaded LIT ball mesh over the unlit tar
+     * prototype. Ball_Render draws these lit every frame, so our
+     * RenderFull draws come out lit too. First valid wins. */
+    static int bmLog = 0;
+    if (IsBadReadPtr((void*)(app + APP_BALLMESH_ARR), 16)) return 0;
+    for (i = 0; i < 4; i++) {
+        void* m;
+        int mvt;
+        if (IsBadReadPtr((void*)(app + APP_BALLMESH_ARR + i * 4), 4))
+            continue;
+        m = *(void**)(app + APP_BALLMESH_ARR + i * 4);
+        if (!valid_ptr((int)m) || IsBadReadPtr(m, 4)) continue;
+        mvt = *(int*)m;
+        if (!valid_ptr(mvt)) continue;
+        if (IsBadReadPtr((void*)(mvt + MESH_VT_RENDER), 4)) continue;
+        if (IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) continue;
+        if (!bmLog) {
+            char lb[96];
+            int nn;
+            bmLog = 1;
+            nn = wsprintfA(lb, "[particle_fx] ballmesh idx=%d mvt=%d\r\n",
+                           i, mvt);
+            flog(lb, nn);
+        }
+        return m;
+    }
+    return 0;
+}
+
 __attribute__((optimize("O1")))
 static void m3_draw_all(int app) {
     int i, drew = 0;
@@ -1307,9 +1339,15 @@ static void m3_draw_all(int app) {
         m3_t* b = &g_m3[i];
         if (!b->live) continue;
         if (b->mesh == FX_NATIVE_MESH) {
-            /* boot-loaded TarBubble object, no registry, no loader */
-            if (IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) { b->live = 0; continue; }
-            mesh = *(void**)(app + APP_TAR_MESH);
+            /* v5s: prefer lit ball mesh; fall back to boot TarBubble */
+            void* bm = 0;
+            if (!IsBadReadPtr((void*)(app + APP_TAR_MESH), 4)) {
+                bm = ball_mesh(app);
+                if (bm) { mesh = bm; }
+                else mesh = *(void**)(app + APP_TAR_MESH);
+            } else {
+                mesh = 0;
+            }
         } else {
             mn = mesh_find(b->mesh);
             if (!mn) { b->live = 0; continue; }
