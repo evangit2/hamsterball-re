@@ -486,8 +486,13 @@ static void Feature_LifterLoop(void *board)
             char cb[256];
             int ok = (snd && !IsBadReadPtr((void *)snd, 0x860));
             DWORD volb = 0, flg = 0, rngb = 0;
+            DWORD chc = 0, chm = 0, chv = 0;
             int bx = -999, by = -999, bz = -999;
             if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); rngb = *(DWORD *)((void *)snd + 0x850); }
+            if (!IsBadReadPtr((void *)ch, 0x410)) {
+                chm = *(DWORD *)((void *)ch + 0xC);
+                chc = *(DWORD *)((void *)ch + 0x10);
+                chv = *(DWORD *)((void *)ch + 0x40C); }
             { void *bl = NULL;
               if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
                 int bc = *(int *)((char *)board + UNI_BALL_COUNT);
@@ -497,8 +502,8 @@ static void Feature_LifterLoop(void *board)
                 bx = (int)*(float *)((char *)bl + 0x164);
                 by = (int)*(float *)((char *)bl + 0x168);
                 bz = (int)*(float *)((char *)bl + 0x16C); } }
-            wsprintfA(cb, "[up] LIFTCHAN snd=0x%X volb=0x%X flg=0x%X rngb=0x%X o=0x%X x=%d y=%d z=%d bx=%d by=%d bz=%d\r\n",
-                snd, volb, flg, rngb, (unsigned)o0,
+            wsprintfA(cb, "[up] LIFTCHAN snd=0x%X volb=0x%X flg=0x%X rngb=0x%X chm=0x%X chc=0x%X chv=0x%X o=0x%X x=%d y=%d z=%d bx=%d by=%d bz=%d\r\n",
+                snd, volb, flg, rngb, chm, chc, chv, (unsigned)o0,
                 (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D4) : -999),
                 (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D8) : -999),
                 (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10DC) : -999),
