@@ -489,6 +489,15 @@ static void Feature_LifterLoop(void *board)
             DWORD chc = 0, chm = 0, chv = 0;
             int bx = -999, by = -999, bz = -999;
             if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); rngb = *(DWORD *)((void *)snd + 0x850); }
+            /* RANGE GATE (v31): 0x466750 returns 1.0 if d<Rmin(+0x914),
+             * 0.0 if d>Rmax(+0x918), falloff between. Rmin=Rmax=0 =
+             * silent everywhere except d=0 (uninitialized/stale sound). */
+            if (ok && !IsBadReadPtr((void *)snd, 0x91C)) {
+                DWORD rmin = *(DWORD *)((void *)snd + 0x914);
+                DWORD rmax = *(DWORD *)((void *)snd + 0x918);
+                char rg[128];
+                wsprintfA(rg, "[up] RANGES rmin=0x%X rmax=0x%X\r\n", rmin, rmax);
+                Gm_LogSkip(rg); }
             if (!IsBadReadPtr((void *)ch, 0x420)) {
                 chm = *(DWORD *)((void *)ch + 0xC);
                 chc = *(DWORD *)((void *)ch + 0x10);
@@ -569,7 +578,11 @@ static void Feature_LifterLoop(void *board)
         /* BALL-POS TEST (v29): play AT the ball (d~0, inside any range) not
          * at the lifter. Audible = range/distance gate was silencing it
          * (native `ja` beyond-R path); still silent = sample/voice issue. */
-        if (ch && !IsBadReadPtr((void *)o, 0x10E0)) {
+        /* STATE-1 GATE (v31): native only hums while rising (state==1).
+         * Playing in all states = sound when idle ("also not when
+         * supposed to"). Gate to state 1, keep 40-frame stagger. */
+        if (ch && !IsBadReadPtr((void *)o, 0x10E0) &&
+            *(int *)((char *)o + 0x10E4) == 1) {
             float bx = 0, by = 0, bz = 0;
             { void *bl = NULL;
               if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
