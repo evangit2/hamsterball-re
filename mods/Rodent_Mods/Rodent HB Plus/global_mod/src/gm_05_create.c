@@ -1584,14 +1584,27 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         return;
     }
 
-    /* ── BIGGEAR (Impossible) ── */
+    /* ── BIGGEAR (Impossible) ──
+     * Native passes RAW SCRATCH (board+0x4374: op_new'd 0x10D0, never
+     * initialized) as the ctor's last arg — NOT a mesh holder. The ctor
+     * chain only reads [arg+4] into gear+4/sub+4; a real holder plants
+     * gfx there where vanilla has 0/garbage, misplacing the gear
+     * (climbable teeth, misoriented render). One shared scratch per
+     * board, exactly like native. Small GEARs keep their file holder:
+     * native passes the BigGear holder there whose +4 is also gfx, so
+     * both worlds already agree. */
     if (my_strnicmp(name, "BIGGEAR", 7) == 0) {
-        S1EnsureMeshWorld(board, ext, UNI_BIGGEAR_MESH, "Levels\\LevelImpossible-BigGear");
-        int meshVal = *(int*)((char*)ext + UNI_BIGGEAR_MESH);
-        if (!meshVal) { DebugLog("BIGGEAR: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; { char sl[96]; wsprintfA(sl, "SKIP %s mesh Levels\\LevelImpossible-BigGear missing", name); Gm_LogSkip(sl); } return; }
+        S1EnsureMeshWorld(board, ext, UNI_BIGGEAR_MESH, "Levels\\LevelImpossible-BigGear"); /* preload parity only (native +0x4370); ctor gets scratch */
+        int scratchVal = 0;
+        if (ext) scratchVal = *(int*)((char*)ext + UNI_BIGGEAR_SCRATCH);
+        if (!scratchVal) {
+            void *sm = g_operatorNew(0x10D0);
+            if (sm) { if (ext) *(int*)((char*)ext + UNI_BIGGEAR_SCRATCH) = (int)sm; scratchVal = (int)sm; }
+        }
+        if (!scratchVal) { DebugLog("BIGGEAR: scratch alloc failed, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; { char sl[96]; wsprintfA(sl, "SKIP %s scratch alloc failed", name); Gm_LogSkip(sl); } return; }
         void *mem = g_operatorNew(0x1514);
         if (mem) {
-            obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
+            obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, scratchVal);
             /* ctor-NULL guard (same as LOOPER). */
             if (obj) {
                 DWORD *o = (DWORD *)obj;
@@ -1599,7 +1612,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
                 g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d scratch=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, scratchVal, (int)obj); ImpDiag(ib); }
             }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;

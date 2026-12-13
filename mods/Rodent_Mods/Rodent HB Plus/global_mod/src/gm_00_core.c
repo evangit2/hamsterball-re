@@ -1226,6 +1226,7 @@ static void BumperFreeEHV2(void *ext) {
  * into MESH_5..13 which are swirl/windmill state). All now have private slots. */
 #define UNI_SAW2_TOOB_OBJ    0xBA44  /* Saw2 Toob ALERTSAW3 object (was 0xB990 overlapping COLL_FLAG_PIPECHROME/ALERTSAW4) */
 #define UNI_FALLOUT_OBJ      0xBA48  /* Fallout1 object (was 0xB994 in the post-tail gap; flags end 0xB993) */
+#define UNI_BIGGEAR_SCRATCH  0xBA4C  /* BigGear ctor scratch (native board+0x4374: raw op_new 0x10D0, never initialized) */
 #define UNI_BRIDGE_PIVOT_X   0xB998  /* Bridge pivot X (was WINDMILL_X) */
 #define UNI_BRIDGE_PIVOT_Y   0xB99C  /* Bridge pivot Y */
 #define UNI_BRIDGE_PIVOT_Z   0xB9A0  /* Bridge pivot Z */
