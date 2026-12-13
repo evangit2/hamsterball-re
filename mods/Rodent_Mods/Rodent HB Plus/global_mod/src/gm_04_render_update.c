@@ -22,6 +22,7 @@ void Gm_LogSkip(const char *line); /* game-dir globalmod_created.txt (gm_11) */
 void Pennant_LazyInit(void *board); /* gm_09: first-frame flag registration */
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
+static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
 /* Sky pre-base box (native order 0x410E80: BOX then Level_RenderDynamicObjects).
  * Native draws the far-projection + cloud sprite FIRST (Z off), then the level
  * overdraws it. Running it after the base paints the Z-less sprite OVER the
@@ -1123,6 +1124,12 @@ board_additive:
         Feature_Windmill(board, level);
         if (featDbg < 3) DebugLog("  [update] Feature_Windmill done");
     }
+
+    /* Lifter motion loop (Up/Odd) — native per-frame positional loop replica
+     * (plays at each live lifter; silent when the native channel is empty,
+     * with a one-line diag per board saying so). Presence-driven: no-ops
+     * where no Lifter-kind object exists. */
+    Feature_LifterLoop(board);
 
     /* BadBall spawner (Odd) */
     if (features & FEAT_BADBALL) {

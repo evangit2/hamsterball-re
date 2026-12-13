@@ -14,9 +14,9 @@ static void Gm_LogCreated(const char *line);
  * writes nothing for idx 0, so drawer scans (1..nd-1) never see them — touching
  * the beginning square platform resolved to the next drawer instead (Wobbly
  * 2026-12-11). Track {obj,x,y,z} per family here: 16 x 16B at 0xBEE0..0xBFE0
- * (verified free: last UNI_ define ends 0xBEE0, EXT_SIZE is 0xC000). Board-scoped
- * automatically (lives in per-board ext, zeroed fresh per board + cleared in
- * Gm_EnsureDynamic). via=5 when a resolver returns one. */
+ * (verified free: last UNI_ define ends 0xBEE0, EXT_SIZE is 0xC000).
+ * Board-scoped automatically (lives in per-board ext, zeroed fresh per board +
+ * cleared in Gm_EnsureDynamic). via=5 when a resolver returns one. */
 #define GM_DYN_IDX0_BASE 0xBEE0  /* 16 families x {obj:U32, x/y/z:F32} */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
@@ -416,4 +416,62 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
         Gm_RaceName(g_loadingContentId));
       Gm_LogCreated(rl); }
     return ext;
+}
+
+/* Lifter motion loop (Up/Odd) — native lifter slot-11 update plays a
+ * positional loop every frame at the live obj +0x10D4, channel App+0x47C,
+ * scale 0.25 (binary-verified 0x43D820 tail; no touch needed). The universal
+ * board bypasses whatever native setup fills that channel on some contents,
+ * so lifters run silent. Replica: same shape per live LIFTER-kind object
+ * (vtable 0x4D5770), native channel when live. Safe against double-play:
+ * the observed state is silence, i.e. either the channel is null (replica
+ * silent too) or the native update is gated (replica is the only voice).
+ * One diag line per board names a null channel — then the fix is loading
+ * the sound file, next step. */
+static void Feature_LifterLoop(void *board)
+{
+    static int llBoard = 0;
+    void *ext;
+    DWORD app, ch = 0;
+    int nd = 0, si, n = 0;
+    if (!board || *(BYTE *)((char *)board + 0x874)) return;
+    if (!g_SoundPlay3D) return;
+    ext = GetBoardExt(board);
+    if (!ext) return;
+    app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+    if (app && !IsBadReadPtr((void *)app, 0x500)) ch = *(DWORD *)((char *)app + APP_SOUNDFX_47C);
+    nd = Gm_DrawerCount(ext, 15);
+    if (nd > 64) nd = 64;
+    for (si = 1; si < nd; si++) {
+        void *sl = Gm_DynSlotPtr(ext, 15, si);
+        int o;
+        if (!sl || IsBadReadPtr(sl, 64)) continue;
+        o = ((int *)sl)[2];
+        if (!o || IsBadReadPtr((void *)o, 4) || *(int *)o != VTBL_Lifter) continue;
+        n++;
+        if (ch && !IsBadReadPtr((void *)o, 0x10E0))
+            g_SoundPlay3D((void *)ch,
+                *(float *)((char *)o + 0x10D4),
+                *(float *)((char *)o + 0x10D8),
+                *(float *)((char *)o + 0x10DC), 0.25f);
+    }
+    /* idx-0 singleton in Lifter shape (same call, live pos from the obj). */
+    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + 15 * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        int o0 = (int)t0[15 * 4];
+        if (o0 && !IsBadReadPtr((void *)o0, 4) && *(int *)o0 == VTBL_Lifter) {
+            n++;
+            if (ch && !IsBadReadPtr((void *)o0, 0x10E0))
+                g_SoundPlay3D((void *)ch,
+                    *(float *)((char *)o0 + 0x10D4),
+                    *(float *)((char *)o0 + 0x10D8),
+                    *(float *)((char *)o0 + 0x10DC), 0.25f);
+        }
+    }
+    if ((int)board != llBoard) {
+        char lb[96];
+        llBoard = (int)board;
+        wsprintfA(lb, "[up] LIFTLOOP ch=0x%X n=%d", (unsigned)ch, n);
+        DebugLog(lb);
+    }
 }

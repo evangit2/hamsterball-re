@@ -921,6 +921,11 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
  * (exact-fit for 0x150C SpeedCylinder, OOB for 0x10F4 Lifter/0x10E8 TimeButton)
  * and positions from +0x10D4 (mesh-ptr garbage on GameLevel-layout objects). */
 #define VTBL_SpeedCylinder            0x004D57D0
+/* Lifter vtable (binary-verified: Lifter_ctor 0x436920 writes 0x4D5770, pos
+ * at +0x10D4 like the other lifter-family ctors). The native lifter slot-11
+ * update plays a per-frame positional loop at the live obj +0x10D4, channel
+ * App+0x47C, scale 0.25 (binary-verified 0x43D820 tail). */
+#define VTBL_Lifter                   0x004D5770
 #define RVA_Spinner_Activate          0x0003DCF0
 #define RVA_Gear_AddBall              0x0003E9C0
 #define RVA_NormalGravityReset        0x000030B0
