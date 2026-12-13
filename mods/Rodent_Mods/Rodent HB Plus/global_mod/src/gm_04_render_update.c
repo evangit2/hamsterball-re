@@ -120,6 +120,10 @@ static void SkyBoxDraw(void *board, void *ext)
 
 void UniversalRenderImpl(void *board, int unk) {
     if (!board || !g_RenderDynamicObjects) return;
+    if (IsBadReadPtr(board, 4)) return;
+    /* Teardown gate (v34): close-window + non-menu board = dying board.
+     * Skip entirely (no base call) — base walks dead ball lists. */
+    if (g_inCloseWindow && GetCurrentLevel(board) != 0) return;
 
     int level = GetCurrentLevel(board);
     void *ext = GetBoardExt(board);
@@ -817,6 +821,9 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
+    if (IsBadReadPtr(board, 4)) return;
+    /* Teardown gate (v34): same dying-board window as render. */
+    if (g_inCloseWindow && GetCurrentLevel(board) != 0) return;
     /* ENTRY DIAG v1: one-shot per board — maps entry 874 + ext state. */
     { static int ubEB = 0;
       if (board && ubEB != (int)board) { ubEB = (int)board;

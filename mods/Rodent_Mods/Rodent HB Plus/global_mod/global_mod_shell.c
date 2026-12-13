@@ -24,6 +24,11 @@ typedef struct HamsterballAPI HamsterballAPI;
  * shell) but gm_06's probe logs with it — forward-declare so the included
  * chapter doesn't create a conflicting implicit declaration. */
 static void wlog(const char *msg, int len);
+/* Teardown window (v34): set in scene_end_impl, cleared in
+ * level_start_impl. Between close and next start the board is
+ * half-torn-down (balls freed, board mapped) — base render/update walk
+ * dead lists (quit-Draw 0001:00039355). Non-menu boards skip in-window. */
+static int g_inCloseWindow = 0;
 #include "src/gm_00_core.c"
 #include "src/gm_01_bumpers.c"
 #include "src/gm_02_ctor.c"
@@ -71,7 +76,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v33\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v34\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2655,8 +2660,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; g_epoch++; }
-static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; g_epoch++; }
+static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; g_epoch++; g_inCloseWindow = 1; }
+static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; g_epoch++; g_inCloseWindow = 0; }
 
 static void* g_vtable[17] = {
     (void*)sc_dtor,            /* [0] */
