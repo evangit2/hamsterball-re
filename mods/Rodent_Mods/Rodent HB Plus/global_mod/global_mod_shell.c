@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v10\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v11\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2482,12 +2482,14 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * leave it 0 (diag: da=0 m8=1 on every touch) while the
                      * mod-managed 0x768 reads live. Pass on either. */
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 1); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
-                    /* Kind gate (Wobbly 2026-12-11): mixed drawers can hand a
-                     * SQUARE touch a Wavy object (vtable 0x4D5458); driving
-                     * it as Wobbly corrupts its rider list. Re-resolve to
-                     * the nearest same-kind drawer, else skip. via=4. */
-                    if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 1500.0f, VTBL_GameLevel); via = o ? g_nearest_via : 4; }
+                    /* Exact-only (vanilla parity 2026-12-12): the host pair names
+                     * the touched instance; no exact = no drive, same as the
+                     * original game. No proximity fallback. */
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 1); via = 3; }
+                    /* Kind guard: exact names the touched instance itself, so
+                     * a wrong kind cannot happen; if it ever does, skip (no
+                     * same-kind proximity re-resolve). via=4. */
+                    if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = 0; via = 4; }
                     /* Ownership hysteresis (Wobbly 2026-12-11 #2): per-frame
                      * nearest flips at deck seams (user log: C52F690<->C491EA0
                      * flap) — old deck untilts under the ball = fling. Keep the
@@ -2568,12 +2570,11 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     char lb2[96]; int n2;
                     int da = 0, m8 = 0;
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 1); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
-                    /* Kind gate (Wobbly 2026-12-11): mixed drawers handed a
-                     * WAVY touch the WOBBLY2 object (log-proven). WavyActivate
-                     * writes +0x1AA64, 100KB past a Wobbly heap block = crash
-                     * 0001:00039EFF. Re-resolve same-kind, else skip. via=4. */
-                    if (o && gm_obj_vtable(o) != VTBL_Wavy) { o = gm_kind_obj(board, ext, 13, bx, by, bz, 800.0f, VTBL_Wavy); via = o ? g_nearest_via : 4; }
+                    /* Exact-only (vanilla parity 2026-12-12): no exact = no
+                     * drive. No proximity fallback. */
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 1); via = 3; }
+                    /* Kind guard: skip on wrong kind, no re-resolve. via=4. */
+                    if (o && gm_obj_vtable(o) != VTBL_Wavy) { o = 0; via = 4; }
                     n2 = wsprintfA(lb2, "[wob] WAVY obj=0x%X via=%d nd=%d da=%d m8=%d\r\n", (unsigned)o, via, Gm_DrawerCount(ext, 13), da, m8);
                     { static int stWob = 0;
                     if (o && !IsBadReadPtr((void *)o, 0x1524) && (++stWob % 120) == 0) {
