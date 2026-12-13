@@ -197,6 +197,25 @@ void UniversalRenderImpl(void *board, int unk) {
     if (*(DWORD *)((char *)ext + REND_TOWER_TURRET) != 0)
         features |= REND_TURRET;
 
+    /* CHOMP DIAG v1: one-shot per board — pin which link kills the render
+     * (mesh load -> render flag -> board+0x4390 mirror -> vtbl[7]). */
+    { static int cdiagB = 0;
+      if (board && ext && cdiagB != (int)board &&
+          ((*(DWORD *)((char *)ext + REND_TOWER_CHOMPER) != 0) ||
+           BoardHasOffset(board, 0x4390, 4))) { cdiagB = (int)board;
+        void *em = *(void **)((char *)ext + UNI_CHOMPER_MESH);
+        DWORD rf = *(DWORD *)((char *)ext + REND_TOWER_CHOMPER);
+        int has = BoardHasOffset(board, 0x4390, 4);
+        void *bo = NULL; DWORD vt = 0, v7 = 0;
+        if (has && !IsBadReadPtr((void *)((char *)board + 0x4390), 4)) {
+          bo = *(void **)((char *)board + 0x4390);
+          if (bo && !IsBadReadPtr(bo, 4)) { vt = *(DWORD *)bo;
+            if (!IsBadReadPtr((void *)vt, 32)) v7 = ((DWORD *)vt)[7]; } }
+        { char cd[192];
+          wsprintfA(cd, "[chomp] em=0x%X rf=0x%X feat=%d has=%d bo=0x%X vt=0x%X v7=0x%X\r\n",
+            (DWORD)em, rf, (features & REND_CHOMPER) ? 1 : 0, has, (DWORD)bo, vt, v7);
+          Gm_LogSkip(cd); } } }
+
     /* REND_GLASS: active when N:GLASS collision event is enabled for this level */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_GLASS))) {
         { static int gdiagBoardF = 0;
