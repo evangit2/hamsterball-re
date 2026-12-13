@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5d-constdispatch"
+#define FX_BUILD_TAG "v5e-o1pin"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1142,6 +1142,9 @@ static void m3_clear(void) {
 /* one native-drawn mesh puff, slot6 RenderFull direct:
  * buf mirrors the render's stack frame: timer at +0 (68B init),
  * scale-pose out +4, world-pose out +8, draw matrix +4. */
+/* -O2 miscompiles the dispatch below (call folded away, verified in .s);
+ * pin this unit to -O1 where the slot read + fallback + call all emit. */
+__attribute__((optimize("O1")))
 static void m3_draw_one6(m3_t* b, void* mesh,
                          timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
                          mesh_draw6_t pDraw6, timer_clean_t pClean) {
@@ -1158,6 +1161,7 @@ static void m3_draw_one6(m3_t* b, void* mesh,
 
 static int m3_drawnLog = 0;
 
+__attribute__((optimize("O1")))
 static void m3_draw_all(int app) {
     int i, drew = 0;
     int tvt;
