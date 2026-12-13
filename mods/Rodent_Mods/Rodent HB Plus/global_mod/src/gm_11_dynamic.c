@@ -442,7 +442,7 @@ static void Feature_LifterLoop(void *board)
     { static int ll874B = 0;
       if (board && ll874B != (int)board && !IsBadReadPtr(board, 0x900) &&
           *(BYTE *)((char *)board + 0x874)) { ll874B = (int)board;
-        DebugLog("[up] LIFTLOOP paused-gated"); } }
+        Gm_LogSkip("[up] LIFTLOOP paused-gated\r\n"); } }
     if (*(BYTE *)((char *)board + 0x874)) return;
     ext = GetBoardExt(board);
     if (ext) {
@@ -475,8 +475,8 @@ static void Feature_LifterLoop(void *board)
     if ((int)board != llBoard || (n > 0 && llLastN == 0)) {
         char lb[128];
         llBoard = (int)board; llLastN = n;
-        wsprintfA(lb, "[up] LIFTLOOP ext=%d s3d=%d ch=0x%X n=%d", ext ? 1 : 0, g_SoundPlay3D ? 1 : 0, (unsigned)ch, n);
-        DebugLog(lb);
+        wsprintfA(lb, "[up] LIFTLOOP ext=%d s3d=%d ch=0x%X n=%d\r\n", ext ? 1 : 0, g_SoundPlay3D ? 1 : 0, (unsigned)ch, n);
+        Gm_LogSkip(lb);
     }
     if (!g_SoundPlay3D || !ext || !ch) return;
     for (k = 0; k < fn; k++) {
