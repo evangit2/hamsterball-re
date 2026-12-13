@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5o-widedest"
+#define FX_BUILD_TAG "v5p-mvtlog"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1085,8 +1085,9 @@ static void* mesh_load_game(int app, const char* path) {
             && !IsBadReadPtr((void*)(mvt + 0x1C), 4)) {
             if (mtr) {
                 char lb[96];
-                int nn = wsprintfA(lb, "[particle_fx] meshload mvt=%d ok\r\n",
-                                   mvt);
+                int nn = wsprintfA(lb, "[particle_fx] meshload mvt=%d s6=%d s7=%d\r\n",
+                                   mvt, *(int*)(mvt + 0x18),
+                                   *(int*)(mvt + 0x1C));
                 flog(lb, nn);
             }
             return out;
