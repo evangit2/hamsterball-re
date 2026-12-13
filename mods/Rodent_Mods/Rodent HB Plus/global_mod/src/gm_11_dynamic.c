@@ -483,14 +483,25 @@ static void Feature_LifterLoop(void *board)
             int o0 = found[0];
             DWORD snd = *(DWORD *)((void *)ch + 4);
             char cb[256];
-            int ok = (snd && !IsBadReadPtr((void *)snd, 0x850));
-            DWORD volb = 0, flg = 0;
-            if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); }
-            wsprintfA(cb, "[up] LIFTCHAN snd=0x%X volb=0x%X flg=0x%X o=0x%X x=%d y=%d z=%d\r\n",
-                snd, volb, flg, (unsigned)o0,
+            int ok = (snd && !IsBadReadPtr((void *)snd, 0x860));
+            DWORD volb = 0, flg = 0, rngb = 0;
+            int bx = -999, by = -999, bz = -999;
+            if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); rngb = *(DWORD *)((void *)snd + 0x850); }
+            { void *bl = NULL;
+              if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
+                int bc = *(int *)((char *)board + UNI_BALL_COUNT);
+                int *bi = *(int **)((char *)board + UNI_BALL_ARRAY);
+                if (bc >= 1 && bi && !IsBadReadPtr(bi, 4)) bl = (void *)bi[0]; }
+              if (bl && !IsBadReadPtr(bl, 0x170)) {
+                bx = (int)*(float *)((char *)bl + 0x164);
+                by = (int)*(float *)((char *)bl + 0x168);
+                bz = (int)*(float *)((char *)bl + 0x16C); } }
+            wsprintfA(cb, "[up] LIFTCHAN snd=0x%X volb=0x%X flg=0x%X rngb=0x%X o=0x%X x=%d y=%d z=%d bx=%d by=%d bz=%d\r\n",
+                snd, volb, flg, rngb, (unsigned)o0,
                 (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D4) : -999),
                 (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D8) : -999),
-                (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10DC) : -999));
+                (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10DC) : -999),
+                bx, by, bz);
             Gm_LogSkip(cb);
         }
     }
