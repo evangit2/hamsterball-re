@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5n-msteptrace"
+#define FX_BUILD_TAG "v5o-widedest"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1044,13 +1044,20 @@ static meshnode_t* mesh_find(int id) {
 
 static void* mesh_load_game(int app, const char* path) {
     int obj, vt;
-    void* out = 0;
+    /* v5o: WIDE dest — native passes a struct field (lea 0x244), not a
+     * 4B slot; the loader may write past dword 0 (v5l/v5m/v5n load
+     * crashes fit a stack smash here). Mesh pointer is dword 0. */
+    void* outbuf[16];
+    void* out;
+    void* r;
     typedef void* (__thiscall *meshload_t)(void* obj, const char* path, void** out);
     meshload_t fn;
     /* v5n: one-shot step trace — v5l/v5m die in Time Trial Menu load. */
     static int mltr = 0;
     int mtr = !mltr;
+    int i;
     if (mtr) { mltr = 1; flogline("meshload enter"); }
+    for (i = 0; i < 16; i++) outbuf[i] = 0;
     if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_LOADER_OFF), 4))
         return 0;
     obj = *(int*)(app + APP_LOADER_OFF);
@@ -1061,12 +1068,35 @@ static void* mesh_load_game(int app, const char* path) {
     fn = (meshload_t)(*(int*)(vt + LOADER_VT_MESH));
     if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
     if (mtr) flogline("meshload fn ok");
-    /* single call: harvest EAX too — some builds return mesh in EAX */
-    {
-        void* r = fn((void*)obj, path, &out);
-        if (mtr) flogline("meshload fn returned");
-        if (out && !IsBadReadPtr(out, 16)) return out;
-        if (r && !IsBadReadPtr(r, 16)) return r;
+    r = fn((void*)obj, path, (void**)outbuf);
+    if (mtr) flogline("meshload fn returned");
+    out = outbuf[0];
+    if (mtr) {
+        char lb[96];
+        int nn = wsprintfA(lb, "[particle_fx] meshload out=%d eax=%d\r\n",
+                           (int)out, (int)r);
+        flog(lb, nn);
+    }
+    /* validate the LOADED mesh as drawable now: vtable + draw slots must
+     * read, else refuse (driver falls back to native, no load crash). */
+    if (out && valid_ptr((int)out) && !IsBadReadPtr(out, 4)) {
+        int mvt = *(int*)out;
+        if (valid_ptr(mvt) && !IsBadReadPtr((void*)(mvt + 0x18), 4)
+            && !IsBadReadPtr((void*)(mvt + 0x1C), 4)) {
+            if (mtr) {
+                char lb[96];
+                int nn = wsprintfA(lb, "[particle_fx] meshload mvt=%d ok\r\n",
+                                   mvt);
+                flog(lb, nn);
+            }
+            return out;
+        }
+    }
+    if (r && valid_ptr((int)r) && !IsBadReadPtr(r, 4)) {
+        int mvt = *(int*)r;
+        if (valid_ptr(mvt) && !IsBadReadPtr((void*)(mvt + 0x18), 4)
+            && !IsBadReadPtr((void*)(mvt + 0x1C), 4))
+            return r;
     }
     return 0;
 }
