@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v4u-cleanup"
+#define FX_BUILD_TAG "v5a-pdrawprobe"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1211,7 +1211,24 @@ static void m3_draw_all(int app) {
             || IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4)) { nBadVt++; continue; }
         pDraw = (mesh_draw_t)(*(int*)(mvt + MESH_VT_DRAW));
         drawSlotSeen = (int)pDraw;
-        if (!pDraw || IsBadReadPtr((void*)pDraw, 16)) { nBadDraw++; continue; }
+        /* v5a probe: 16B IsBadReadPtr falsely rejects known-good 0x46F390
+         * (disasm-verified native wrapper: thiscall +2args ret8, matches
+         * m3_draw_one's call shape). Shrink to 4B + log raw verdicts once. */
+        {
+            static int pdbLog = 0;
+            if (!pdbLog && pDraw) {
+                char lb[96];
+                int nn, q1, q4, q16;
+                pdbLog = 1;
+                q1 = IsBadReadPtr((void*)pDraw, 1);
+                q4 = IsBadReadPtr((void*)pDraw, 4);
+                q16 = IsBadReadPtr((void*)pDraw, 16);
+                nn = wsprintfA(lb, "[particle_fx] pdraw probe q1=%d q4=%d q16=%d slot=%d\r\n",
+                               q1, q4, q16, drawSlotSeen);
+                flog(lb, nn);
+            }
+        }
+        if (!pDraw || IsBadReadPtr((void*)pDraw, 4)) { nBadDraw++; continue; }
         m3_draw_one(b, mesh, pInit, pPoseA, pPoseB, pDraw, pClean);
         drew++;
     }
