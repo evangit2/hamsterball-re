@@ -473,10 +473,26 @@ static void Feature_LifterLoop(void *board)
      * when gated (old position logged only on the play path, so a silent
      * gate left zero trace). ext/s3d/ch/n pin the dead link. */
     if ((int)board != llBoard || (n > 0 && llLastN == 0)) {
-        char lb[128];
+        char lb[256];
         llBoard = (int)board; llLastN = n;
         wsprintfA(lb, "[up] LIFTLOOP ext=%d s3d=%d ch=0x%X n=%d\r\n", ext ? 1 : 0, g_SoundPlay3D ? 1 : 0, (unsigned)ch, n);
         Gm_LogSkip(lb);
+        /* Channel-chain diag: does ch+4 (sound) exist, is its volume sane,
+         * and where is the first lifter? Pins empty-channel vs bad-pos. */
+        if (fn > 0 && ch && !IsBadReadPtr((void *)ch, 8)) {
+            int o0 = found[0];
+            DWORD snd = *(DWORD *)((void *)ch + 4);
+            char cb[256];
+            int ok = (snd && !IsBadReadPtr((void *)snd, 0x850));
+            DWORD volb = 0, flg = 0;
+            if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); }
+            wsprintfA(cb, "[up] LIFTCHAN snd=0x%X volb=0x%X flg=0x%X o=0x%X x=%d y=%d z=%d\r\n",
+                snd, volb, flg, (unsigned)o0,
+                (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D4) : -999),
+                (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10D8) : -999),
+                (!IsBadReadPtr((void *)o0, 0x10E0) ? (int)*(float *)((char *)o0 + 0x10DC) : -999));
+            Gm_LogSkip(cb);
+        }
     }
     if (!g_SoundPlay3D || !ext || !ch) return;
     for (k = 0; k < fn; k++) {
