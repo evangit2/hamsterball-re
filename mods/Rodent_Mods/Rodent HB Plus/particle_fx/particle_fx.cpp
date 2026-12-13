@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5c-render6"
+#define FX_BUILD_TAG "v5d-constdispatch"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1213,21 +1213,11 @@ static void m3_draw_all(int app) {
             || IsBadReadPtr((void*)(mvt + MESH_VT_RENDER), 4)) { nBadVt++; continue; }
         pDraw6 = (mesh_draw6_t)(*(int*)(mvt + MESH_VT_RENDER));
         drawSlotSeen = (int)pDraw6;
-        /* v5c: slot6 RenderFull direct (ret4 thiscall, matches wrapper's
-         * tail-call). One-shot: log slot6+slot7 raw values for the record. */
-        {
-            static int pdsLog = 0;
-            if (!pdsLog) {
-                char lb[96];
-                int nn, s7 = 0;
-                pdsLog = 1;
-                if (!IsBadReadPtr((void*)(mvt + MESH_VT_DRAW), 4))
-                    s7 = *(int*)(mvt + MESH_VT_DRAW);
-                nn = wsprintfA(lb, "[particle_fx] m3slots render6=%d wrap7=%d\r\n",
-                               drawSlotSeen, s7);
-                flog(lb, nn);
-            }
-        }
+        /* v5d: slot reads go stale-zero mid-run (logged render6=0x470150
+         * early, 0 by frame 60 — same .rdata addr, file-verified 0x470150).
+         * Dispatch the file-verified constant for the known class. */
+        if (mvt == 0x4D9C48 && !pDraw6)
+            pDraw6 = (mesh_draw6_t)0x00470150;
         if (!pDraw6) { nBadDraw++; continue; }
         m3_draw_one6(b, mesh, pInit, pPoseA, pPoseB, pDraw6, pClean);
         drew++;
