@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5m-verbcase"
+#define FX_BUILD_TAG "v5n-msteptrace"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1047,17 +1047,24 @@ static void* mesh_load_game(int app, const char* path) {
     void* out = 0;
     typedef void* (__thiscall *meshload_t)(void* obj, const char* path, void** out);
     meshload_t fn;
+    /* v5n: one-shot step trace — v5l/v5m die in Time Trial Menu load. */
+    static int mltr = 0;
+    int mtr = !mltr;
+    if (mtr) { mltr = 1; flogline("meshload enter"); }
     if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_LOADER_OFF), 4))
         return 0;
     obj = *(int*)(app + APP_LOADER_OFF);
     if (!valid_ptr(obj) || IsBadReadPtr((void*)obj, 4)) return 0;
+    if (mtr) flogline("meshload obj ok");
     vt = *(int*)obj;
     if (!valid_ptr(vt) || IsBadReadPtr((void*)(vt + LOADER_VT_MESH), 4)) return 0;
     fn = (meshload_t)(*(int*)(vt + LOADER_VT_MESH));
     if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
+    if (mtr) flogline("meshload fn ok");
     /* single call: harvest EAX too — some builds return mesh in EAX */
     {
         void* r = fn((void*)obj, path, &out);
+        if (mtr) flogline("meshload fn returned");
         if (out && !IsBadReadPtr(out, 16)) return out;
         if (r && !IsBadReadPtr(r, 16)) return r;
     }
