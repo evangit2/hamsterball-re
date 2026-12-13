@@ -19,7 +19,11 @@
 #define HAMSTERBALL_API_VERSION 3
 typedef struct HamsterballAPI HamsterballAPI;
 
-/* Chapters (GlobalMod.c order). Static linkage shared across the one TU. */
+/* Chapters (GlobalMod.c order). Static linkage shared across the one TU.
+ * wlog is defined after the chapters (it needs HANDLE/WriteFile from the
+ * shell) but gm_06's probe logs with it — forward-declare so the included
+ * chapter doesn't create a conflicting implicit declaration. */
+static void wlog(const char *msg, int len);
 #include "src/gm_00_core.c"
 #include "src/gm_01_bumpers.c"
 #include "src/gm_02_ctor.c"
