@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5q-noeax"
+#define FX_BUILD_TAG "v5r-latearrive"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1042,12 +1042,18 @@ static meshnode_t* mesh_find(int id) {
     return 0;
 }
 
+/* v5r: persistent load-dest — the loader may fill it frames after the
+ * call (native passes a struct field it reads later). Re-checked per
+ * frame in draw_all; mesh registers the moment dword 0 goes live. */
+static void* g_loadBuf[16];
+static int g_loadPending = 0;
+
 static void* mesh_load_game(int app, const char* path) {
     int obj, vt;
     /* v5o: WIDE dest — native passes a struct field (lea 0x244), not a
      * 4B slot; the loader may write past dword 0 (v5l/v5m/v5n load
-     * crashes fit a stack smash here). Mesh pointer is dword 0. */
-    void* outbuf[16];
+     * crashes fit a stack smash here). Mesh pointer is dword 0.
+     * v5r: dest is the persistent g_loadBuf (async fill possible). */
     void* out;
     void* r;
     typedef void* (__thiscall *meshload_t)(void* obj, const char* path, void** out);
@@ -1057,7 +1063,7 @@ static void* mesh_load_game(int app, const char* path) {
     int mtr = !mltr;
     int i;
     if (mtr) { mltr = 1; flogline("meshload enter"); }
-    for (i = 0; i < 16; i++) outbuf[i] = 0;
+    for (i = 0; i < 16; i++) g_loadBuf[i] = 0;
     if (!valid_ptr(app) || IsBadReadPtr((void*)(app + APP_LOADER_OFF), 4))
         return 0;
     obj = *(int*)(app + APP_LOADER_OFF);
@@ -1068,16 +1074,16 @@ static void* mesh_load_game(int app, const char* path) {
     fn = (meshload_t)(*(int*)(vt + LOADER_VT_MESH));
     if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
     if (mtr) flogline("meshload fn ok");
-    r = fn((void*)obj, path, (void**)outbuf);
+    r = fn((void*)obj, path, (void**)g_loadBuf);
     if (mtr) flogline("meshload fn returned");
-    out = outbuf[0];
+    out = g_loadBuf[0];
     if (mtr) {
         /* v5q: dump dest[0..3] — mesh may sit past dword 0; EAX harvest
          * REMOVED (returned a code address as "mesh", crashed draws). */
         char lb[128];
         int nn = wsprintfA(lb, "[particle_fx] meshload d0=%d d1=%d d2=%d d3=%d\r\n",
-                           (int)outbuf[0], (int)outbuf[1],
-                           (int)outbuf[2], (int)outbuf[3]);
+                           (int)g_loadBuf[0], (int)g_loadBuf[1],
+                           (int)g_loadBuf[2], (int)g_loadBuf[3]);
         flog(lb, nn);
     }
     /* validate the LOADED mesh as drawable now: vtable + draw slots must
@@ -1128,6 +1134,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
     if (same && g_meshFail[0]) return 0;
     app = get_app_raw();
     if (!app) return 0;
+    g_loadPending = 1;
     mesh = mesh_load_game(app, path);
     if (!mesh) {
         for (i = 0; i < 64; i++) {
@@ -1147,6 +1154,7 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
     n->id = g_meshNextId++;
     n->next = g_meshHead;
     g_meshHead = n;
+    g_loadPending = 0;
     return n->id;
 }
 
@@ -1244,6 +1252,32 @@ static void m3_draw_all(int app) {
     meshnode_t* mn;
     if (!valid_ptr(TIMER_INIT_ADDR)
         || IsBadReadPtr((void*)TIMER_INIT_ADDR, 16)) return;
+    /* v5r: late-arrival check — if a mesh load was requested and the
+     * persistent dest went live since, register it now. */
+    if (g_loadPending && g_loadBuf[0]) {
+        void* lm = g_loadBuf[0];
+        if (valid_ptr((int)lm) && !IsBadReadPtr(lm, 4)) {
+            int mvt = *(int*)lm;
+            if (valid_ptr(mvt) && !IsBadReadPtr((void*)(mvt + 0x18), 4)
+                && !IsBadReadPtr((void*)(mvt + 0x1C), 4)) {
+                meshnode_t* n = (meshnode_t*)g_op_new(sizeof(meshnode_t));
+                if (n && !IsBadReadPtr((void*)n, sizeof(meshnode_t))) {
+                    int i;
+                    char lb[96];
+                    int nn;
+                    n->mesh = lm;
+                    for (i = 0; i < 64; i++) { n->file[i] = 0; }
+                    n->id = g_meshNextId++;
+                    n->next = g_meshHead;
+                    g_meshHead = n;
+                    g_loadPending = 0;
+                    nn = wsprintfA(lb, "[particle_fx] late mesh registered id=%d\r\n",
+                                   n->id);
+                    flog(lb, nn);
+                }
+            }
+        }
+    }
     if (!valid_ptr(TIMER_CLEAN_ADDR)
         || IsBadReadPtr((void*)TIMER_CLEAN_ADDR, 16)) return;
     if (!valid_ptr(GFX_POS_ADDR)
