@@ -489,10 +489,12 @@ static void Feature_LifterLoop(void *board)
             DWORD chc = 0, chm = 0, chv = 0;
             int bx = -999, by = -999, bz = -999;
             if (ok) { volb = *(DWORD *)((void *)snd + 0x838); flg = *(DWORD *)((void *)snd + 0x84C); rngb = *(DWORD *)((void *)snd + 0x850); }
-            if (!IsBadReadPtr((void *)ch, 0x410)) {
+            if (!IsBadReadPtr((void *)ch, 0x420)) {
                 chm = *(DWORD *)((void *)ch + 0xC);
                 chc = *(DWORD *)((void *)ch + 0x10);
-                chv = *(DWORD *)((void *)ch + 0x40C); }
+                /* Voice array is ch+0x414 (0x4597B0 does ECX+=8 before the
+                 * 0x40C read: [ECX+8+0x40C]); +0x40C raw is a wrong field. */
+                chv = *(DWORD *)((void *)ch + 0x414); }
             { void *bl = NULL;
               if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
                 int bc = *(int *)((char *)board + UNI_BALL_COUNT);
