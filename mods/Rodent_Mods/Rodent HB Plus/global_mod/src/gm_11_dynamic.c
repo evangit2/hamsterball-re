@@ -436,6 +436,7 @@ static void Feature_LifterLoop(void *board)
     DWORD app, ch = 0;
     int nd = 0, si, n = 0;
     int found[16]; int fn = 0, k;
+    static unsigned llTick = 0;
     if (!board) return;
     /* PAUSE-GATE DIAG: one-shot per board when the 874 gate skips the loop
      * (stuck-874 kills every post-native block while pre-native diags fire). */
@@ -506,8 +507,14 @@ static void Feature_LifterLoop(void *board)
         }
     }
     if (!g_SoundPlay3D || !ext || !ch) return;
+    llTick++;
     for (k = 0; k < fn; k++) {
         int o = found[k];
+        /* Native state-1 rhythm (0x43D502: idiv 40, remainder!=0 skips):
+         * the hum re-triggers every 40th frame per lifter, staggered.
+         * Per-frame retriggering restarts the instance in its attack every
+         * 16ms (plus murders native's own pulses) = perpetual silence. */
+        if ((llTick + (unsigned)k * 13u) % 40u != 0) continue;
         if (ch && !IsBadReadPtr((void *)o, 0x10E0))
             g_SoundPlay3D((void *)ch,
                 *(float *)((char *)o + 0x10D4),
