@@ -67,7 +67,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v9\r\n", 48);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v10\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -1047,54 +1047,84 @@ static void gm_hostpair_poll(int board) {
 }
 
 /* Exact touch identity from the host pair (GetLastCollisionPair).
- * The loader stores this touch's instance pair before our event, so p0/p1
- * name the exact instance: drawer member match first, then vtable match
- * vs a live drawer obj of the same family (covers idx-0 legacy singletons
- * like Wobbly #0, which live in no drawer slot). Else 0 = caller falls
- * back to nearest. via=3. No distance search on a hit. */
+ * The loader stores this touch's instance pair before our event. Pair values
+ * name the instance directly (object pointer) or indirectly (collision block
+ * carrying the entity at +0x47C — the old CEA tap shape; user log 2026-12-12
+ * proved it: p0/p1 matched no drawer, all touches fell to proximity).
+ * Match order: drawer identity vs any candidate, idx-0 identity, then vtable
+ * membership vs the live drawer vtable SET (drawers mix vtables, e.g. 13 =
+ * wobbly+wavy, so one refvt is wrong). Else 0 = caller falls back to nearest.
+ * via=3. No distance search on a hit. */
 static int gm_exact_obj(int board, void *ext, int family,
     float bx, float by, float bz, float maxR, int nogate)
 {
-    int ent = 0, nd, si, refvt = 0, famok = 0;
+    int ent = 0, nd, si, famok = 0;
+    int cand[4]; int nc = 0;
+    int vts[8]; int nv = 0;
     float gate2;
     if (!board || !ext) return 0;
     /* Host pair names the exact touched instance (old loader = 0,0 and
      * every caller falls back to nearest, same as tap-off). */
     if (!gm_hostP0 && !gm_hostP1) return 0;
+    /* Candidate set: raw pair + entity behind +0x47C (guarded). */
+    if (gm_valid_ptr(gm_hostP0)) cand[nc++] = gm_hostP0;
+    if (gm_valid_ptr(gm_hostP1)) cand[nc++] = gm_hostP1;
+    if (gm_valid_ptr(gm_hostP0) && !IsBadReadPtr((void *)gm_hostP0, 0x480)) {
+        int e0 = *(int *)((char *)gm_hostP0 + 0x47C);
+        if (gm_valid_ptr(e0)) cand[nc++] = e0;
+    }
+    if (gm_valid_ptr(gm_hostP1) && !IsBadReadPtr((void *)gm_hostP1, 0x480)) {
+        int e1 = *(int *)((char *)gm_hostP1 + 0x47C);
+        if (gm_valid_ptr(e1)) cand[nc++] = e1;
+    }
     nd = Gm_DrawerCount(ext, family);
     if (nd > 64) nd = 64;
     for (si = 1; si < nd; si++) {
         void *sl = Gm_DynSlotPtr(ext, family, si);
-        int so;
+        int so, ci, vi, seen;
         if (!sl || IsBadReadPtr(sl, 64)) continue;
         so = ((int *)sl)[2];
         if (!so || !gm_valid_ptr(so)) continue;
         if (IsBadReadPtr((void *)so, 16)) continue;
-        if (so == gm_hostP0 || so == gm_hostP1) { ent = so; famok = 1; break; }
-        if (!refvt) refvt = *(int *)so;
+        for (ci = 0; ci < nc; ci++)
+            if (so == cand[ci]) { ent = so; famok = 1; break; }
+        if (famok) break;
+        /* Collect the live vtable set (mixed families need them all). */
+        if (!IsBadReadPtr((void *)so, 4)) {
+            int vt = *(int *)so;
+            seen = 0;
+            for (vi = 0; vi < nv; vi++) if (vts[vi] == vt) { seen = 1; break; }
+            if (!seen && nv < 8) vts[nv++] = vt;
+        }
     }
     /* idx-0 legacy singleton has no drawer — check it for identity too. */
     if (!famok && family >= 0 && family < GM_DYN_MAXTYPES &&
         !IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
         DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
         int so0 = (int)t0[family * 4];
-        if (so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 16) &&
-            (so0 == gm_hostP0 || so0 == gm_hostP1)) { ent = so0; famok = 1; }
-        if (!refvt && so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 4))
-            refvt = *(int *)so0;
+        if (so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 16)) {
+            int ci;
+            for (ci = 0; ci < nc; ci++)
+                if (so0 == cand[ci]) { ent = so0; famok = 1; break; }
+            if (!famok && !IsBadReadPtr((void *)so0, 4)) {
+                int vt = *(int *)so0, vi, seen = 0;
+                for (vi = 0; vi < nv; vi++) if (vts[vi] == vt) { seen = 1; break; }
+                if (!seen && nv < 8) vts[nv++] = vt;
+            }
+        }
     }
     if (!famok) {
-        /* Not a drawer member (idx-0 legacy, e.g. Wobbly #0): vtable must
-         * match some live drawer obj of the family (drawers mix vtables,
-         * e.g. 13 = wobbly+wavy, so scan all, not just the first). */
-        int cand[2];
+        /* No identity hit: accept a candidate whose vtable is live in this
+         * family (covers objects the drawers don't slot but the pair names
+         * through +0x47C). */
         int ci;
-        cand[0] = gm_hostP0; cand[1] = gm_hostP1;
-        for (ci = 0; ci < 2 && !famok; ci++) {
+        for (ci = 0; ci < nc && !famok; ci++) {
             int px = cand[ci];
+            int vi;
             if (!px || !gm_valid_ptr(px)) continue;
             if (IsBadReadPtr((void *)px, 4)) continue;
-            if (refvt && *(int *)px == refvt) { ent = px; famok = 1; }
+            for (vi = 0; vi < nv; vi++)
+                if (*(int *)px == vts[vi]) { ent = px; famok = 1; break; }
         }
         if (!famok) return 0;
     }
@@ -1102,7 +1132,10 @@ static int gm_exact_obj(int board, void *ext, int family,
      * names the old one (event runs ahead of the tap) and that stale drive
      * tilted decks the ball had left. If the ball jumped between touches,
      * skip this one touch (native covers it); resume when the tap catches
-     * up. 500^2 = 250000. */
+     * up. 500^2 = 250000. Host pairs are stored synchronously per collision,
+     * so this staleness cannot occur on that path — exact callers with a live
+     * host pass nogate=1 (rotator/gear precedent); nogate=0 stays for the
+     * tap-era fallback. */
     if (nogate) return ent;
     {
         static int mgBoard = 0;
@@ -1241,7 +1274,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
       /* Throttled: per-touch open/write/close here recreated the file
        * I/O lag DebugLog was disabled for (bit 128 free, board reset
        * via gm_throttle_board at event entry). */
-      if ((gm_hostP0 || gm_hostP1) && gm_throttle(128) && a && b && !IsBadReadPtr(b, 16)) { char pd[128]; int pn; pn = wsprintfA(pd, "[pair2] host b=%s p0=0x%X p1=0x%X\r\n", (const char *)b, (unsigned)gm_hostP0, (unsigned)gm_hostP1); wlog(pd, pn); } }
+      if ((gm_hostP0 || gm_hostP1) && gm_throttle(128) && a && b && !IsBadReadPtr(b, 16)) { char pd[160]; int pn; int d0 = 0, d1 = 0;
+        if (gm_valid_ptr(gm_hostP0) && !IsBadReadPtr((void *)gm_hostP0, 0x480)) d0 = *(int *)((char *)gm_hostP0 + 0x47C);
+        if (gm_valid_ptr(gm_hostP1) && !IsBadReadPtr((void *)gm_hostP1, 0x480)) d1 = *(int *)((char *)gm_hostP1 + 0x47C);
+        pn = wsprintfA(pd, "[pair2] host b=%s p0=0x%X p1=0x%X d0=0x%X d1=0x%X\r\n", (const char *)b, (unsigned)gm_hostP0, (unsigned)gm_hostP1, (unsigned)d0, (unsigned)d1); wlog(pd, pn); } }
     if (!g_bus) return;
     if (!a || !b) return;
     /* Name hardening (Tower 0xA8EA/0xAA4A crash, ORIG parity): require
@@ -2446,7 +2482,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * leave it 0 (diag: da=0 m8=1 on every touch) while the
                      * mod-managed 0x768 reads live. Pass on either. */
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 1500.0f, 1); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 1500.0f); via = g_nearest_via; } }
                     /* Kind gate (Wobbly 2026-12-11): mixed drawers can hand a
                      * SQUARE touch a Wavy object (vtable 0x4D5458); driving
                      * it as Wobbly corrupts its rider list. Re-resolve to
@@ -2532,7 +2568,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     char lb2[96]; int n2;
                     int da = 0, m8 = 0;
                     if (!IsBadReadPtr((void *)lb, 0x800)) { da = *(char *)((char *)lb + 0x1DA); m8 = *(char *)((char *)lb + 0x768); }
-                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 0); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
+                    if (da || m8) { o = gm_exact_obj(board, ext, 13, bx, by, bz, 800.0f, 1); via = 3; if (!o) { o = gm_nearest_obj(board, ext, 13, bx, by, bz, 800.0f); via = g_nearest_via; } }
                     /* Kind gate (Wobbly 2026-12-11): mixed drawers handed a
                      * WAVY touch the WOBBLY2 object (log-proven). WavyActivate
                      * writes +0x1AA64, 100KB past a Wobbly heap block = crash
