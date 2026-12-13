@@ -552,10 +552,23 @@ static void Feature_LifterLoop(void *board)
          * Per-frame retriggering restarts the instance in its attack every
          * 16ms (plus murders native's own pulses) = perpetual silence. */
         if ((llTick + (unsigned)k * 13u) % 40u != 0) continue;
-        if (ch && !IsBadReadPtr((void *)o, 0x10E0))
-            g_SoundPlay3D((void *)ch,
-                *(float *)((char *)o + 0x10D4),
-                *(float *)((char *)o + 0x10D8),
-                *(float *)((char *)o + 0x10DC), 0.25f);
+        /* BALL-POS TEST (v29): play AT the ball (d~0, inside any range) not
+         * at the lifter. Audible = range/distance gate was silencing it
+         * (native `ja` beyond-R path); still silent = sample/voice issue. */
+        if (ch && !IsBadReadPtr((void *)o, 0x10E0)) {
+            float bx = 0, by = 0, bz = 0;
+            { void *bl = NULL;
+              if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
+                int bc = *(int *)((char *)board + UNI_BALL_COUNT);
+                int ba = *(int *)((char *)board + UNI_BALL_ARRAY);
+                (void)bc;
+                if (ba && !IsBadReadPtr((void *)ba, 8)) {
+                    bl = *(void **)ba;
+                    if (bl && !IsBadReadPtr(bl, 0x170)) {
+                        bx = *(float *)((char *)bl + 0x164);
+                        by = *(float *)((char *)bl + 0x168);
+                        bz = *(float *)((char *)bl + 0x16C); } } } }
+            g_SoundPlay3D((void *)ch, bx, by, bz, 0.25f);
+        }
     }
 }
