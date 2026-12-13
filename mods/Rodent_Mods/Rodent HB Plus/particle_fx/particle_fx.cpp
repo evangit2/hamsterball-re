@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5l-bellmesh"
+#define FX_BUILD_TAG "v5m-verbcase"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1077,7 +1077,9 @@ extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {
         if (!file[i]) break;
     }
     if (i == 0 || i >= 64) return 0;
-    fx_lower(path, 64);
+    /* v5m: NO case folding — exe's own mesh keys are mixed-case
+     * ("Meshes\\Sphere", "Meshes\\Bell"); lowercasing breaks Wine/Linux
+     * file lookup and the loader does not fail gracefully (v5l crash). */
     /* sticky refuse: one failed file per boot, never retry */
     same = 1;
     for (i = 0; i < 64; i++) {
