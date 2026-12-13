@@ -498,6 +498,20 @@ static void Feature_LifterLoop(void *board)
                 char rg[128];
                 wsprintfA(rg, "[up] RANGES rmin=0x%X rmax=0x%X\r\n", rmin, rmax);
                 Gm_LogSkip(rg); }
+            /* VOLFLOOR (v32): +0x838 is slider-derived at load ("Sound
+             * Volume"). On LOW slider it lands ~0.139: native 0.25-scale
+             * hum falls below audibility (silent even in range). MEDIUM
+             * sessions read 0.465 and sound right. Floor the broken case
+             * to the known-good value; leave MEDIUM/HIGH untouched. */
+            if (ok && !IsBadReadPtr((void *)snd, 0x83C)) {
+                float vv = *(float *)((void *)snd + 0x838);
+                if (vv < 0.40f) {
+                    char vf2[128];
+                    union { float f; DWORD u; } vb;
+                    vb.f = vv;
+                    *(DWORD *)((void *)snd + 0x838) = 0x3EE62432u;
+                    wsprintfA(vf2, "[up] VOLFLOOR was=0x%X now=0x3EE62432\r\n", vb.u);
+                    Gm_LogSkip(vf2); } }
             if (!IsBadReadPtr((void *)ch, 0x420)) {
                 chm = *(DWORD *)((void *)ch + 0xC);
                 chc = *(DWORD *)((void *)ch + 0x10);
@@ -524,78 +538,7 @@ static void Feature_LifterLoop(void *board)
     }
     if (!g_SoundPlay3D || !ext || !ch) return;
     llTick++;
-    /* NATIVE-ONLY TEST (v23): replica plays disabled entirely. If the hum
-     * returns, my 40-frame pulses were phase-colliding with native's own
-     * state-1 pulses (restart every few frames = near silence) and the
-     * replica gets deleted. If still silent, native's path is broken too
-     * (init gap) and the fix goes there. */
-    /* TRAJECTORY PROBE (v24+): first 200 frames, first lifter — state,
-     * counter, Y every frame. Shows whether the native state machine
-     * actually cycles (rise/carry/lower) or is frozen while the mesh bobs
-     * visually. One line/frame x200. */
-    if (llTick <= 200 && fn > 0 && !IsBadReadPtr((void *)found[0], 0x10F0)) {
-        char tb[128];
-        wsprintfA(tb, "[up] LIFTERTRK t=%d st=%d ctr=%d y=%d\r\n", (int)llTick,
-            *(int *)((char *)found[0] + 0x10E4),
-            *(int *)((char *)found[0] + 0x10E8),
-            (int)*(float *)((char *)found[0] + 0x10D8));
-        Gm_LogSkip(tb);
-    }
-    /* VOICE PROBE (v28): plays RE-ENABLED on the 40-frame rhythm. Log the
-     * voice array on play frames: pointers appearing = engine accepts the
-     * sound (then it's gain/attenuation); array staying empty = engine
-     * rejects it (then it's sample/voice state). */
-    { if (llTick % 40u == 0 && ch && !IsBadReadPtr((void *)ch, 0x420)) {
-        DWORD *va = *(DWORD **)((void *)ch + 0x414);
-        char vb[160]; int v0 = 0, v1 = 0, v2 = 0;
-        DWORD vm = *(DWORD *)((void *)ch + 0xC);
-        DWORD vc = *(DWORD *)((void *)ch + 0x10);
-        if (va && !IsBadReadPtr(va, 12)) { v0 = (int)va[0]; v1 = (int)va[1]; v2 = (int)va[2]; }
-        wsprintfA(vb, "[up] VOICES t=%d chm=0x%X chc=0x%X va=0x%X v0=0x%X v1=0x%X v2=0x%X\r\n",
-            (int)llTick, vm, vc, (unsigned)va, v0, v1, v2);
-        Gm_LogSkip(vb);
-        /* VOICE-GAIN CHAIN (v30): native voice gain (0x4595B0) =
-         * (double at v+8) x (int at [[v+4]+4]+12). Either link zeroed =
-         * voice plays silence without faulting (trajectory already proved
-         * the call completes). Log X=[v+4], Y=[X+4], F=[Y+12]. */
-        if (v0 && !IsBadReadPtr((void *)v0, 16)) {
-            DWORD X = *(DWORD *)(v0 + 4);
-            DWORD Y = 0, F = 0, g8lo = *(DWORD *)(v0 + 8), g8hi = *(DWORD *)(v0 + 12);
-            char vc2[192];
-            if (X && !IsBadReadPtr((void *)X, 8)) {
-                Y = *(DWORD *)(X + 4);
-                if (Y && !IsBadReadPtr((void *)Y, 16)) F = *(DWORD *)(Y + 12); }
-            wsprintfA(vc2, "[up] VCHAIN t=%d v0=0x%X X=0x%X Y=0x%X F=0x%X g8=%X%X\r\n",
-                (int)llTick, v0, X, Y, F, (unsigned)g8hi, (unsigned)g8lo);
-            Gm_LogSkip(vc2); } } }
-    for (k = 0; k < fn; k++) {
-        int o = found[k];
-        /* Native state-1 rhythm (0x43D502: idiv 40, remainder!=0 skips):
-         * the hum re-triggers every 40th frame per lifter, staggered.
-         * Per-frame retriggering restarts the instance in its attack every
-         * 16ms (plus murders native's own pulses) = perpetual silence. */
-        if ((llTick + (unsigned)k * 13u) % 40u != 0) continue;
-        /* BALL-POS TEST (v29): play AT the ball (d~0, inside any range) not
-         * at the lifter. Audible = range/distance gate was silencing it
-         * (native `ja` beyond-R path); still silent = sample/voice issue. */
-        /* STATE-1 GATE (v31): native only hums while rising (state==1).
-         * Playing in all states = sound when idle ("also not when
-         * supposed to"). Gate to state 1, keep 40-frame stagger. */
-        if (ch && !IsBadReadPtr((void *)o, 0x10E0) &&
-            *(int *)((char *)o + 0x10E4) == 1) {
-            float bx = 0, by = 0, bz = 0;
-            { void *bl = NULL;
-              if (!IsBadReadPtr((void *)((char *)board + UNI_BALL_LIST), 0x410)) {
-                int bc = *(int *)((char *)board + UNI_BALL_COUNT);
-                int ba = *(int *)((char *)board + UNI_BALL_ARRAY);
-                (void)bc;
-                if (ba && !IsBadReadPtr((void *)ba, 8)) {
-                    bl = *(void **)ba;
-                    if (bl && !IsBadReadPtr(bl, 0x170)) {
-                        bx = *(float *)((char *)bl + 0x164);
-                        by = *(float *)((char *)bl + 0x168);
-                        bz = *(float *)((char *)bl + 0x16C); } } } }
-            g_SoundPlay3D((void *)ch, bx, by, bz, 0.25f);
-        }
-    }
+    /* v32: replica plays DELETED. v27 (native-only state-1 pulses) proven
+     * audible on MEDIUM; the extras were the "also not when supposed to".
+     * Native pulses + VOLFLOOR carry the hum now. Probes retired. */
 }
