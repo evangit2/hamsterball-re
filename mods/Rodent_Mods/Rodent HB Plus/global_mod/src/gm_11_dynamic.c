@@ -431,6 +431,7 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
 static void Feature_LifterLoop(void *board)
 {
     static int llBoard = 0;
+    static int llLastN = 0;
     void *ext;
     DWORD app, ch = 0;
     int nd = 0, si, n = 0;
@@ -468,10 +469,10 @@ static void Feature_LifterLoop(void *board)
                     *(float *)((char *)o0 + 0x10DC), 0.25f);
         }
     }
-    if ((int)board != llBoard) {
-        char lb[96];
-        llBoard = (int)board;
-        wsprintfA(lb, "[up] LIFTLOOP ch=0x%X n=%d", (unsigned)ch, n);
+    if ((int)board != llBoard || (n > 0 && llLastN == 0)) {
+        char lb[128];
+        llBoard = (int)board; llLastN = n;
+        wsprintfA(lb, "[up] LIFTLOOP ch=0x%X n=%d s3d=%d", (unsigned)ch, n, g_SoundPlay3D ? 1 : 0);
         DebugLog(lb);
     }
 }
