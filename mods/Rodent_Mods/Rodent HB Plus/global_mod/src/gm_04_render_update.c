@@ -817,6 +817,14 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
+    /* ENTRY DIAG v1: one-shot per board — maps entry 874 + ext state. */
+    { static int ubEB = 0;
+      if (board && ubEB != (int)board) { ubEB = (int)board;
+        char eb[128]; int e874 = -1; void *eex = GetBoardExt(board);
+        if (!IsBadReadPtr(board, 0x900)) e874 = *(BYTE *)((char *)board + 0x874);
+        wsprintfA(eb, "[update-entry] board=0x%X e874=%d ext=0x%X\r\n",
+            (DWORD)board, e874, (DWORD)eex);
+        Gm_LogSkip(eb); } }
     /* Stale-pause clear (v1y pattern): restart-from-pause carries 0x874=1
      * onto the fresh board and the game never clears it. One-shot per
      * board, race boards only (ext guard excludes menu shells). */
@@ -1157,6 +1165,9 @@ board_additive:
      * (plays at each live lifter; silent when the native channel is empty,
      * with a one-line diag per board saying so). Presence-driven: no-ops
      * where no Lifter-kind object exists. */
+    { static int llReachB = 0;
+      if (board && llReachB != (int)board) { llReachB = (int)board;
+        Gm_LogSkip("[update] reached-lifter-call\r\n"); } }
     Feature_LifterLoop(board);
 
     /* BadBall spawner (Odd) */

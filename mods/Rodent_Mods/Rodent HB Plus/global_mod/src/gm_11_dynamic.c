@@ -436,7 +436,14 @@ static void Feature_LifterLoop(void *board)
     DWORD app, ch = 0;
     int nd = 0, si, n = 0;
     int found[16]; int fn = 0, k;
-    if (!board || *(BYTE *)((char *)board + 0x874)) return;
+    if (!board) return;
+    /* PAUSE-GATE DIAG: one-shot per board when the 874 gate skips the loop
+     * (stuck-874 kills every post-native block while pre-native diags fire). */
+    { static int ll874B = 0;
+      if (board && ll874B != (int)board && !IsBadReadPtr(board, 0x900) &&
+          *(BYTE *)((char *)board + 0x874)) { ll874B = (int)board;
+        DebugLog("[up] LIFTLOOP paused-gated"); } }
+    if (*(BYTE *)((char *)board + 0x874)) return;
     ext = GetBoardExt(board);
     if (ext) {
         app = *(DWORD *)((char *)board + BOARD_APP_PTR);
