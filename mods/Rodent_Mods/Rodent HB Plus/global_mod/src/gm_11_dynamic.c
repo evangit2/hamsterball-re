@@ -508,6 +508,12 @@ static void Feature_LifterLoop(void *board)
     }
     if (!g_SoundPlay3D || !ext || !ch) return;
     llTick++;
+    /* NATIVE-ONLY TEST (v23): replica plays disabled entirely. If the hum
+     * returns, my 40-frame pulses were phase-colliding with native's own
+     * state-1 pulses (restart every few frames = near silence) and the
+     * replica gets deleted. If still silent, native's path is broken too
+     * (init gap) and the fix goes there. */
+    if (1) return;
     for (k = 0; k < fn; k++) {
         int o = found[k];
         /* Native state-1 rhythm (0x43D502: idiv 40, remainder!=0 skips):
