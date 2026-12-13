@@ -584,6 +584,24 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
         *(float *)((char *)ball + 0xC44) = dy;
         *(float *)((char *)ball + 0xC48) = dz;
         *(int *)((char *)ball + 0x808) = 0x32;
+        /* PROBE v13 (paddle-underside center-poof): log ball/center/dest.
+         * Rotation preserves |rel|, so dest~=center with a big rel means
+         * the matrix is still off; rel~=0 means the trigger volume fired
+         * with the ball already at the hub. Every 120th touch + always
+         * when rel > 300 (rim contact). */
+        { static int embc = 0;
+          float rlx = *(float *)((char *)ball + 0x164) - cx;
+          float rly = *(float *)((char *)ball + 0x168) - cy;
+          float rlz = *(float *)((char *)ball + 0x16C) - cz;
+          float rl2 = rlx*rlx + rly*rly + rlz*rlz;
+          embc++;
+          if ((embc % 120) == 0 || rl2 > 90000.0f) {
+              char elb[160]; int eln;
+              eln = wsprintfA(elb, "[diz] EMBED b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n",
+                  (int)*(float *)((char *)ball + 0x164), (int)*(float *)((char *)ball + 0x168), (int)*(float *)((char *)ball + 0x16C),
+                  (int)cx, (int)cy, (int)cz, (int)dx, (int)dy, (int)dz, (int)rl2);
+              wlog(elb, eln);
+          } }
         return; /* Dizzy returns early */
     }
 
