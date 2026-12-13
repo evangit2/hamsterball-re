@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5h-drawzero"
+#define FX_BUILD_TAG "v5i-regmat"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -593,6 +593,11 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define MESH_VT_DRAW      0x1C        /* slot7 = BeginFrame+delegate wrapper */
 #define MESH_VT_RENDER    0x18        /* slot6 = RenderFull 0x470150 (stable) */
 typedef void (__thiscall *mesh_draw6_t)(void* mesh, void* matrix); /* ret4 */
+#define REGMAT_ADDR       0x00453B40  /* thiscall(ctx,matrix) ret4: registers
+                                       draw matrix; wrapper calls it with
+                                       ([obj+4], [srcObj+0x2C]) before
+                                       RenderFull(obj, 0) */
+typedef void (__thiscall *regmat_t)(void* ctx, void* matrix);
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
 #define APP_TAR_TEX       0x3A0       /* boot-loaded star.png texture object */
 #define FX_NATIVE_MESH    -1          /* Mesh(NULL): use App+0x5A4, zero loader risk */
@@ -1145,9 +1150,10 @@ static void m3_clear(void) {
 /* -O2 miscompiles the dispatch below (call folded away, verified in .s);
  * pin this unit to -O1 where the slot read + fallback + call all emit. */
 __attribute__((optimize("O1")))
-static void m3_draw_one6(m3_t* b, void* mesh,
+static void m3_draw_one6(m3_t* b, void* mesh, void* ctx,
                          timer_init_t pInit, pose3_t pPoseA, pose3_t pPoseB,
-                         mesh_draw6_t pDraw6, timer_clean_t pClean) {
+                         regmat_t pReg, mesh_draw6_t pDraw6,
+                         timer_clean_t pClean) {
     int buf[32];
     void* timer = (void*)buf;
     int i;
@@ -1162,8 +1168,12 @@ static void m3_draw_one6(m3_t* b, void* mesh,
     if (tr) flogline("one6 poseA ok");
     pPoseB((void*)((char*)timer + 8), b->x, b->y + b->up, b->z);
     if (tr) flogline("one6 poseB ok");
-    /* v5h: native shape — wrapper passes b=0, matrix travels via reg call.
-     * If this is clean, v5i adds the 0x453B40 registration for placement. */
+    /* v5i: register composed matrix native-style, then RenderFull(obj,0). */
+    if (ctx && pReg) {
+        pReg(ctx, (void*)((char*)timer + 4));
+        if (tr) flogline("one6 reg ok");
+    } else if (tr) flogline("one6 reg skip");
+    /* v5h: native shape — wrapper passes b=0, matrix travels via reg call. */
     pDraw6(mesh, 0);
     if (tr) flogline("one6 draw0 ok");
     pClean(timer);
@@ -1179,6 +1189,7 @@ static void m3_draw_all(int app) {
     timer_init_t pInit;
     timer_clean_t pClean;
     pose3_t pPoseA, pPoseB;
+    regmat_t pReg;
     mesh_draw6_t pDraw6;
     void* mesh;
     int mvt;
@@ -1193,6 +1204,8 @@ static void m3_draw_all(int app) {
     pInit = (timer_init_t)TIMER_INIT_ADDR;
     pClean = (timer_clean_t)TIMER_CLEAN_ADDR;
     pPoseB = (pose3_t)GFX_POS_ADDR;
+    pReg = (regmat_t)REGMAT_ADDR;
+    if (!valid_ptr((int)pReg) || IsBadReadPtr((void*)pReg, 16)) pReg = 0;
     /* resolve scale-pose + draw from live vtables every frame */
     {
         int probe[32];
@@ -1234,7 +1247,16 @@ static void m3_draw_all(int app) {
         if (mvt == 0x4D9C48 && !pDraw6)
             pDraw6 = (mesh_draw6_t)0x00470150;
         if (!pDraw6) { nBadDraw++; continue; }
-        m3_draw_one6(b, mesh, pInit, pPoseA, pPoseB, pDraw6, pClean);
+        {
+            void* ctx = 0;
+            if (!IsBadReadPtr((void*)((char*)mesh + 4), 4)) {
+                void* c4 = *(void**)((char*)mesh + 4);
+                if (valid_ptr((int)c4) && !IsBadReadPtr(c4, 4))
+                    ctx = c4;
+            }
+            m3_draw_one6(b, mesh, ctx, pInit, pPoseA, pPoseB, pReg,
+                         pDraw6, pClean);
+        }
         drew++;
     }
     if (drew && !m3_drawnLog) {
