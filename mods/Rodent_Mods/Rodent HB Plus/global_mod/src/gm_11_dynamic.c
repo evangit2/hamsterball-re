@@ -544,7 +544,21 @@ static void Feature_LifterLoop(void *board)
         if (va && !IsBadReadPtr(va, 12)) { v0 = (int)va[0]; v1 = (int)va[1]; v2 = (int)va[2]; }
         wsprintfA(vb, "[up] VOICES t=%d chm=0x%X chc=0x%X va=0x%X v0=0x%X v1=0x%X v2=0x%X\r\n",
             (int)llTick, vm, vc, (unsigned)va, v0, v1, v2);
-        Gm_LogSkip(vb); } }
+        Gm_LogSkip(vb);
+        /* VOICE-GAIN CHAIN (v30): native voice gain (0x4595B0) =
+         * (double at v+8) x (int at [[v+4]+4]+12). Either link zeroed =
+         * voice plays silence without faulting (trajectory already proved
+         * the call completes). Log X=[v+4], Y=[X+4], F=[Y+12]. */
+        if (v0 && !IsBadReadPtr((void *)v0, 16)) {
+            DWORD X = *(DWORD *)(v0 + 4);
+            DWORD Y = 0, F = 0, g8lo = *(DWORD *)(v0 + 8), g8hi = *(DWORD *)(v0 + 12);
+            char vc2[192];
+            if (X && !IsBadReadPtr((void *)X, 8)) {
+                Y = *(DWORD *)(X + 4);
+                if (Y && !IsBadReadPtr((void *)Y, 16)) F = *(DWORD *)(Y + 12); }
+            wsprintfA(vc2, "[up] VCHAIN t=%d v0=0x%X X=0x%X Y=0x%X F=0x%X g8=%X%X\r\n",
+                (int)llTick, v0, X, Y, F, (unsigned)g8hi, (unsigned)g8lo);
+            Gm_LogSkip(vc2); } } }
     for (k = 0; k < fn; k++) {
         int o = found[k];
         /* Native state-1 rhythm (0x43D502: idiv 40, remainder!=0 skips):
