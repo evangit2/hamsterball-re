@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5i-regmat"
+#define FX_BUILD_TAG "v5j-regmat50"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -593,10 +593,14 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 #define MESH_VT_DRAW      0x1C        /* slot7 = BeginFrame+delegate wrapper */
 #define MESH_VT_RENDER    0x18        /* slot6 = RenderFull 0x470150 (stable) */
 typedef void (__thiscall *mesh_draw6_t)(void* mesh, void* matrix); /* ret4 */
-#define REGMAT_ADDR       0x00453B40  /* thiscall(ctx,matrix) ret4: registers
-                                       draw matrix; wrapper calls it with
-                                       ([obj+4], [srcObj+0x2C]) before
-                                       RenderFull(obj, 0) */
+#define REGMAT_ADDR       0x00453B50  /* thiscall(ctx,matrix) ret4: copies
+                                       64B [matrix+4] to [ctx+0x224];
+                                       ctx+0x154 = device. Wrapper calls it
+                                       with (gfx-ish [obj+4], [srcObj+0x2C])
+                                       before RenderFull(obj, 0).
+                                       NOTE: 0x453B40 is the PREVIOUS fn's
+                                       epilogue (pop/pop/ret4) — calling it
+                                       smashes the stack (v5i crash). */
 typedef void (__thiscall *regmat_t)(void* ctx, void* matrix);
 #define LOADER_VT_MESH    0x4C        /* mesh loader slot */
 #define APP_TAR_TEX       0x3A0       /* boot-loaded star.png texture object */
@@ -1248,11 +1252,14 @@ static void m3_draw_all(int app) {
             pDraw6 = (mesh_draw6_t)0x00470150;
         if (!pDraw6) { nBadDraw++; continue; }
         {
+            /* v5j: ctx = gfx object (regmat reads device at ctx+0x154 and
+             * stores matrix at ctx+0x224 — matches GFX_DEV_OFF layout). */
             void* ctx = 0;
-            if (!IsBadReadPtr((void*)((char*)mesh + 4), 4)) {
-                void* c4 = *(void**)((char*)mesh + 4);
-                if (valid_ptr((int)c4) && !IsBadReadPtr(c4, 4))
-                    ctx = c4;
+            if (!IsBadReadPtr((void*)(app + APP_GFX_OFF), 4)) {
+                void* gfx = *(void**)(app + APP_GFX_OFF);
+                if (valid_ptr((int)gfx)
+                    && !IsBadReadPtr((void*)((char*)gfx + GFX_DEV_OFF), 4))
+                    ctx = gfx;
             }
             m3_draw_one6(b, mesh, ctx, pInit, pPoseA, pPoseB, pReg,
                          pDraw6, pClean);
