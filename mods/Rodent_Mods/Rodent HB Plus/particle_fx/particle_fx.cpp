@@ -55,7 +55,7 @@
 
 #define FX_BB_MAX               128
 #define FX_BB_DEFAULT_LIFE      60.0f
-#define FX_BUILD_TAG "v5k-handmat"
+#define FX_BUILD_TAG "v5l-bellmesh"
 
 typedef void* (__cdecl *operator_new_t)(size_t size);
 typedef void (__thiscall *athena_append_t)(void* list, void* item);
@@ -1055,9 +1055,13 @@ static void* mesh_load_game(int app, const char* path) {
     if (!valid_ptr(vt) || IsBadReadPtr((void*)(vt + LOADER_VT_MESH), 4)) return 0;
     fn = (meshload_t)(*(int*)(vt + LOADER_VT_MESH));
     if (!fn || IsBadReadPtr((void*)fn, 16)) return 0;
-    fn((void*)obj, path, &out);
-    if (!out || IsBadReadPtr(out, 16)) return 0;
-    return out;
+    /* single call: harvest EAX too — some builds return mesh in EAX */
+    {
+        void* r = fn((void*)obj, path, &out);
+        if (out && !IsBadReadPtr(out, 16)) return out;
+        if (r && !IsBadReadPtr(r, 16)) return r;
+    }
+    return 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl ParticleFX_Mesh(const char* file) {

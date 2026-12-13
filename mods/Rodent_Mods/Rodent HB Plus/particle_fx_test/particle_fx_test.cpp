@@ -145,7 +145,13 @@ static void setup_board(int ball) {
     g_homeX = *(float*)(ball + BALL_POS_X);
     g_homeY = *(float*)(ball + BALL_POS_Y);
     g_homeZ = *(float*)(ball + BALL_POS_Z);
-    g_mid = pMesh(0);  /* native TarBubble object: zero loader risk */
+    g_mid = pMesh("Meshes\\Bell");  /* bright metal bell for visibility */
+    if (!g_mid) {
+        tlog("bell mesh failed, native fallback");
+        g_mid = pMesh(0);  /* native TarBubble object: zero loader risk */
+    } else {
+        tlog("bell mesh loaded");
+    }
     if (!g_mid) { tlog("test native mesh failed"); return; }
     /* [3] 2D Star.png emitter, fixed at start spot */
     for (i = 0; i < (int)sizeof(e); i++) ((char*)&e)[i] = 0;
@@ -162,7 +168,7 @@ static void setup_board(int ball) {
     e3.max = 12; e3.life = 90; e3.every = 6; e3.count = 1;
     e3.x = g_homeX; e3.y = g_homeY; e3.z = g_homeZ;
     e3.follow = ball;
-    e3.spread = 60.0f; e3.up = 30.0f; e3.size = 0.3f;
+    e3.spread = 60.0f; e3.up = 30.0f; e3.size = 0.25f;
     e3.vx = 0.0f; e3.vy = 0.5f; e3.vz = 0.0f; e3.grav = 0.02f;
     e3.mesh = g_mid;
     g_emit3d = pEmit3D(&e3);
