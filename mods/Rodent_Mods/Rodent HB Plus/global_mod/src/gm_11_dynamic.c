@@ -435,44 +435,49 @@ static void Feature_LifterLoop(void *board)
     void *ext;
     DWORD app, ch = 0;
     int nd = 0, si, n = 0;
+    int found[16]; int fn = 0, k;
     if (!board || *(BYTE *)((char *)board + 0x874)) return;
-    if (!g_SoundPlay3D) return;
     ext = GetBoardExt(board);
-    if (!ext) return;
-    app = *(DWORD *)((char *)board + BOARD_APP_PTR);
-    if (app && !IsBadReadPtr((void *)app, 0x500)) ch = *(DWORD *)((char *)app + APP_SOUNDFX_47C);
-    nd = Gm_DrawerCount(ext, 15);
-    if (nd > 64) nd = 64;
-    for (si = 1; si < nd; si++) {
-        void *sl = Gm_DynSlotPtr(ext, 15, si);
-        int o;
-        if (!sl || IsBadReadPtr(sl, 64)) continue;
-        o = ((int *)sl)[2];
-        if (!o || IsBadReadPtr((void *)o, 4) || *(int *)o != VTBL_Lifter) continue;
-        n++;
+    if (ext) {
+        app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+        if (app && !IsBadReadPtr((void *)app, 0x500)) ch = *(DWORD *)((char *)app + APP_SOUNDFX_47C);
+        nd = Gm_DrawerCount(ext, 15);
+        if (nd > 64) nd = 64;
+        for (si = 1; si < nd; si++) {
+            void *sl = Gm_DynSlotPtr(ext, 15, si);
+            int o;
+            if (!sl || IsBadReadPtr(sl, 64)) continue;
+            o = ((int *)sl)[2];
+            if (!o || IsBadReadPtr((void *)o, 4) || *(int *)o != VTBL_Lifter) continue;
+            n++;
+            if (fn < 16) found[fn++] = o;
+        }
+        /* idx-0 singleton in Lifter shape (same call, live pos from the obj). */
+        if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + 15 * 16), 16)) {
+            DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+            int o0 = (int)t0[15 * 4];
+            if (o0 && !IsBadReadPtr((void *)o0, 4) && *(int *)o0 == VTBL_Lifter) {
+                n++;
+                if (fn < 16) found[fn++] = o0;
+            }
+        }
+    }
+    /* Bail-reason diag: ALWAYS logs one-shot per board while unpaused, even
+     * when gated (old position logged only on the play path, so a silent
+     * gate left zero trace). ext/s3d/ch/n pin the dead link. */
+    if ((int)board != llBoard || (n > 0 && llLastN == 0)) {
+        char lb[128];
+        llBoard = (int)board; llLastN = n;
+        wsprintfA(lb, "[up] LIFTLOOP ext=%d s3d=%d ch=0x%X n=%d", ext ? 1 : 0, g_SoundPlay3D ? 1 : 0, (unsigned)ch, n);
+        DebugLog(lb);
+    }
+    if (!g_SoundPlay3D || !ext || !ch) return;
+    for (k = 0; k < fn; k++) {
+        int o = found[k];
         if (ch && !IsBadReadPtr((void *)o, 0x10E0))
             g_SoundPlay3D((void *)ch,
                 *(float *)((char *)o + 0x10D4),
                 *(float *)((char *)o + 0x10D8),
                 *(float *)((char *)o + 0x10DC), 0.25f);
-    }
-    /* idx-0 singleton in Lifter shape (same call, live pos from the obj). */
-    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + 15 * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        int o0 = (int)t0[15 * 4];
-        if (o0 && !IsBadReadPtr((void *)o0, 4) && *(int *)o0 == VTBL_Lifter) {
-            n++;
-            if (ch && !IsBadReadPtr((void *)o0, 0x10E0))
-                g_SoundPlay3D((void *)ch,
-                    *(float *)((char *)o0 + 0x10D4),
-                    *(float *)((char *)o0 + 0x10D8),
-                    *(float *)((char *)o0 + 0x10DC), 0.25f);
-        }
-    }
-    if ((int)board != llBoard || (n > 0 && llLastN == 0)) {
-        char lb[128];
-        llBoard = (int)board; llLastN = n;
-        wsprintfA(lb, "[up] LIFTLOOP ch=0x%X n=%d s3d=%d", (unsigned)ch, n, g_SoundPlay3D ? 1 : 0);
-        DebugLog(lb);
     }
 }

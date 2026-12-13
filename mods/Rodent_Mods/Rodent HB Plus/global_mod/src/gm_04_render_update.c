@@ -1110,6 +1110,15 @@ board_additive:
     DWORD features = extFeat; // Option B: pure S1-driven, no g_updateFeatures fallback
     if (!features) return;
 
+    /* UPDATE DIAG v1: one-shot per board — proves the update runs past the
+     * feat gate (a missing line with live drawers = slot-1 patch or pause). */
+    { static int uubDB = 0;
+      if (board && uubDB != (int)board) { uubDB = (int)board;
+        char ub[128];
+        wsprintfA(ub, "[update] board=0x%X feat=0x%X ext=0x%X\r\n",
+            (DWORD)board, features, (DWORD)GetBoardExt(board));
+        Gm_LogSkip(ub); } }
+
     static int featDbg = 0;
     /* Bridge animation (presence-routed: runs wherever S1Inventory found
      * drawbridge kinds — mirrors own them on every race now) */
