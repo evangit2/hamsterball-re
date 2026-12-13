@@ -71,7 +71,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v13\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v14\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2331,7 +2331,12 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             g_GfxScaleY(timerBuf, -5.0f);
                             {
                                 float rel[3] = { dx, dy, dz };
-                                g_MatrixTransformVec3(timerBuf, rel);
+                                /* Matrix rows live at timer+4, behind the vtable
+                                 * word: native passes timer+4 (0x40D5DB-40D5E5:
+                                 * 2nd push = S+0x18, timer at S+0x14).
+                                 * timerBuf+0 reads the vtable pointer as m00 =
+                                 * garbage transform = fling/center-poof. */
+                                g_MatrixTransformVec3((float *)(timerBuf + 4), rel);
                                 dx = rel[0]; dy = rel[1]; dz = rel[2];
                             }
                             dx += cx; dy += cy; dz += cz;
@@ -2342,6 +2347,24 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         *(float *)((char *)lb + 0xC44) = dy;
                         *(float *)((char *)lb + 0xC48) = dz;
                         *(int *)((char *)lb + 0x808) = 0x32;
+                        /* PROBE v14 (paddle-underside center-poof): log
+                         * ball/center/dest. Rotation preserves |rel|, so
+                         * dest~=center with a big rel = matrix still off;
+                         * rel~=0 = trigger fired with ball at the hub.
+                         * First 8 touches + every 120th + rel > 300. */
+                        { static int embc = 0;
+                          float rlx = *(float *)((char *)lb + 0x164) - cx;
+                          float rly = *(float *)((char *)lb + 0x168) - cy;
+                          float rlz = *(float *)((char *)lb + 0x16C) - cz;
+                          float rl2 = rlx*rlx + rly*rly + rlz*rlz;
+                          embc++;
+                          if (embc <= 8 || (embc % 120) == 0 || rl2 > 90000.0f) {
+                              char elb[160]; int eln;
+                              eln = wsprintfA(elb, "[diz] EMBED b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n",
+                                  (int)*(float *)((char *)lb + 0x164), (int)*(float *)((char *)lb + 0x168), (int)*(float *)((char *)lb + 0x16C),
+                                  (int)cx, (int)cy, (int)cz, (int)dx, (int)dy, (int)dz, (int)rl2);
+                              wlog(elb, eln);
+                          } }
                     }
                     { if (gm_throttle(2)) { char lb2[64]; int n2 = wsprintfA(lb2, "[diz] WHEELEMBED\r\n"); wlog(lb2, n2); } }
                 }
