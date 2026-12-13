@@ -820,10 +820,14 @@ void __fastcall UniversalBoardUpdate(void *board) {
     /* ENTRY DIAG v1: one-shot per board — maps entry 874 + ext state. */
     { static int ubEB = 0;
       if (board && ubEB != (int)board) { ubEB = (int)board;
-        char eb[128]; int e874 = -1; void *eex = GetBoardExt(board);
-        if (!IsBadReadPtr(board, 0x900)) e874 = *(BYTE *)((char *)board + 0x874);
-        wsprintfA(eb, "[update-entry] board=0x%X e874=%d ext=0x%X\r\n",
-            (DWORD)board, e874, (DWORD)eex);
+        char eb[160]; int e874 = -1; void *eex = GetBoardExt(board);
+        DWORD bapp = 0, gapp = 0;
+        if (!IsBadReadPtr(board, 0x900)) {
+          e874 = *(BYTE *)((char *)board + 0x874);
+          bapp = *(DWORD *)((char *)board + BOARD_APP_PTR); }
+        if (!IsBadReadPtr((void *)0x005341E0, 4)) gapp = *(DWORD *)0x005341E0;
+        wsprintfA(eb, "[update-entry] board=0x%X e874=%d ext=0x%X bapp=0x%X gapp=0x%X\r\n",
+            (DWORD)board, e874, (DWORD)eex, bapp, gapp);
         Gm_LogSkip(eb); } }
     /* Stale-pause clear (v1y pattern): restart-from-pause carries 0x874=1
      * onto the fresh board and the game never clears it. One-shot per
