@@ -110,7 +110,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
      * from the S1-driven create; behavior from presence-gated features.
      * Content identity is file data (Step 0 stamp), never a code path. */
     DebugLog("Calling Board_ctor (generic path, all contents)...");
-    g_BoardCtor(mem, app);
+    if (g_BoardCtor) g_BoardCtor(mem, app);
     DebugLog("Board_ctor done");
 
     /* Ext heap: fresh lifecycle per construction. Drop any stale entry for
@@ -222,7 +222,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
 
     /* Step 6: LoadRaceData(mem, raceName) */
     DebugLog("Calling LoadRaceData...");
-    g_LoadRaceData(mem, ld->raceData);
+    if (g_LoadRaceData) g_LoadRaceData(mem, ld->raceData);
     DebugLog("LoadRaceData done");
 
     /* Step 7: Set music name */
@@ -268,7 +268,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
         for (ai = 0; ai < 8 && ld->athenaListOffsets[ai]; ai++) {
             DWORD off = ld->athenaListOffsets[ai];
             void *dst = (off >= 0x6500) ? (void *)((char *)ext + off) : (void *)((char *)mem + off);
-            g_AthenaListInit(dst, 0);
+            if (g_AthenaListInit) g_AthenaListInit(dst, 0);
         }
     }
     DebugLog("Step 9a (AthenaList_Init) done");
@@ -322,7 +322,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
             DWORD off = ld->assignTexOffsets[ti];
             DWORD meshPtr = (off >= 0x6500) ? *(DWORD *)((char *)ext + off) : *(DWORD *)((char *)mem + off);
             if (meshPtr && !IsBadReadPtr((void *)meshPtr, 4)) {
-                g_LevelAssignTexScales(mem, (void *)meshPtr);
+                if (g_LevelAssignTexScales) g_LevelAssignTexScales(mem, (void *)meshPtr);
             }
         }
     }

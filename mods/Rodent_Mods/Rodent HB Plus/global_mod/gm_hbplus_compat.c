@@ -32,9 +32,12 @@ int gm_strncmp(const char *a, const char *b, unsigned n)
 
 int gm_atoi(const char *s)
 {
-    int v = 0;
+    int v = 0, neg = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { neg = 1; s++; }
+    else if (*s == '+') s++;
     while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
-    return v;
+    return neg ? -v : v;
 }
 
 /* Tiny sprintf: %d %i %u %x %X %p %c %s with width skip + .precision

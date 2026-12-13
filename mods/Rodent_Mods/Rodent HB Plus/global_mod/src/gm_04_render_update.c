@@ -360,7 +360,7 @@ void UniversalRenderImpl(void *board, int unk) {
         char timerBuf[68];
         if (g_TimerInit && g_TimerCleanup && g_GfxScaleZ && g_GfxScaleX &&
             g_GfxSetPosition && g_WaveSin && g_Matrix44Zero) {
-            g_TimerInit(timerBuf);
+            if (g_TimerInit) g_TimerInit(timerBuf);
             void *rotM = (void *)(timerBuf + 4);   /* rotation/draw matrix */
             void *wavC = (void *)(timerBuf + 8);   /* wave component */
             void *posC = (void *)(timerBuf + 12);  /* scale/pos component */
@@ -427,7 +427,7 @@ void UniversalRenderImpl(void *board, int unk) {
                 }
                 if (pgfx && g_GraphicsSetCullMode2) g_GraphicsSetCullMode2(pgfx, 1, 1);
             }
-            g_TimerCleanup(timerBuf);
+            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
     }
 
@@ -452,7 +452,7 @@ void UniversalRenderImpl(void *board, int unk) {
                       float jaw = w[10], liftY = w[14];
                       float px = w[3], py = w[4] - adj, pz = w[5];
                       char tbd[68];
-                      g_TimerInit(tbd);
+                      if (g_TimerInit) g_TimerInit(tbd);
                       { void *rotM = (void *)(tbd + 4);
                         void *wavC = (void *)(tbd + 8);
                         void *posC = (void *)(tbd + 12);
@@ -478,7 +478,7 @@ void UniversalRenderImpl(void *board, int unk) {
                                 cr((void *)cmesh, tbd, 0);
                             }
                         }
-                        g_Matrix44Zero((int *)tbd);
+                        if (g_Matrix44Zero) g_Matrix44Zero((int *)tbd);
                         if (scFn) scFn(tbd, 1.15f, 1.15f, 1.15f);
                         if (g_GfxScaleZ) g_GfxScaleZ(tbd, -jaw);
                         if (g_GfxScaleX) g_GfxScaleX(tbd, 180.0f);
@@ -710,15 +710,15 @@ void UniversalRenderImpl(void *board, int unk) {
 { int zi; for (zi = 0; zi < 68; zi++) timerBuf[zi] = 0; }
 
 if (!g_TimerInit || !g_TimerCleanup) break;
-                            g_TimerInit(timerBuf);
+                            if (g_TimerInit) g_TimerInit(timerBuf);
                             tVtbl = *(DWORD **)timerBuf;
                             if (!tVtbl || IsBadReadPtr(tVtbl, 12)) {
-                                                        g_TimerCleanup(timerBuf);
+                                                        if (g_TimerCleanup) g_TimerCleanup(timerBuf);
                                 continue;
                             }
                             fnPose = (void *)tVtbl[2];
                             if (!fnPose) {
-                                g_TimerCleanup(timerBuf);
+                                if (g_TimerCleanup) g_TimerCleanup(timerBuf);
                                 continue;
                             }
                             __asm__ volatile (
@@ -752,7 +752,7 @@ if (!g_TimerInit || !g_TimerCleanup) break;
                                 : : [t] "r" (timerBuf), [m] "r" (pmesh),
                                     [f] "r" (fnRender)
                                 : "eax", "ecx", "edx", "memory");
-                            g_TimerCleanup(timerBuf);
+                            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
                         }
                     }
                 }
@@ -906,7 +906,7 @@ void __fastcall UniversalBoardUpdate(void *board) {
     /* Pause gate: native freezes on board+0x874 (ESC); the base sim must
      * freeze too (feature blocks + proximity drivers already gate). */
     if (!IsBadReadPtr((void *)board, 0x900) && *(BYTE *)((char *)board + 0x874)) return;
-    g_SceneUpdate(board);
+    if (g_SceneUpdate) g_SceneUpdate(board);
 
 board_additive:
     /* E:BRANCH(B) proximity driver — boards whose dispatcher touches

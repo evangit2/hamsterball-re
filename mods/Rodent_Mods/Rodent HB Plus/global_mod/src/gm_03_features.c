@@ -44,7 +44,7 @@ static void InitBridge(void *board) {
 
     /* Step 3: TipperVisual_Attach */
     if (renderObj && meshWorld) {
-        g_TipperVisualAttach(renderObj, meshWorld);
+        if (g_TipperVisualAttach) g_TipperVisualAttach(renderObj, meshWorld);
     }
 
     /* Steps 4-6: Bridge config values — unified in ext */
@@ -101,7 +101,7 @@ static void Feature_BridgeAnimation(void *board, int level) {
                      * then call with (x, y, z) at stack top — full pivot, no
                      * radius. Passing (y, z, 0.5) marked the wrong balls. */
                     float pivot[3]; g_Vec3CopyUpd(pivot, pivotX);
-                    g_SceneForEachBallSetVelocity(board, pivot[0], pivot[1], pivot[2]);
+                    if (g_SceneForEachBallSetVelocity) g_SceneForEachBallSetVelocity(board, pivot[0], pivot[1], pivot[2]);
                 }
             }
         } break;
@@ -186,7 +186,7 @@ static void Feature_BridgeAnimation(void *board, int level) {
         if (gfx) {
         char timerBuf[256];
         { int zi; for (zi = 0; zi < 256; zi++) timerBuf[zi] = 0; }
-        g_TimerInit(timerBuf);
+        if (g_TimerInit) g_TimerInit(timerBuf);
         /* Axis flag (binary-verified, Intermediate deck update): the dword
          * at timer+0xC0 selects the rotation axis for 0x457CC0. Native sets
          * 0 for the rider-carry call (0x41CF20, -0.5 deg) and 1 for the deck
@@ -194,8 +194,8 @@ static void Feature_BridgeAnimation(void *board, int level) {
          * deck posed with the carry axis — spinning like a windmill
          * instead of pitching on its hinge. */
         *(int *)(timerBuf + 0xC0) = 1;
-        g_GfxScaleZ(timerBuf, -*anglePtr);
-        g_GfxSetPosition(timerBuf, *pivotX, *pivotY, *pivotZ);
+        if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, -*anglePtr);
+        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, *pivotX, *pivotY, *pivotZ);
         DWORD *renderVtbl = *(DWORD **)renderObj;
         if (renderVtbl) {
             void (__fastcall *fn58)(DWORD, DWORD) = (void (__fastcall *)(DWORD, DWORD))renderVtbl[0x16];
@@ -203,7 +203,7 @@ static void Feature_BridgeAnimation(void *board, int level) {
             if (fn58) fn58((DWORD)renderObj, (DWORD)renderVtbl);
             if (fn54) fn54((DWORD)renderObj, timerBuf);
         }
-        g_TimerCleanup(timerBuf);
+        if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
     }
     /* Board mirror: native keeps angle/state/counter at board+0x4380/84/88
@@ -369,10 +369,10 @@ static void Feature_TipperVisual(void *board, int level) {
         float yaw = *(float *)(obj + 0x10E8);
         char timerBuf[256];
         { int zi; for (zi = 0; zi < 256; zi++) timerBuf[zi] = 0; }
-        g_TimerInit(timerBuf);
-        g_GfxScaleZ(timerBuf, 0.0f);
-        g_GfxScaleX(timerBuf, 360.0f - yaw);
-        g_GfxSetPosition(timerBuf, px, py, pz);
+        if (g_TimerInit) g_TimerInit(timerBuf);
+        if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, 0.0f);
+        if (g_GfxScaleX) g_GfxScaleX(timerBuf, 360.0f - yaw);
+        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, px, py, pz);
         {
             DWORD *ovt = *(DWORD **)obj;
             if (ovt && !IsBadReadPtr((void *)ovt, 0x160)) {
@@ -382,7 +382,7 @@ static void Feature_TipperVisual(void *board, int level) {
                 if (fn54) fn54(obj, timerBuf);
             }
         }
-        g_TimerCleanup(timerBuf);
+        if (g_TimerCleanup) g_TimerCleanup(timerBuf);
     }
 #endif
 }
@@ -481,8 +481,8 @@ static void Feature_SwirlZones(void *board, int level) {
                     void *tar = g_operatorNew(0x1C);
                     if (tar) {
                         if (swirlDbg < 3) DebugLog("  [swirl] step1: calling CreateTarBubble");
-                        g_CreateTarBubble(tar, app, (int)((char *)ext + tarListOfs));
-                        g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)tar);
+                        if (g_CreateTarBubble) g_CreateTarBubble(tar, app, (int)((char *)ext + tarListOfs));
+                        if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)tar);
                         if (swirlDbg < 3) DebugLog("  [swirl] step1: CreateTarBubble done");
                     }
                 }
@@ -683,7 +683,7 @@ static void Feature_SwirlZones(void *board, int level) {
                             rz + *(float *)(ballIdx + BALL_POS_X_OFS),
                             *(DWORD *)(ballIdx + 0x2D0),
                             rx + *(float *)(ballIdx + BALL_POS_Z_OFS));
-                        g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)splash);
+                        if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)splash);
                     }
                 }
             }
@@ -710,7 +710,7 @@ static void Feature_SwirlZones(void *board, int level) {
         void *gfx = *(void **)(app + 0x174);
         if (gfx) {
         char timerBuf[68];
-        g_TimerInit(timerBuf);
+        if (g_TimerInit) g_TimerInit(timerBuf);
 
         /* Primary swirl mesh rotation — compose into timerBuf (drawn below),
          * never the persistent gfx object (same class as bridge/windmill). */
@@ -721,7 +721,7 @@ static void Feature_SwirlZones(void *board, int level) {
         float angle1 = *pAngW - 0.5f;
         *(float*)((char*)ext + OFF_SWIRL_SPEED)=0.5f; *pAngW=angle1;
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling Matrix44Zero");
-        g_Matrix44Zero((int *)timerBuf);
+        if (g_Matrix44Zero) g_Matrix44Zero((int *)timerBuf);
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxScaleY");
         {
             float rx = *(float*)((char*)ext + OFF_WATER_ROT_X);
@@ -734,7 +734,7 @@ static void Feature_SwirlZones(void *board, int level) {
             } else g_GfxScaleY(timerBuf, angle1);
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxSetPosition");
-        g_GfxSetPosition(timerBuf, *(float*)((char*)ext + OFF_WHEEL_EMBED_X), *(float*)((char*)ext + OFF_WHEEL_EMBED_Y), *(float*)((char*)ext + OFF_WHEEL_EMBED_Z));
+        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, *(float*)((char*)ext + OFF_WHEEL_EMBED_X), *(float*)((char*)ext + OFF_WHEEL_EMBED_Y), *(float*)((char*)ext + OFF_WHEEL_EMBED_Z));
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: Gfx calls done, calling render");
         // Re-enabled after ext-heap fix — heap overflow was corrupting spatial tree at +0x18
         {
@@ -768,7 +768,7 @@ static void Feature_SwirlZones(void *board, int level) {
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3a done");
 
-        g_TimerCleanup(timerBuf);
+        if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
         DebugLog("  [swirl] step3a done (full)");
         /* Global Mod multi-wheel: drawers #1+ spin at their own S1 positions
@@ -798,14 +798,14 @@ static void Feature_SwirlZones(void *board, int level) {
                         ((float *)slot)[10] = ang;
                         px = ((float *)slot)[3]; py = ((float *)slot)[4]; pz = ((float *)slot)[5];
                         brx = ((float *)slot)[6]; bry = ((float *)slot)[7]; brz = ((float *)slot)[8];
-                        g_TimerInit(mtimer);
-                        g_Matrix44Zero((int *)mtimer);
+                        if (g_TimerInit) g_TimerInit(mtimer);
+                        if (g_Matrix44Zero) g_Matrix44Zero((int *)mtimer);
                         if (brx!=0 || bry!=0 || brz!=0) {
                             if (bry!=0) g_GfxScaleY(mtimer, ang * bry); else g_GfxScaleY(mtimer, ang);
                             if (brx!=0) g_GfxScaleX(mtimer, ang * brx);
                             if (brz!=0) g_GfxScaleZ(mtimer, ang * brz);
                         } else g_GfxScaleY(mtimer, ang);
-                        g_GfxSetPosition(mtimer, px, py, pz);
+                        if (g_GfxSetPosition) g_GfxSetPosition(mtimer, px, py, pz);
                         if (sharedMesh && !IsBadReadPtr((void*)sharedMesh, 4)) {
                             DWORD *vt = *(DWORD**)sharedMesh;
                             if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -815,7 +815,7 @@ static void Feature_SwirlZones(void *board, int level) {
                                 if (f15) f15(sharedMesh, mtimer);
                             }
                         }
-                        g_TimerCleanup(mtimer);
+                        if (g_TimerCleanup) g_TimerCleanup(mtimer);
                     }
                     { char mdbg[96]; wsprintfA(mdbg, "  [swirl] multi-wheel drawers=%d done", nw-1); DebugLog(mdbg); }
                 }
@@ -830,16 +830,16 @@ static void Feature_SwirlZones(void *board, int level) {
         if (gfx) {
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: secondary mesh rotation");
         char timerBuf[68];
-        g_TimerInit(timerBuf);
+        if (g_TimerInit) g_TimerInit(timerBuf);
 
         float swirlSpeed = (*(int *)(app + APP_DIFFICULTY) == 0) ? 0.25f : 0.5f;
         /* Angle lives in ext on every board (native slots retired). */
         float *pAngS = (float *)((char *)ext + OFF_SWIRL_ANGLE2);
         *pAngS = *pAngS + swirlSpeed;
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling Matrix44Zero");
-        g_Matrix44Zero((int *)timerBuf);
+        if (g_Matrix44Zero) g_Matrix44Zero((int *)timerBuf);
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxScaleX");
-        g_GfxScaleX(timerBuf, *pAngS);
+        if (g_GfxScaleX) g_GfxScaleX(timerBuf, *pAngS);
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxSetPosition");
         g_GfxSetPosition(timerBuf,
             *(float *)((char *)ext + OFF_SWIRL_POS_X),
@@ -862,7 +862,7 @@ static void Feature_SwirlZones(void *board, int level) {
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3b done");
 
-        g_TimerCleanup(timerBuf);
+        if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3b done");
         /* Global Mod: secondary-swirl drawers #1+ (own pos + angle each). */
@@ -881,10 +881,10 @@ static void Feature_SwirlZones(void *board, int level) {
                         if (!slot) continue;
                         w = (float *)slot;
                         w[10] += sspd;
-                        g_TimerInit(st);
-                        g_Matrix44Zero((int *)st);
-                        g_GfxScaleX(st, w[10]);
-                        g_GfxSetPosition(st, w[3], w[4], w[5]);
+                        if (g_TimerInit) g_TimerInit(st);
+                        if (g_Matrix44Zero) g_Matrix44Zero((int *)st);
+                        if (g_GfxScaleX) g_GfxScaleX(st, w[10]);
+                        if (g_GfxSetPosition) g_GfxSetPosition(st, w[3], w[4], w[5]);
                         if (sDraw && !IsBadReadPtr((void*)sDraw, 4)) {
                             DWORD *vt = *(DWORD**)sDraw;
                             if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -894,7 +894,7 @@ static void Feature_SwirlZones(void *board, int level) {
                                 if (f15) f15(sDraw, st);
                             }
                         }
-                        g_TimerCleanup(st);
+                        if (g_TimerCleanup) g_TimerCleanup(st);
                     }
                     if (swirlDbg < 3) DebugLog("  [swirl] step3b-multi done");
                 }
@@ -1075,9 +1075,9 @@ static void Gm_WindmillDrawer(void *board, void *ext, DWORD app, void *slot, DWO
         void *gfx = *(void **)(app + 0x174);
         if (gfx && !IsBadReadPtr(gfx, 4)) {
             char tb[68];
-            g_TimerInit(tb);
-            g_GfxScaleY(tb, w[10]);
-            g_GfxSetPosition(tb, w[3], w[4], w[5]);
+            if (g_TimerInit) g_TimerInit(tb);
+            if (g_GfxScaleY) g_GfxScaleY(tb, w[10]);
+            if (g_GfxSetPosition) g_GfxSetPosition(tb, w[3], w[4], w[5]);
             if (renderObj && !IsBadReadPtr((void*)renderObj, 4)) {
                 DWORD *vt = *(DWORD **)renderObj;
                 if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -1087,7 +1087,7 @@ static void Gm_WindmillDrawer(void *board, void *ext, DWORD app, void *slot, DWO
                     if (f54) f54(renderObj, tb);
                 }
             }
-            g_TimerCleanup(tb);
+            if (g_TimerCleanup) g_TimerCleanup(tb);
         }
     }
     { int st = (int)w[12];
@@ -1306,8 +1306,8 @@ static void Feature_Windmill(void *board, int level) {
             { void *ext5 = GetBoardExt(board);
               if (ext5) *(float *)((char *)ext5 + UNI_CHOMP_TIMER) += 3.0f; }
             char timerBuf[68];
-            g_TimerInit(timerBuf);
-            g_GfxScaleY(timerBuf, *extAng);
+            if (g_TimerInit) g_TimerInit(timerBuf);
+            if (g_GfxScaleY) g_GfxScaleY(timerBuf, *extAng);
             g_GfxSetPosition(timerBuf,
                 *(float *)((char *)ext5 + UNI_WINDMILL_X),
                 *(float *)((char *)ext5 + UNI_WINDMILL_Y),
@@ -1319,7 +1319,7 @@ static void Feature_Windmill(void *board, int level) {
                 if (fn58) fn58(wmr, (DWORD)vt);
                 if (fn54) fn54(wmr, timerBuf);
             }
-            g_TimerCleanup(timerBuf);
+            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
         /* Native 0x41E760 falls through to the chomper states. Presence-
          * gated: only drive them when a chomper was actually built. */
@@ -1461,7 +1461,7 @@ static void Feature_BadBallSpawner(void *board, int level) {
     DWORD physObj = bb[0x69];
     if (physObj && g_BallSetVec3AtOffset) {
         float velVec[3] = { dirX, 12.0f, dirZ };
-        g_BallSetVec3AtOffset((void *)physObj, velVec);
+        if (g_BallSetVec3AtOffset) g_BallSetVec3AtOffset((void *)physObj, velVec);
         /* Call vtable[0x4] on the physics object */
         DWORD *vtbl = *(DWORD **)physObj;
         if (vtbl) {

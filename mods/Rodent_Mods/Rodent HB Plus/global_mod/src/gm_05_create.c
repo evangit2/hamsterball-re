@@ -181,7 +181,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                         memcpy(&meshBits, &seMesh, 4);
                         void *sobj = g_SecretCtor(seMem, (int)board, x, y, z, meshBits);
                         if (sobj) {
-                            g_AthenaListAppend((void*)((char*)board + 0xCD4), (int)sobj);
+                            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0xCD4), (int)sobj);
                             if (meshWorld && !IsBadReadPtr((void*)meshWorld, 0x500)) {
                                 DWORD mdb = *(DWORD *)((char *)meshWorld + 0x480);
                                 if (mdb && !IsBadReadPtr((void*)mdb, 0x30))
@@ -190,7 +190,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                             DWORD b8b0 = *(DWORD *)((char *)board + 0x8B0);
                             if (b8b0 && !IsBadReadPtr((void*)b8b0, 0x30))
                                 g_AthenaListAppend((void*)(b8b0 + 0x18), ((DWORD*)sobj)[0x438]);
-                            g_AthenaListAppend((void*)((char*)board + 0x2578), (int)sobj);
+                            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)sobj);
                         }
                     }
                 }
@@ -265,14 +265,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 }
                 void *vis = g_TipperVisualCtor(vmem, visSrc);
                 o[0x435] = (DWORD)vis;
-                g_TipperVisualAttach(vis, (void*)obj);
+                if (g_TipperVisualAttach) g_TipperVisualAttach(vis, (void*)obj);
                 /* ENGINE REGISTRATION PULLED (tip18): appending vis to
                  * board+0x8B0+0x18 lets the base render draw it, but the vis
                  * as built (trees cloned from the minimal Level3-Tipper)
                  * crashes the engine renderer. Do NOT re-enable without a
                  * drawable vis. */
             }
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Store pose for the mesh draw (no 0x2578 walk at draw time). */
             if (ext) {
                 int pn = *(int *)((char *)ext + UNI_TIPPER_POSE_N);
@@ -397,10 +397,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 }
                 if (!slotLive) {
                     if (!(GetBoardFeat(board) & FEAT_GLUEBIE_LIST) && g_AthenaListInit && BoardHasOffset(board, 0x4378, 4)) {
-                        g_AthenaListInit((void*)((char*)board + 0x4378), 0);
+                        if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4378), 0);
                         OrBoardFeat(board, FEAT_GLUEBIE_LIST);
                     }
-                    g_AthenaListAppend((void*)((char*)board + 0x4378), (int)obj);
+                    if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x4378), (int)obj);
                 }
             }
             /* Gluebie-only boards (custom levels with GLUEBIE but no
@@ -458,17 +458,17 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * No suffix = native behavior untouched. */
             { long pct = atol(name + 8); if (pct > 0 && pct <= 1000) CatapultSetPower(obj, (int)pct); }
             int listOff = UNI_CATAPULT_LIST;
-            g_AthenaListAppend((void*)((char*)ext + listOff), (int)obj);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + listOff), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Tower 2nd-lists (0x43B8/0x47D0/0x4BE8/0x5000): init once at the
              * first family S1 build (catapult/mace/drawbridge/trapdoor are
              * the only appenders) — the S1 under construction is the
              * presence proof, no content ID. */
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
-                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
-                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x5000), 0);
                 OrBoardFeat(board, FEAT_TOWER_LISTS);
             }
             g_AthenaListAppend((void*)((char*)board + 0x43B8), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
@@ -516,12 +516,12 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             else obj = g_MaceCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
-                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
-                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x5000), 0);
                 OrBoardFeat(board, FEAT_TOWER_LISTS);
             }
             g_AthenaListAppend((void*)((char*)board + 0x5000), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
@@ -566,18 +566,18 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             obj = g_GlassLevelCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
-                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
-                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x5000), 0);
                 OrBoardFeat(board, FEAT_TOWER_LISTS);
             }
             /* Native 2nd list: required by the update loop (empty list =
              * update crash). Setup kill earlier was the garbage mesh, not this. */
             g_AthenaListAppend((void*)((char*)board + 0x4BE8), (int)obj);
-            g_AthenaListAppend((void*)((char*)ext + UNI_DRAWBRIDGE_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + UNI_DRAWBRIDGE_LIST), (int)obj);
             renderOut = o[0x435];
         }
         if (ext) { int ddi = Gm_CreateSlot(board, ext, 6, x, y, z, x2, y2, z2, obj, name);
@@ -618,7 +618,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10D0);
         if (mem) {
             void *render = g_LevelRenderCtor(mem, (void*)mesh);
-            g_TipperVisualAttach(render, (void*)mesh);
+            if (g_TipperVisualAttach) g_TipperVisualAttach(render, (void*)mesh);
             renderOut = (int)render;
             /* Store render obj in dedicated render offset for REND_WINDMILL */
             *(DWORD *)((char *)ext + REND_TOWER_WINDMILL) = (DWORD)render;
@@ -653,19 +653,19 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             obj = g_TrapdoorCtor(mem, (int)board);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x438], &x, 4); memcpy(&o[0x439], &y, 4); memcpy(&o[0x43A], &z, 4);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
-                g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
-                g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
-                g_AthenaListInit((void*)((char*)board + 0x5000), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x47D0), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4BE8), 0);
+                if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x5000), 0);
                 OrBoardFeat(board, FEAT_TOWER_LISTS);
             }
             g_AthenaListAppend((void*)((char*)board + 0x47D0), (int)obj); /* native 2nd list (inited Step 9a-extra3) */
             g_AthenaListAppend((void*)((char*)ext + UNI_TRAPDOOR_LIST), (int)obj);
             renderOut = o[0x435];
-            g_AthenaListAppend((void*)((char*)board + UNI_TRAPDOOR_MESH_LIST), o[0x436]);
-            g_AthenaListAppend((void*)((char*)board + UNI_TRAPDOOR_RENDER_LIST), o[0x437]);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_TRAPDOOR_MESH_LIST), o[0x436]);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_TRAPDOOR_RENDER_LIST), o[0x437]);
             if (meshWorld) {
                 int mw = *(int *)(meshWorld + 0x480);
                 if (mw) g_AthenaListAppend((void*)(mw + 0x1C), o[0x436]);
@@ -731,7 +731,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         if (mem) {
             int stands = (int)(DWORD)g_StandsCtor(mem, (int)(DWORD)meshPtr);
             char timerBuf[68];
-            g_TimerInit(timerBuf);
+            if (g_TimerInit) g_TimerInit(timerBuf);
             /* Copy position from S1 data to stack struct (matching original) */
             float pos[3];
             pos[0] = x; pos[1] = y; pos[2] = z;
@@ -752,12 +752,12 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             void *rmem = g_operatorNew(0x10D0);
             if (rmem) {
                 void *render = g_LevelRenderCtor(rmem, (void*)stands);
-                g_TipperVisualAttach(render, (void*)stands);
+                if (g_TipperVisualAttach) g_TipperVisualAttach(render, (void*)stands);
                 obj = (void*)stands;
                 renderOut = (int)render;
                 *(DWORD *)((char *)ext + REND_TOWER_TURRET) = (DWORD)render;
             }
-            g_TimerCleanup(timerBuf);
+            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }
         if (ext) Gm_CreateSlot(board, ext, 10, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -771,7 +771,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1200);
         if (mem) {
             obj = g_BonkCtor(mem, (int)board, x, y, z);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Single canonical bonk slot: board+0x540C (native Master
              * create fills it unconditionally at 0x4123C7; Expert's 0x436C
              * copy was the per-race duplicate — removed, all readers use
@@ -800,7 +800,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1188);
         if (mem) {
             obj = g_FanCtor(mem, (int)board, x, y, z, fparam);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (strstr(name, "SLOW")) ((DWORD*)obj)[0x43B] = 1;
             if (strstr(name, "SUPER")) *(char*)((char*)obj + 0x10ED) = 1;
             if (strstr(name, "UP") && g_SoundInitChannels) g_SoundInitChannels(obj, 1);
@@ -816,7 +816,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x111C);
         if (mem) {
             obj = g_SawBladeCtor(mem, (int)board, x, y, z);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw obj in board+0x4370 ("1") / +0x4374 ("2")
              * (Expert slot33 0x40E487/0x40E4A8) - the saw update reads its slot. */
             if (strstr(name, "1")) { g_SawBladeSetVariant(obj, 1); *(void **)((char *)ext + UNI_SAWBLADE1_OBJ) = obj; if (g_enableExpertMirrors) *(void **)((char *)board + 0x4370) = obj; }
@@ -843,7 +843,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             if (mem) {
                 void* robj = g_LevelRenderCtor(mem, brMesh);
                 if (robj) {
-                    g_TipperVisualAttach(robj, brMesh);
+                    if (g_TipperVisualAttach) g_TipperVisualAttach(robj, brMesh);
                     *(void**)((char*)ext + UNI_SAW1_OBJ) = robj;
                 }
             }
@@ -902,7 +902,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 if (mem) {
                     void* robj = g_LevelRenderCtor(mem, brMesh2);
                     if (robj) {
-                        g_TipperVisualAttach(robj, brMesh2);
+                        if (g_TipperVisualAttach) g_TipperVisualAttach(robj, brMesh2);
                         *(void**)((char*)ext + UNI_SAW1_OBJ) = robj;
                     }
                 }
@@ -941,7 +941,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             if (mem) {
                 void* robj = g_LevelRenderCtor(mem, brMesh);
                 if (robj) {
-                    g_TipperVisualAttach(robj, brMesh);
+                    if (g_TipperVisualAttach) g_TipperVisualAttach(robj, brMesh);
                     *(void**)((char*)ext + UNI_SAW1_OBJ) = robj;
                 }
             }
@@ -1010,7 +1010,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1100);
         if (mem) {
             obj = g_JudgeLevelCtor(mem, (int)board, x, y, z);
-            g_AthenaListAppend((void*)((char*)ext + UNI_JUDGE_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + UNI_JUDGE_LIST), (int)obj);
             /* Native appends judges to board+0x4BBC (the live judge list,
              * walked by native scene code). Mirror it — ext-only judges
              * are never driven. */
@@ -1021,16 +1021,16 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                  * else JUDGE appends to an uninit list (heap corruption). */
                 if (g_AthenaListInit) {
                     if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
-                        g_AthenaListInit((void*)((char*)board + 0x4380), 0);
-                        g_AthenaListInit((void*)((char*)board + 0x4798), 0);
+                        if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4380), 0);
+                        if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4798), 0);
                         OrBoardFeat(board, FEAT_EXPERT_LISTS);
                     }
                     if (!(GetBoardFeat(board) & FEAT_EXPERT_JUDGE)) {
-                        g_AthenaListInit((void*)((char*)board + 0x4BBC), 0);
+                        if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x4BBC), 0);
                         OrBoardFeat(board, FEAT_EXPERT_JUDGE);
                     }
                 }
-                g_AthenaListAppend((void*)((char*)board + 0x4BBC), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x4BBC), (int)obj);
                 /* Native parity: the judge ctor (0x43A150) leaves obj+0x10F4=1
                  * (down/hidden); the E:ALERTJUDGES plane-time Judge_Reset
                  * (0x434C40) sets 0 (up). Do NOT stomp it here — zeroing it
@@ -1082,7 +1082,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             /* Native stores the bell at board+0x4FD4. Expert slot-1 mirrors
              * stay off until the shared-code occupant issue is root-caused. */
             if (g_enableExpertMirrors && BoardHasOffset(board, 0x4FD4, 4)) *(void **)((char *)board + 0x4FD4) = obj;
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
         }
         if (ext) Gm_CreateSlot(board, ext, 12, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -1098,7 +1098,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10FC);
         if (mem) {
             obj = g_OddLifterCtor(mem, (int)board, x, y, z);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native Odd create stores the lifter at board+0x436C (read by
              * E:DROPLIFT 0x435170). Mirror it (preload-gap pattern). */
             if (BoardHasOffset(board, 0x436C, 4)) *(void **)((char *)board + 0x436C) = obj;
@@ -1133,7 +1133,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10F4);
         if (mem) {
             obj = g_LifterCtor(mem, (int)board, x, y, z, meshVal, num);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* NO dual-append to board+0x436C: native Up create appends
              * lifters ONLY to 0x2578 — the 0x436C list stays empty natively.
              * Up RaceState (0x420660) calls vtable[0] (deleting dtor
@@ -1163,7 +1163,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1508);
         if (mem) {
             obj = g_RotatorImpossibleCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
         }
         if (ext) Gm_CreateSlot(board, ext, 11, x, y, z, x2, y2, z2, obj, name);
@@ -1183,7 +1183,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1110);
         if (mem) {
             obj = g_SawCtor(mem, (int)board, x, y, z, meshVal, pathObj);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw at board+0x4380 (read by E:BRANCH).
              * Mirror it (preload-gap pattern). */
             if (BoardHasOffset(board, 0x4380, 4)) *(void **)((char *)board + 0x4380) = obj;
@@ -1204,7 +1204,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1118);
         if (mem) {
             obj = g_Saw2Ctor(mem, (int)board, x, y, z, meshVal, pathObj);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores saw2 at board+0x4384 (read by E:ALERTSAW2). */
             if (BoardHasOffset(board, 0x4384, 4)) *(void **)((char *)board + 0x4384) = obj;
             *(void **)((char *)ext + UNI_SAW2_TOOB_OBJ) = obj;
@@ -1224,7 +1224,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_FalloutCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the fallout at board+0x4388. */
             if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = obj;
             *(void **)((char *)ext + UNI_FALLOUT_OBJ) = obj;
@@ -1253,7 +1253,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1154);
         if (mem) {
             obj = g_BlockdawgCtor(mem, (int)board, x, y, z, meshVal, pathObj);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
             if (dawgNum == 3) *(char*)((char*)obj + 0x1152) = 1;
         }
@@ -1293,7 +1293,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * DIAG2: skip mirrors (poison suspect), objects still built. */
             if (!wdiag2 && BoardHasOffset(board, 0x436C + (wNum-1) * 4, 4))
                 *(void **)((char *)board + 0x436C + (wNum-1) * 4) = (void *)meshVal;
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
         }
         if (ext) Gm_CreateSlot(board, ext, 13, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
@@ -1309,8 +1309,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1AE7C);
         if (mem) {
             obj = g_WavyCtor(mem, (int)board, x, y, z, "Levels\\Level7-Wavy1");
-            g_WavyConfigure(obj, 0x1C, 0x41A00000, 0x40000000, 0xC0400000);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_WavyConfigure) g_WavyConfigure(obj, 0x1C, 0x41A00000, 0x40000000, 0xC0400000);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
         }
         if (gfx) *(char *)(gfx + 2000) = 0;
@@ -1329,7 +1329,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10EC);
         if (mem) {
             obj = g_NeonPlatformCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
@@ -1364,7 +1364,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                     *(DWORD *)((char *)obj + 0x10E0) = 0;
                 }
             } else {
-                g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             }
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
@@ -1382,7 +1382,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1104);
         if (mem) {
             obj = g_ArenaStandsCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x43A];
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
@@ -1424,7 +1424,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             void *mem = g_operatorNew(0x10E8);
             if (mem) {
                 obj = g_PopCylinderCtor(mem, (int)board, x, y, z, meshVal);
-                g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
                 if (BoardHasOffset(board, 0x5428, 4))
                     g_AthenaListAppend((void*)((char*)board + 0x5428), (int)obj);
                 /* Sky-parity behavior: bank by suffix (same mapping as the
@@ -1463,7 +1463,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             if (mem) {
                 obj = g_PopcylinderCtor(mem, (int)board, x, y, z, meshVal);
                 *(void **)((char *)ext + UNI_SKY_POPCYL_BASE + idx * 4) = obj;
-                g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
                 renderOut = ((DWORD*)obj)[0x438];
             }
         }
@@ -1487,8 +1487,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         if (mem) {
             obj = g_RotatorCtor(mem, (int)board, x, y, z, dat - fparam, meshVal);
             *(void **)((char *)ext + UNI_NEON_TRAPDOOR) = obj;
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
-            g_AthenaListAppend((void*)((char*)ext + UNI_TRAPDOOR_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + UNI_TRAPDOOR_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x43C];
         }
         if (ext) Gm_CreateSlot(board, ext, 14, x, y, z, x2, y2, z2, obj, name);
@@ -1514,7 +1514,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * fparam here is the same s1data+0x14 float. */
             int numArg = (int)(360.0f - fparam);
             obj = g_SpeedCylinderCtor(mem, (int)board, x, y, z, numArg, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
@@ -1536,7 +1536,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_TimeButtonCtor(mem, (int)board, x, y, z, meshVal);
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
         if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
@@ -1556,7 +1556,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * appended + deref'd [0x435] unconditionally (AV) and left
              * out-params stale on alloc failure. */
             if (obj) {
-                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
                 { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
             }
@@ -1575,7 +1575,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
             /* ctor-NULL guard (same as LOOPER). */
             if (obj) {
-                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
                 { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
             }
@@ -1610,7 +1610,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 DWORD *o = (DWORD *)obj;
                 o[0x43D] = 0x3F000000;
                 if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
-                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
                 { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d scratch=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, scratchVal, (int)obj); ImpDiag(ib); }
             }
@@ -1633,7 +1633,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 o[0x43A] = 0x3F800000;
                 if (g_RNG && RNG_call((void*)0x4F7360, 0, 2, 0) == 0)
                     o[0x43A] = 0xBF800000;
-                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
                 { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
             }
@@ -1652,7 +1652,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             obj = g_PendulumCtor(mem, (int)board, x, y, z, meshVal);
             /* ctor-NULL guard (same as LOOPER). */
             if (obj) {
-                g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
+                if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 renderOut = ((DWORD*)obj)[0x435];
                 { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
             }
@@ -1690,7 +1690,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             obj = g_BreakBridgeCtor(mem, (int)board, x, y, z, meshVal);
             /* ctor-NULL guard (same as LOOPER). */
             if (!obj) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
-            g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
+            if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             void* bbExt = GetBoardExt(board); if(!bbExt) bbExt=ext;
             if(bbExt) *(void **)((char *)bbExt + storeOff) = obj;
             /* Native drive reads board+0x5418/0x541C (Master create stores
@@ -1758,7 +1758,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             *(float *)((char *)entry + 0x04) = x;
             *(float *)((char *)entry + 0x08) = y;
             *(float *)((char *)entry + 0x0C) = z;
-            g_AthenaListAppend((void *)((char *)ext + UNI_TARBUBBLE_LIST), (int)entry);
+            if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)ext + UNI_TARBUBBLE_LIST), (int)entry);
         }
         *(int*)out1 = 0; *(int*)out2 = 0;
         return;

@@ -1484,7 +1484,37 @@ static void RestoreFileFallbackHook(void) {
     g_origCreateFileW = NULL;
 }
 
+/* Catapult-fling hook (0x438179: E8 A2 A8 FC FF -> E9 Hook_CatapultFling).
+ * Verify-ours-before-write, same discipline as the other restores.
+ * Found missing from RestoreAllHooks (v38 audit): after FreeLibrary the
+ * E9 would jump into unmapped DLL memory. */
+static void RestoreCatapultFlingHook(void) {
+    if (!g_moduleBase || !g_catFlingTramp) return;
+    {
+        DWORD targetAddr = g_moduleBase + 0x00038179;
+        unsigned char *orig = (unsigned char *)targetAddr;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(orig, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
+            !IsBadReadPtr(orig, 5) && orig[0] == 0xE9) {
+            DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+            if (cur == (DWORD)&Hook_CatapultFling) {
+                /* Stock bytes at 0x438179 (install-verified): E8 A2 A8 FC FF */
+                static const unsigned char stock[5] = {0xE8,0xA2,0xA8,0xFC,0xFF};
+                DWORD oldProtect;
+                if (VirtualProtect(orig, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                    memcpy(orig, stock, 5);
+                    VirtualProtect(orig, 5, oldProtect, &oldProtect);
+                    FlushInstructionCache(GetCurrentProcess(), orig, 5);
+                }
+            }
+        }
+    }
+    VirtualFree(g_catFlingTramp, 0, MEM_RELEASE);
+    g_catFlingTramp = NULL;
+}
+
 static void RestoreAllHooks(void) {
+    RestoreCatapultFlingHook();
     Ui_RestoreBannerHooks();
     RestoreVtablePatches();
     RestoreAdvanceRaceHook();

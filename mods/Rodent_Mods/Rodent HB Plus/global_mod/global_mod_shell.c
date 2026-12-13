@@ -64,6 +64,18 @@ static void wlog(const char *msg, int len)
 /* ---- mod vtable (plain C thiscall callbacks, one explicit arg) ---- */
 
 static void* __attribute__((thiscall)) sc_dtor(void* thisptr, int flags) {
+    /* v38: run full hook teardown before freeing the instance, so a
+     * loader FreeLibrary/reload can't leave E9/vtable patches pointing
+     * into unmapped DLL memory. RestoreAllHooks is verify-ours-before-
+     * write and idempotent (nulls trampolines/originals as it goes);
+     * guard on g_installed so a never-installed instance is a no-op.
+     * g_installed is cleared so a re-created instance re-arms cleanly
+     * (PatchThread re-resolves pointers + reinstalls from game_update). */
+    if (g_installed) {
+        RestoreAllHooks();
+        g_installed = 0;
+        wlog("[gm] hooks restored on dtor\r\n", 30);
+    }
     if (flags & 1) nc_free(thisptr);
     return thisptr;
 }
@@ -76,7 +88,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v37\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v38\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -966,8 +978,8 @@ static void gm_award(int app, int board, int lb, int amount)
     mem = g_operatorNew(0x30);
     if (!mem) return;
     so = g_ScoreObjectCtor(mem, board, pidx * 0xA0 + 0x5CC + app, "EXTRA TIME:");
-    g_TimerDecrement(so);
-    g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+    if (g_TimerDecrement) g_TimerDecrement(so);
+    if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
 }
 
 static void gm_snd3d(int app, int devOff, int lb)
@@ -977,7 +989,7 @@ static void gm_snd3d(int app, int devOff, int lb)
     if (!IsBadReadPtr((void *)(app + devOff), 4)) snd = *(unsigned *)(app + devOff);
     if (!snd) return;
     if (IsBadReadPtr((void *)(lb + 0x164), 12)) return;
-    g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
+    if (g_SoundPlay3D) g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
 }
 
 /* ---- pair2: exact touch identity via mid-function tap ----
@@ -1393,7 +1405,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     int *data = *(int **)((char *)ext + UNI_DRAWBRIDGE_DATA);
                     if (data && !IsBadReadPtr(data, 4)) item = data[0];
                 }
-                g_TrapdoorOpen(item);
+                if (g_TrapdoorOpen) g_TrapdoorOpen(item);
                 { char lb[64]; int n2 = wsprintfA(lb, "[tower] OPENSESAME\r\n"); wlog(lb, n2); }
             }
         }
@@ -1665,7 +1677,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = n;
                         if (n < 1 && g_AthenaListRemoveByValue) {
                             *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = 0;
-                            g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                            if (g_AthenaListRemoveByValue) g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
                             {
                                 unsigned trapObj = (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT);
                                 if (trapObj) { *(unsigned *)(trapObj + 0x10DC) = 2; *(unsigned *)(trapObj + 0x10E0) = 0; }
@@ -1804,7 +1816,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_DROPLIFT)) && my_stricmp(nm, "E:DROPLIFT") == 0) {
                     int droper = *(int *)((char *)ext + UNI_BONK_STORE);
                     if (droper && !IsBadReadPtr((void *)droper, 4) && g_DropLiftActivate) {
-                        g_DropLiftActivate((void *)droper);
+                        if (g_DropLiftActivate) g_DropLiftActivate((void *)droper);
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] DROPLIFT\r\n"); wlog(lb2, n2); }
                     }
                 }
@@ -1973,7 +1985,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         for (ji = 0; ji < count; ji++) {
                             int item = data[ji];
                             if (!item || IsBadReadPtr((void *)item, 4)) continue;
-                            g_JudgeReset((void *)item);
+                            if (g_JudgeReset) g_JudgeReset((void *)item);
                         }
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[judge] ALERT\r\n"); wlog(lb2, n2); }
                     }
@@ -1988,7 +2000,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             long score;
                             if (!item || IsBadReadPtr(item, 4)) continue;
                             score = gm_atol(nm + 7);
-                            g_ScoreDisplaySetTime(item, score);
+                            if (g_ScoreDisplaySetTime) g_ScoreDisplaySetTime(item, score);
                         }
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[judge] SCORE\r\n"); wlog(lb2, n2); }
                     }
@@ -2140,7 +2152,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                 *(float *)(particle + 5) *= scale;
                                 *(float *)(particle + 6) *= scale;
                                 *(float *)(particle + 7) *= scale;
-                                g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)particle);
+                                if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)particle);
                             }
                         }
                     }
@@ -2229,7 +2241,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (diff != 0 && g_AthenaListRemoveByValue) {
                         unsigned mgObj = (unsigned)*(int *)((char *)ext + UNI_MAGNIFYING_GLASS);
                         if (mgObj) {
-                            g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
+                            if (g_AthenaListRemoveByValue) g_AthenaListRemoveByValue((void *)(mgObj + 0x2C), (void *)lb);
                             { char lb2[64]; int n2 = wsprintfA(lb2, "[sky] HEATOFF\r\n"); wlog(lb2, n2); }
                         }
                     }
@@ -2332,8 +2344,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         float dz = *(float *)((char *)lb + 0x16C) - cz;
                         if (g_TimerInit && g_TimerCleanup && g_GfxScaleY && g_MatrixTransformVec3) {
                             char timerBuf[68];
-                            g_TimerInit(timerBuf);
-                            g_GfxScaleY(timerBuf, -5.0f);
+                            if (g_TimerInit) g_TimerInit(timerBuf);
+                            if (g_GfxScaleY) g_GfxScaleY(timerBuf, -5.0f);
                             {
                                 float rel[3] = { dx, dy, dz };
                                 /* Matrix rows live at timer+4, behind the vtable
@@ -2345,7 +2357,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                 dx = rel[0]; dy = rel[1]; dz = rel[2];
                             }
                             dx += cx; dy += cy; dz += cz;
-                            g_TimerCleanup(timerBuf);
+                            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
                         }
                         *(unsigned char *)((char *)lb + 0xC3C) = 1;
                         *(float *)((char *)lb + 0xC40) = dx;
@@ -2440,7 +2452,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             }
                             if (bo && !IsBadReadPtr((void *)bo, 0x1100) && *(char *)(bo + 0x10E4) == 0) {
                                 char fb[96]; int fn2;
-                                g_RotatorTriggerSound((void *)bo);
+                                if (g_RotatorTriggerSound) g_RotatorTriggerSound((void *)bo);
                                 fn2 = wsprintfA(fb, "[up] EXTRATIME press obj=0x%X\r\n", (unsigned)bo);
                                 wlog(fb, fn2);
                                 extPressed = 1;
@@ -2460,8 +2472,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                 void *mem = g_operatorNew(0x30);
                                 if (mem) {
                                     int so = g_ScoreObjectCtor(mem, board, pidxA * 0xA0 + 0x5CC + app, "EXTRA TIME:");
-                                    g_TimerDecrement((void *)so);
-                                    g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+                                    if (g_TimerDecrement) g_TimerDecrement((void *)so);
+                                    if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                                 }
                             }
                         }

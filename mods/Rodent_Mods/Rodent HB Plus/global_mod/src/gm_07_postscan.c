@@ -236,10 +236,10 @@ static void UniversalPostSetup(void *board) {
             if (!dest) break;
 
             if (g_AthenaListInit) {
-                g_AthenaListInit(dest, 0);
+                if (g_AthenaListInit) g_AthenaListInit(dest, 0);
             }
             if (g_CollectByNameFilter) {
-                g_CollectByNameFilter((void *)meshWorld, nameBuf, dest);
+                if (g_CollectByNameFilter) g_CollectByNameFilter((void *)meshWorld, nameBuf, dest);
             }
             if (*(int *)((char *)dest + 4) > 0) maxSlot = num;
         }

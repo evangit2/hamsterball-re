@@ -252,9 +252,9 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
         float vec[3] = {0,0,0};
         char found1 = 0, found2 = 0;
 
-        g_AthenaHashTableLookup(ht, pos, posKey, &found1);
+        if (g_AthenaHashTableLookup) g_AthenaHashTableLookup(ht, pos, posKey, &found1);
         if (!found1) break;
-        g_AthenaHashTableLookup(ht, vec, vecKey, &found2);
+        if (g_AthenaHashTableLookup) g_AthenaHashTableLookup(ht, vec, vecKey, &found2);
         if (!found2) break;
 
         /* Allocate 0x18 bytes: pos[3] + vec[3] */
@@ -262,7 +262,7 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
         if (entry) {
             entry[0] = pos[0]; entry[1] = pos[1]; entry[2] = pos[2];
             entry[3] = vec[0]; entry[4] = vec[1]; entry[5] = vec[2];
-            g_AthenaListAppend(listBuf, (int)entry);
+            if (g_AthenaListAppend) g_AthenaListAppend(listBuf, (int)entry);
         }
     }
 
@@ -289,7 +289,7 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
             float dy = entry[4] - entry[1];
             float dz = entry[5] - entry[2];
             float dir[3] = {dx, dy, dz};
-            g_Vec3NormalizeAndScale(dir, 1.0f);
+            if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 1.0f);
 
             /* Double the direction */
             dx = dir[0] + dir[0];
@@ -564,8 +564,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             void *gfx = *(void **)(app + 0x174);
             if (gfx) {
             char timerBuf[68];
-            g_TimerInit(timerBuf);
-            g_GfxScaleY(timerBuf, -5.0f);
+            if (g_TimerInit) g_TimerInit(timerBuf);
+            if (g_GfxScaleY) g_GfxScaleY(timerBuf, -5.0f);
             { float rel[3] = { dx, dy, dz };
               /* Matrix rows live at timer+4, behind the vtable word: native
                * passes timer+4 (0x40D5DB-40D5E5: 2nd push = S+0x18, timer at
@@ -576,7 +576,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             dx += cx;
             dy += cy;
             dz += cz;
-            g_TimerCleanup(timerBuf);
+            if (g_TimerCleanup) g_TimerCleanup(timerBuf);
             }
         }
         *(BYTE *)((char *)ball + 0xC3C) = 1;
@@ -654,7 +654,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 for (di = 0; di < count; di++) {
                     int item = data[di];
                     if (!item || IsBadReadPtr((void *)item, 0x10E0)) continue;
-                    g_TrapdoorOpen(item);
+                    if (g_TrapdoorOpen) g_TrapdoorOpen(item);
                 }
             }
         }
@@ -781,8 +781,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                         void *mem = g_operatorNew(0x30);
                         if (mem) {
                             int so = g_ScoreObjectCtor(mem, (int)board, pidxA*0xA0 + 0x5CC + app, "EXTRA TIME:");
-                            g_TimerDecrement(so);
-                            g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+                            if (g_TimerDecrement) g_TimerDecrement(so);
+                            if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                         }
                     }
                 }
@@ -835,7 +835,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 }
             }
             if (*(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) == 0 && g_AthenaListAppend && *(int *)((char *)ext + UNI_NEON_DARK_COUNT)) {
-                g_AthenaListAppend((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
             }
             *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) += 1;
             *(int *)((char *)ball + 0x7B4) = 100;
@@ -874,7 +874,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = n;
             if (n < 1 && g_AthenaListRemoveByValue) {
                 *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = 0;
-                g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                if (g_AthenaListRemoveByValue) g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
                 DWORD trapObj = *(DWORD *)((char *)ext + UNI_NEON_DARK_COUNT);
                 if (trapObj) {
                     *(DWORD *)(trapObj + 0x10DC) = 2;
@@ -1049,8 +1049,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                     void *mem = g_operatorNew(0x30);
                     if (mem) {
                         int so = g_ScoreObjectCtor(mem, (int)board, pidxB*0xA0 + 0x5CC + app, "EXTRA TIME:");
-                        g_TimerDecrement(so);
-                        g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+                        if (g_TimerDecrement) g_TimerDecrement(so);
+                        if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                     }
                 }
             }
@@ -1342,7 +1342,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
             float vy = *(float *)(meshObj + 0x1104);
             float vz = *(float *)(meshObj + 0x1108);
             float dir[3] = {vx, vy, vz};
-            g_Vec3NormalizeAndScale(dir, 3.0f);
+            if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 3.0f);
             int phys = ball[0x69];
             if (phys && !IsBadReadPtr((void *)phys, 0xCB0)) {
                 *(float *)(phys + 0xCA4) = dir[0];
@@ -1412,7 +1412,7 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                 *(float *)(particle + 5) *= scale;
                 *(float *)(particle + 6) *= scale;
                 *(float *)(particle + 7) *= scale;
-                g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)particle);
+                if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_PARTICLE_LIST), (int)particle);
             }
         }
     }
@@ -1475,8 +1475,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                             void *mem = g_operatorNew(0x30);
                             if (mem) {
                                 int so = g_ScoreObjectCtor(mem, (int)board, pidxC*0xA0 + 0x5CC + app, "EXTRA TIME:");
-                                g_TimerDecrement(so);
-                                g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+                                if (g_TimerDecrement) g_TimerDecrement(so);
+                                if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                             }
                         }
                     }
@@ -1524,8 +1524,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                             void *mem = g_operatorNew(0x30);
                             if (mem) {
                                 int so = g_ScoreObjectCtor(mem, (int)board, pidxD*0xA0 + 0x5CC + app, "EXTRA TIME:");
-                                g_TimerDecrement(so);
-                                g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
+                                if (g_TimerDecrement) g_TimerDecrement(so);
+                                if (g_AthenaListAppend) g_AthenaListAppend((void *)((char *)board + UNI_SCORE_LIST), so);
                             }
                         }
                     }
@@ -1603,13 +1603,13 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
                  * stale vx/vy/vz, so the clamp never applied. */
                 if (speed < 1.25f) {
                     float dir[3] = {vx, vy, vz};
-                    g_Vec3NormalizeAndScale(dir, 1.25f);
+                    if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 1.25f);
                     vx = dir[0]; vy = dir[1]; vz = dir[2];
                 }
                 speed = sqrtf(vx*vx + vy*vy + vz*vz);
                 if (speed > 3.0f) {
                     float dir[3] = {vx, vy, vz};
-                    g_Vec3NormalizeAndScale(dir, 3.0f);
+                    if (g_Vec3NormalizeAndScale) g_Vec3NormalizeAndScale(dir, 3.0f);
                     vx = dir[0]; vy = dir[1]; vz = dir[2];
                 }
                 *(float *)(phys + 0xCA4) = vx;
