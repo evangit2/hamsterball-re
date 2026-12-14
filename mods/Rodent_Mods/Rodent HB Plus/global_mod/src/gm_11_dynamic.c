@@ -491,15 +491,15 @@ static void Gm_WriteSummary(void *board, void *ext) {
 /* Stamp the cabinet header + S1 census (informational). Drawers allocate
  * on demand via the unified cabinet block — ext never grows/moves, so no
  * stale-pointer class at any hook point. Returns ext unchanged.
- * v39: a previous cabinet on this ext is freed before re-stamping
- * (reload-same-ext used to leak it; the block pointer was just nulled). */
+ * v39.1: NO pre-free of a previous cabinet here. Teardown is owned by
+ * FreeBoardExt (ctor address-reuse path) + the AdvanceRace hook; freeing
+ * here risks a double-free when the same ext is re-stamped while live.
+ * (v39.0 freed here — user test: only the first level loaded.) */
 static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     int counts[16];
     int t;
     char dbg[256];
     if (!board || !ext || !meshWorld) return ext;
-    if (*(DWORD *)((char *)ext + GM_DYN_BASE) == GM_DYN_MAGIC)
-        Gm_FreeDynamic(ext); /* needs magic intact: safe pre-stamp here */
     Gm_CountS1(meshWorld, counts);
     /* Stamp header in fixed region. */
     *(DWORD *)((char *)ext + GM_DYN_BASE) = GM_DYN_MAGIC;

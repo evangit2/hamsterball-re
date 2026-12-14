@@ -500,6 +500,7 @@ void __cdecl Hook_AdvanceRaceLogic(DWORD a1) { /* non-static + cdecl: referenced
          * already handles address reuse, so only reclaim truly-dead pages. */
         { MEMORY_BASIC_INFORMATION mb2;
           if (!b || !VirtualQuery(b, &mb2, sizeof(mb2)) || mb2.State!=MEM_COMMIT) {
+              Gm_FreeDynamic(g_extMap[j].ext); /* v39 cabinet (ext dies here) */
               HeapFree(GetProcessHeap(),0,g_extMap[j].ext);
               g_extMap[j].ext=NULL; g_extMap[j].extSize=0; g_extMap[j].feat=0; g_extMap[j].board=NULL;
           }
