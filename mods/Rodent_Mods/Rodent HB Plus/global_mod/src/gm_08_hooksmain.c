@@ -9,6 +9,7 @@ void RestoreAllocSizes(void);
 void RestoreFlagRenderHook(void);
 static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld);
 static void Gm_WriteSummary(void *board, void *ext);
+static void Gm_CabDiag(void *ext); /* gm_11 v39.3 */
 static void UniversalConstructor(void *board, int raceIndex) {
     void* ext = EnsureBoardExt(board);
     char buf[256];
@@ -203,7 +204,7 @@ static void UniversalConstructor(void *board, int raceIndex) {
               } }
             /* Global Mod: true drawer totals (creates ran inside Setup). */
             { void *sumExt = GetBoardExt(board);
-              if (sumExt) Gm_WriteSummary(board, sumExt); }
+              if (sumExt) { Gm_WriteSummary(board, sumExt); Gm_CabDiag(sumExt); } }
             /* Step 6d: Sky tails (PILLAR hooks + CLOUDSCAPE pos). Runs on
              * every board: SkySceneTails walks the S1 list and only acts
              * on PILLAR-prefixed refs, so files without pillars are a

@@ -168,6 +168,7 @@ static int Gm_DynExtra(void *ext) { return *(int *)((char *)ext + GM_DYN_BASE + 
 /* Unified cabinet block (v39) — replaces the old fixed overflow block.
  * One HeapAlloc per board ext holding: [64B header][cards cap*64B][index cap*12B].
  * Header words: W0 magic, W1 total cards used, W2 capacity (cards+index),
+ * W3 slot lookups, W4 slot misses (diag, v39.3),
  * W3.. reserved. Index entry i (creation order): {type, idx, globalSlot}.
  * Grows x2 via HeapReAlloc when full; ext only stores the block pointer
  * (GM_DYN_OVF_PTR), refreshed on every grow. */
@@ -286,11 +287,13 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     ix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(((int *)blk)[2]));
     for (i = 0; i < total; i++) {
         if (ix[i].type == type && ix[i].idx == idx) {
-            if (ix[i].slot < 0 || ix[i].slot >= ((int *)blk)[2]) return NULL;
+            if (ix[i].slot < 0 || ix[i].slot >= ((int *)blk)[2]) { ((int *)blk)[4]++; return NULL; }
+            ((int *)blk)[3]++;
             return (void *)((char *)blk + GM_DYN_CAB_HDR +
                 (DWORD)(ix[i].slot * GM_DYN_SLOT_SIZE));
         }
     }
+    ((int *)blk)[4]++; /* v39.3 diag: miss counter (header W4) */
     return NULL;
 }
 
@@ -545,6 +548,16 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
         Gm_RaceName(g_loadingContentId));
       Gm_LogCreated(rl); }
     return ext;
+}
+
+/* v39.3: one-line cabinet diag at summary time (total/cap/hits/misses). */
+static void Gm_CabDiag(void *ext) {
+    void *blk = Gm_CabBlock(ext);
+    if (!blk) { Gm_LogCreated("DYN: cabinet NONE at summary"); return; }
+    { char cb[160];
+      wsprintfA(cb, "DYN: cabinet total=%d cap=%d hits=%d misses=%d",
+        ((int *)blk)[1], ((int *)blk)[2], ((int *)blk)[3], ((int *)blk)[4]);
+      Gm_LogCreated(cb); }
 }
 
 /* Lifter motion loop (Up/Odd) — native lifter slot-11 update plays a

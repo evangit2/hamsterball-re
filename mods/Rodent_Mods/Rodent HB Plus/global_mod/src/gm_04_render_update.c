@@ -445,7 +445,7 @@ void UniversalRenderImpl(void *board, int unk) {
                 float adj = 0.0f;
                 int ci2;
                 if (g_moduleBase) adj = *(float *)(g_moduleBase + 0xCF370);
-                for (ci2 = 1; ci2 < ncc && ci2 < 64; ci2++) {
+                for (ci2 = 1; ci2 < ncc; ci2++) /* v39.3: last 64 clamp */ {
                     void *slot = Gm_DynSlotPtr(extc, 9, ci2);
                     if (!slot) continue;
                     { float *w = (float *)slot;
