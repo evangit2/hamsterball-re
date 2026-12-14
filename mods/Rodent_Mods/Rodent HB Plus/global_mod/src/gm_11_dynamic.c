@@ -521,6 +521,21 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     int t;
     char dbg[256];
     if (!board || !ext || !meshWorld) return ext;
+    /* v39.4: reload-same-ext cleanup. If this ext was previously stamped
+     * (magic present) and NO creates have been registered yet on this
+     * load (all cursors zero), any cabinet pointer still sitting in the
+     * ext is dead weight from the previous life of this ext block:
+     * free it now (teardown paths already ran or never will for this
+     * ext). If cursors are NONZERO, this ext is mid-life (re-entrant
+     * stamp during Setup) — freeing would double-free at teardown, so
+     * leave the cabinet exactly alone (v39.0 lesson). */
+    if (*(DWORD *)((char *)ext + GM_DYN_BASE) == GM_DYN_MAGIC) {
+        int *zc = (int *)((char *)ext + GM_DYN_CURSOR_BASE);
+        int any = 0, zi;
+        for (zi = 0; zi < GM_DYN_MAXTYPES; zi++) if (zc[zi]) { any = 1; break; }
+        if (!any && *(void **)((char *)ext + GM_DYN_OVF_PTR))
+            Gm_FreeDynamic(ext);
+    }
     Gm_CountS1(meshWorld, counts);
     /* Stamp header in fixed region. */
     *(DWORD *)((char *)ext + GM_DYN_BASE) = GM_DYN_MAGIC;
@@ -531,6 +546,7 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     { int zi; int *zc = (int *)((char *)ext + GM_DYN_CURSOR_BASE); for (zi = 0; zi < GM_DYN_MAXTYPES; zi++) zc[zi] = 0; }
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
+    { char sd[128]; wsprintfA(sd, "DYN: stamp board=%p ext=%p (cabinet reset)", board, ext); Gm_LogCreated(sd); }
     wsprintfA(dbg, "DYN: census (TIPPER=%d WATER=%d SWIRL=%d GLUE=%d CAT=%d MACE=%d DRAW=%d WIND=%d TRAP=%d CHOMP=%d TUR=%d BONK=%d FANS=%d WOB=%d POP=%d LIFT=%d) overflow=on-demand",
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
         counts[6], counts[7], counts[8], counts[9], counts[10], counts[11],
