@@ -18,7 +18,7 @@
 #define GM_DYN_MAGIC  0x474D4459  /* 'GMDY' */
 #define GM_DYN_MAXTYPES 16
 #define GM_DYN_PERSLOT 64     /* legacy: initial per-family hint only (v39: cabinet is unified/growing) */
-#define GM_DYN_CAB_INIT 256   /* first cabinet allocation, cards (grows x2 on demand) */
+#define GM_DYN_CAB_INIT 1024  /* v39.6 bisect: FIXED size up front, grow disabled (was 256+grows) */
 #define GM_DYN_CAB_MAGIC 0x474D4342 /* 'GMCB' block header tag */
 static void Gm_LogCreated(const char *line);
 #define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + 16 * 4)  /* void* overflow block */
@@ -211,37 +211,18 @@ static void *Gm_EnsureCabinet(void *ext, int need) {
     cap = ((int *)blk)[2];
     total = ((int *)blk)[1];
     if (need <= cap) return blk; /* fits: caller appends at slot = total < cap */
-    {
-        int ncap = cap > 0 ? cap : GM_DYN_CAB_INIT;
-        void *nb;
-        while (ncap < need) ncap *= 2;
-        /* Grow = alloc-new + copy + free-old, NEVER HeapReAlloc in place:
-         * the index array lives AFTER the cards, so its offset moves with
-         * cap — in-place realloc copies only min(old,new) bytes and would
-         * leave the index at the OLD offset (garbage at the new one).
-         * Caught by the native cabinet harness at 256->512. */
-        nb = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-            (DWORD)GM_DYN_CAB_BYTES(ncap));
-        if (nb) {
-            /* Cards stay at the same offset (header fixed) — copy them.
-             * The index array lives AFTER the cards, so its offset moves
-             * with cap: copy it explicitly to the NEW offset (a plain
-             * whole-block memcpy would strand it at the old offset —
-             * caught by the native cabinet harness at 256->512). */
-            GmCabIdx *oix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(cap));
-            GmCabIdx *nix = (GmCabIdx *)((char *)nb + GM_DYN_CAB_IDXOFF(ncap));
-            memcpy(nb, blk, (DWORD)(GM_DYN_CAB_HDR + cap * GM_DYN_SLOT_SIZE));
-            memcpy(nix, oix, (DWORD)(total * sizeof(GmCabIdx)));
-            HeapFree(GetProcessHeap(), 0, blk);
-        }
-        if (!nb) return NULL; /* keep old block */
-        ((int *)nb)[2] = ncap;
-        *(void **)((char *)ext + GM_DYN_OVF_PTR) = nb;
-        *(int *)((char *)ext + GM_DYN_OVF_CAP) = ncap;
-        { char ob[96]; wsprintfA(ob, "DYN: cabinet grew block=%p cap=%d total=%d",
-            nb, ncap, total); DebugLog(ob); Gm_LogCreated(ob); }
-        return nb;
-    }
+    /* v39.6 BISECT: grow DISABLED. v39.5 Tower load hung/crashed with
+     * zero frees active, implicating either this grow path (alloc-new +
+     * copy + free-old mid-load) or the block layout (64B header shift).
+     * Fixed 1024-card allocation (GM_DYN_CAB_INIT) covers every stock
+     * level many times over (max ~54 same-family). If Tower loads with
+     * this build, the grow path is guilty; if it still hangs, the
+     * layout/index is. Fail closed (return NULL -> create dropped+logged)
+     * rather than ever growing. */
+    { char gb[128];
+      wsprintfA(gb, "DYN: cabinet FULL need=%d cap=%d total=%d (v39.6 no-grow)", need, cap, total);
+      Gm_LogCreated(gb); }
+    return NULL;
 }
 static void *Gm_EnsureOverflow(void *ext) { return Gm_EnsureCabinet(ext, 1); }
 /* Free ONE cabinet heap block (v39.2: split from Gm_FreeDynamic).
