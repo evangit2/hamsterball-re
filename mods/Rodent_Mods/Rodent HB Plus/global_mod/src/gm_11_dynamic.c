@@ -243,16 +243,33 @@ static void *Gm_EnsureCabinet(void *ext, int need) {
     }
 }
 static void *Gm_EnsureOverflow(void *ext) { return Gm_EnsureCabinet(ext, 1); }
-/* Free the cabinet heap block (v39: was leaked on every level load). */
+/* Free ONE cabinet heap block (v39.2: split from Gm_FreeDynamic).
+ * HeapFreeValidated guards the process-heap ownership: on the
+ * reload-same-ext path the stale OVF_PTR can point at a block already
+ * freed by a sibling teardown (double-free) or at recycled heap memory
+ * whose first word no longer reads GMCB. HeapValidate returns FALSE for
+ * freed blocks, so a second visit is a no-op. Returns 1 if freed. */
+static int Gm_CabFreeBlock(void *blk) {
+    if (!blk) return 0;
+    if (*(DWORD *)blk != GM_DYN_CAB_MAGIC) return 0;
+    if (!HeapValidate(GetProcessHeap(), 0, blk)) return 0;
+    HeapFree(GetProcessHeap(), 0, blk);
+    return 1;
+}
+/* Free the cabinet heap block (v39: was leaked on every level load).
+ * v39.2: reads the block pointer BEFORE the magic check and NULLs the
+ * ext fields unconditionally — the old order bailed on a stale header
+ * (ext reused for a board whose GM_DYN header was already re-stamped)
+ * and leaked/left a dangling pointer that Gm_CabBlock then trusted
+ * only via its own magic check... which recycled heap memory can
+ * satisfy by coincidence. HeapValidate in Gm_CabFreeBlock closes that. */
 void Gm_FreeDynamic(void *ext) {
     void *blk;
     if (!ext) return;
-    if (*(DWORD *)((char *)ext + GM_DYN_BASE) != GM_DYN_MAGIC) return;
     blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
-    if (blk && *(DWORD *)blk == GM_DYN_CAB_MAGIC)
-        HeapFree(GetProcessHeap(), 0, blk);
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
+    if (blk) Gm_CabFreeBlock(blk);
 }
 static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     /* idx 0 = legacy singleton (caller uses existing UNI_* slot).
@@ -263,6 +280,7 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     if (!ext || type < 0 || type >= GM_DYN_MAXTYPES || idx < 1) return NULL;
     blk = Gm_CabBlock(ext);
     if (!blk) return NULL;
+    if (!HeapValidate(GetProcessHeap(), 0, blk)) return NULL; /* freed-but-committed corpse */
     total = ((int *)blk)[1];
     if (total <= 0) return NULL;
     ix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(((int *)blk)[2]));
