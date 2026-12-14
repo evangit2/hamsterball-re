@@ -518,17 +518,17 @@ static void Feature_SwirlZones(void *board, int level) {
      * unconditional) — the same objects the native board+0x4378 list
      * holds on Dizzy, so walking drawers reads identical fields with no
      * level check. (Old native/ext fork removed 2026-11-26.) */
-    int zones[65];
+    int zones[1025]; /* v39: was 65 (cabinet no longer caps at 64) */
     int zoneCount = 0;
     {
         int gz0 = *(int *)((char *)ext + UNI_GLUEBIE_OBJ);
-        if (gz0 && !IsBadReadPtr((void *)gz0, 0x1108) && zoneCount < 65)
+        if (gz0 && !IsBadReadPtr((void *)gz0, 0x1108) && zoneCount < 1025)
             zones[zoneCount++] = gz0;
     }
     {
         int zd = Gm_DrawerCount(ext, 3);
         int zi;
-        for (zi = 1; zi < zd && zi < 64 && zoneCount < 65; zi++) {
+        for (zi = 1; zi < zd && zoneCount < 1025; zi++) {
             void *slot = Gm_DynSlotPtr(ext, 3, zi);
             int zo = (slot && !IsBadReadPtr(slot, 16)) ? *(int *)((char *)slot + 8) : 0;
             if (zo && !IsBadReadPtr((void *)zo, 0x1108))
@@ -783,7 +783,7 @@ static void Feature_SwirlZones(void *board, int level) {
                 if (gfxM) {
                     int wi;
                     DWORD sharedMesh = *(DWORD*)((char*)ext + UNI_MESH_1);
-                    for (wi = 1; wi < nw && wi < 64; wi++) {
+                    for (wi = 1; wi < nw; wi++) /* v39: no 64 clamp */ {
                         void *slot = Gm_DynSlotPtr(ext, 1, wi);
                         char mtimer[68];
                         float ang;
@@ -874,7 +874,7 @@ static void Feature_SwirlZones(void *board, int level) {
                     int wi;
                     float sspd = (*(int *)(app + APP_DIFFICULTY) == 0) ? 0.25f : 0.5f;
                     DWORD sDraw = *(DWORD*)((char*)ext + UNI_MESH_7);
-                    for (wi = 1; wi < ns && wi < 64; wi++) {
+                    for (wi = 1; wi < ns; wi++) /* v39: no 64 clamp */ {
                         void *slot = Gm_DynSlotPtr(ext, 2, wi);
                         char st[68];
                         float *w;
@@ -938,7 +938,7 @@ static void Feature_SwirlZones(void *board, int level) {
                       { float dx = bx - cx, dy = by - cy, dz = bz - cz;
                         float d2 = dx*dx + dy*dy + dz*dz;
                         if (d2 < nwd) { nwd = d2; nwx = cx; nwy = cy; nwz = cz; wfound = 1; } }
-                      { int wi2; for (wi2 = 1; wi2 < nwt && wi2 < 64; wi2++) {
+                      { int wi2; for (wi2 = 1; wi2 < nwt; wi2++) /* v39: no 64 clamp */ {
                           void *sl2 = Gm_DynSlotPtr(ext, 1, wi2);
                           if (!sl2) continue;
                           { float cx2 = ((float*)sl2)[3], cy2 = ((float*)sl2)[4], cz2 = ((float*)sl2)[5];
@@ -1113,7 +1113,7 @@ static void Gm_WindmillDrawers(void *board, void *ext, DWORD app, DWORD renderOb
     int nw = Gm_DrawerCount(ext, 7);
     if (nw > 1) {
         int i;
-        for (i = 1; i < nw && i < 64; i++) {
+        for (i = 1; i < nw; i++) /* v39: no 64 clamp */ {
             void *slot = Gm_DynSlotPtr(ext, 7, i);
             if (slot) Gm_WindmillDrawer(board, ext, app, slot, renderObj);
         }
@@ -1203,7 +1203,7 @@ static void Feature_ChomperStates(void *board, DWORD app) {
         int nc = Gm_DrawerCount(ext, 9);
         if (nc > 1) {
             int i;
-            for (i = 1; i < nc && i < 64; i++) {
+            for (i = 1; i < nc; i++) /* v39: no 64 clamp */ {
                 void *slot = Gm_DynSlotPtr(ext, 9, i);
                 float *w;
                 if (!slot) continue;

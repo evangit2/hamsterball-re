@@ -1526,6 +1526,7 @@ static void RestoreAllHooks(void) {
     /* Drop ext bindings (heap dies with the process; tidy for FreeLibrary). */
     { int i; for (i = 0; i < MAX_EXT_MAP; i++) {
         if (g_extMap[i].ext) {
+            Gm_FreeDynamic(g_extMap[i].ext); /* v39 cabinet */
             if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext))
                 HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
         }

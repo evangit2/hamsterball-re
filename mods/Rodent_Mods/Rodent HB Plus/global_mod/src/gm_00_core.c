@@ -496,6 +496,11 @@ static void* GetBoardExt(void* board) {
                  * instead of faulting. Clear the stale entry so the next
                  * EnsureBoardExt rebuilds fresh. */
                 if (IsBadReadPtr(g_extMap[i].ext, EXT_SIZE)) {
+                    /* ext tail unreadable: cabinet ptr may be unreadable too;
+                     * Gm_FreeDynamic body reads header first — it may fault
+                     * here exactly like the HeapFree below would not. Skip:
+                     * the block is process-lifetime garbage in the stale-ext
+                     * path (rare), same cost as before v39. */
                     HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
                     g_extMap[i].board = NULL; g_extMap[i].ext = NULL;
                     g_extMap[i].extSize = 0; g_extMap[i].feat = 0;
@@ -531,6 +536,7 @@ static int SweepStaleExts(void) {
         MEMORY_BASIC_INFORMATION smbi;
         int bok = g_extMap[i].board && VirtualQuery(g_extMap[i].board, &smbi, sizeof(smbi)) && smbi.State == MEM_COMMIT;
         if (!bok) {
+            if (g_extMap[i].ext) Gm_FreeDynamic(g_extMap[i].ext);
             if (g_extMap[i].ext && HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext))
                 HeapFree(GetProcessHeap(), 0, g_extMap[i].ext);
             g_extMap[i].board = NULL; g_extMap[i].ext = NULL;
@@ -573,11 +579,17 @@ static void SetBoardExt(void* board, void* ext) {
 }
 /* Forward: bumper slots 9-16 heap block (defined with the bumper offsets below). */
 static void BumperFreeEHV2(void *ext);
+/* v39: unified drawer cabinet heap block (gm_11). Forward-declared here
+ * (chapter order: gm_00 before gm_11) so every ext-teardown path frees
+ * it — it was leaked on every level load before v39. Magic-checked
+ * inside, safe on never-stamped exts. */
+void Gm_FreeDynamic(void *ext); /* v39 fwd (def in gm_11) */
 static void FreeBoardExt(void* board) {
     int i;
     for (i=0;i<MAX_EXT_MAP;i++) if (g_extMap[i].board == board) {
         if (g_extMap[i].ext) {
             BumperFreeEHV2(g_extMap[i].ext);
+            Gm_FreeDynamic(g_extMap[i].ext); /* v39: was leaked */
             if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext)) HeapFree(GetProcessHeap(),0,g_extMap[i].ext);
             g_extMap[i].ext=NULL;
             g_extMap[i].extSize=0;

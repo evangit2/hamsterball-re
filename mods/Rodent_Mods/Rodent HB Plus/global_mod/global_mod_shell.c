@@ -88,7 +88,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v38\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39\r\n", 49);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -455,7 +455,7 @@ static int gm_nearest_obj(int board, void *ext, int family,
     }
     {
         int nd = Gm_DrawerCount(ext, family);
-        if (nd > 64) nd = 64;
+        /* v39: cabinet grows — no 64 clamp */
         for (i = 1; i < nd; i++) {
             void *sl = Gm_DynSlotPtr(ext, family, i);
             int o;
@@ -495,7 +495,7 @@ static int gm_nearest_obj(int board, void *ext, int family,
         static int wcEpoch = 0;
         static int anBoard = 0, anFam = -1, anN = 0;
         static int anEpoch = 0;
-        static float anPos[64 * 3];
+        static float anPos[512 * 3]; /* v39: was 64 anchors */
         int useCache = 0;
         if (board == wcBoard && family == wcFamily && g_epoch == wcEpoch && gm_valid_ptr(wcObj) &&
             !IsBadReadPtr((void *)wcObj, 0x1100)) {
@@ -535,11 +535,11 @@ static int gm_nearest_obj(int board, void *ext, int family,
                 int bi2, kk;
                 if (board != anBoard || family != anFam || g_epoch != anEpoch) {
                     anBoard = board; anFam = family; anEpoch = g_epoch; anN = 0;
-                    for (bi2 = 0; bi2 < nbase && anN < 64; bi2++) {
+                    for (bi2 = 0; bi2 < nbase && anN < 512; bi2++) {
                         const char *bs = bases[bi2];
                         int bl = 0;
                         while (bs[bl]) bl++;
-                        for (kk = -1; kk < 21 && anN < 64; kk++) {
+                        for (kk = -1; kk < 21 && anN < 512; kk++) {
                             char nm2[48];
                             float pp[3];
                             int p;
@@ -557,7 +557,7 @@ static int gm_nearest_obj(int board, void *ext, int family,
                                 nm2[bl + 2] = 0;
                                 if (!FindS1Position(mw, nm2, pp)) continue;
                             }
-                            if (anN >= 64) continue;
+                            if (anN >= 512) continue;
                             anPos[anN * 3] = pp[0];
                             anPos[anN * 3 + 1] = pp[1];
                             anPos[anN * 3 + 2] = pp[2];
@@ -1099,7 +1099,7 @@ static int gm_exact_obj(int board, void *ext, int family,
         if (gm_valid_ptr(e1)) cand[nc++] = e1;
     }
     nd = Gm_DrawerCount(ext, family);
-    if (nd > 64) nd = 64;
+    /* v39: cabinet grows — no 64 clamp */
     for (si = 1; si < nd; si++) {
         void *sl = Gm_DynSlotPtr(ext, family, si);
         int so, ci, vi, seen;
@@ -1193,7 +1193,7 @@ static int gm_kind_obj(int board, void *ext, int family,
     if (family < 0 || family >= GM_DYN_MAXTYPES) return 0;
     bestD = maxR * maxR;
     nd = Gm_DrawerCount(ext, family);
-    if (nd > 64) nd = 64;
+    /* v39: cabinet grows — no 64 clamp */
     for (si = 1; si < nd; si++) {
         void *sl = Gm_DynSlotPtr(ext, family, si);
         int o;
@@ -1239,7 +1239,7 @@ static int gm_anchor_of(void *ext, int family, int obj, float *px, float *py, fl
     if (!ext || !obj || !px || !py || !pz) return 0;
     if (family < 0 || family >= GM_DYN_MAXTYPES) return 0;
     nd = Gm_DrawerCount(ext, family);
-    if (nd > 64) nd = 64;
+    /* v39: cabinet grows — no 64 clamp */
     for (si = 1; si < nd; si++) {
         void *sl = Gm_DynSlotPtr(ext, family, si);
         if (!sl || IsBadReadPtr(sl, 64)) continue;
@@ -2439,7 +2439,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                              * fire the button. */
                             if (bo && g_nearest_via == 2 && !IsBadReadPtr((void *)bo, 4)) {
                                 int ok = 0, nd2 = Gm_DrawerCount(ext, 15), si2;
-                                if (nd2 > 64) nd2 = 64;
+                                /* v39: no 64 clamp */
                                 for (si2 = 0; si2 < nd2 && !ok; si2++) {
                                     void *sl2 = Gm_DynSlotPtr(ext, 15, si2);
                                     int so2;

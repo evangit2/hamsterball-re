@@ -1,12 +1,25 @@
-/* Chapter 11 - Dynamic drawer cabinet (The Global Mod v01).
- * S1-driven: count instances per type, grow ext beyond 0xC000, index table
- * remembers which drawer each S1 instance lives in. Legacy singletons stay
- * as index-0 aliases so existing feature blocks keep working.
+/* Chapter 11 - Dynamic drawer cabinet (The Global Mod v01, unified v39).
+ * S1-driven: count instances per type, index table remembers which drawer
+ * each S1 instance lives in. Legacy singletons stay as index-0 aliases so
+ * existing feature blocks keep working (step 2 of the v39 migration will
+ * point them at the cabinet too).
+ *
+ * v39 cabinet redesign (RodentRacer design): every drawer instance (idx>=1)
+ * gets its own card in ONE heap cabinet with a single growing sequence —
+ * no per-family trays, no shared 64-card pools. The cabinet remembers where
+ * each card went via a flat index array {type, idx, globalSlot} stored in
+ * the same heap block (block header: total, cap). The block grows (x2,
+ * HeapReAlloc) whenever a new card doesn't fit; pointers into cards are
+ * only ever obtained fresh via Gm_DynSlotPtr, never cached across creates,
+ * so the move on grow is invisible. Card stays 64B; W15 (was spare) now
+ * carries the family type tag — no feature overlay used W15.
  */
 #define GM_DYN_BASE   0xBD00  /* header inside fixed ext (free: 0xBBC8-0xC000) */
 #define GM_DYN_MAGIC  0x474D4459  /* 'GMDY' */
 #define GM_DYN_MAXTYPES 16
-#define GM_DYN_PERSLOT 64     /* overflow drawers per family (Neon needs 22+, Impossible ~45) */
+#define GM_DYN_PERSLOT 64     /* legacy: initial per-family hint only (v39: cabinet is unified/growing) */
+#define GM_DYN_CAB_INIT 256   /* first cabinet allocation, cards (grows x2 on demand) */
+#define GM_DYN_CAB_MAGIC 0x474D4342 /* 'GMCB' block header tag */
 static void Gm_LogCreated(const char *line);
 #define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + 16 * 4)  /* void* overflow block */
 #define GM_DYN_OVF_CAP  (GM_DYN_BASE + 0x60 + 16 * 4 + 4)  /* int slots per family */
@@ -20,7 +33,7 @@ static void Gm_LogCreated(const char *line);
 #define GM_DYN_IDX0_BASE 0xBEE0  /* 16 families x {obj:U32, x/y/z:F32} */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
- *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 spare
+ *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 family type (v39 tag)
  * Overlays: WHEEL: A=angle. SWIRL2: A=angle. WINDMILL: A=angle B=speed
  *  C=state D=counter E=decay. CHOMPER: A=cs B=liftY C=state D=counter.
  *  BRIDGE: A=angle C=state D=counter, pivot xyz in W3-5, deck render in W1. */
@@ -142,7 +155,7 @@ static void Gm_CountS1(void *meshWorld, int *counts) {
             if (!VirtualQuery(name, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) continue;
             ty = Gm_TypeForName(name);
             if (ty >= 0 && ty < GM_DYN_MAXTYPES) {
-                if (counts[ty] < 64) counts[ty]++;
+                counts[ty]++; /* v39: no more 64 clamp — cabinet grows */
             }
         }
         *(DWORD *)(objDb + 0x89C + iter * 4) = savedIter;
@@ -152,37 +165,115 @@ static void Gm_CountS1(void *meshWorld, int *counts) {
 /* Header lives at ext+GM_DYN_BASE (fixed). Overflow drawers live at ext+0xC000. */
 static int *Gm_DynCounts(void *ext) { return (int *)((char *)ext + GM_DYN_BASE + 8); }
 static int Gm_DynExtra(void *ext) { return *(int *)((char *)ext + GM_DYN_BASE + 8 + 16 * 4); }
-/* Separate overflow block (NOT ext growth): allocated on first multi-
- * instance create, pointer kept in fixed ext. Safe at any time — ext never
- * moves, so no stale-pointer class. Layout: type*16 slots of 64B. */
-static void *Gm_EnsureOverflow(void *ext) {
+/* Unified cabinet block (v39) — replaces the old fixed overflow block.
+ * One HeapAlloc per board ext holding: [64B header][cards cap*64B][index cap*12B].
+ * Header words: W0 magic, W1 total cards used, W2 capacity (cards+index),
+ * W3.. reserved. Index entry i (creation order): {type, idx, globalSlot}.
+ * Grows x2 via HeapReAlloc when full; ext only stores the block pointer
+ * (GM_DYN_OVF_PTR), refreshed on every grow. */
+#define GM_DYN_CAB_HDR 64
+#define GM_DYN_CAB_IDXOFF(cap) (GM_DYN_CAB_HDR + (cap) * GM_DYN_SLOT_SIZE)
+#define GM_DYN_CAB_BYTES(cap) (GM_DYN_CAB_IDXOFF(cap) + (cap) * 12)
+typedef struct { int type; int idx; int slot; } GmCabIdx;
+static void *Gm_CabBlock(void *ext) {
     void *blk;
     if (!ext) return NULL;
     if (*(DWORD *)((char *)ext + GM_DYN_BASE) != GM_DYN_MAGIC) return NULL;
     blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
-    if (blk) return blk;
-    blk = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-        (DWORD)(GM_DYN_MAXTYPES * GM_DYN_PERSLOT * GM_DYN_SLOT_SIZE));
     if (!blk) return NULL;
-    *(void **)((char *)ext + GM_DYN_OVF_PTR) = blk;
-    *(int *)((char *)ext + GM_DYN_OVF_CAP) = GM_DYN_PERSLOT;
-    { char ob[96]; wsprintfA(ob, "DYN: overflow block=%p cap=%d/family",
-        blk, GM_DYN_PERSLOT); DebugLog(ob); Gm_LogCreated(ob); }
+    if (*(DWORD *)blk != GM_DYN_CAB_MAGIC) return NULL; /* stale/foreign ptr */
     return blk;
+}
+/* Ensure the cabinet holds at least `need` cards. Returns block (may have
+ * moved) or NULL on alloc failure (old block left intact). */
+static void *Gm_EnsureCabinet(void *ext, int need) {
+    void *blk;
+    int cap, total;
+    if (!ext) return NULL;
+    if (*(DWORD *)((char *)ext + GM_DYN_BASE) != GM_DYN_MAGIC) return NULL;
+    blk = Gm_CabBlock(ext);
+    if (!blk) {
+        cap = GM_DYN_CAB_INIT;
+        while (cap < need) cap *= 2;
+        blk = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+            (DWORD)GM_DYN_CAB_BYTES(cap));
+        if (!blk) return NULL;
+        *(DWORD *)blk = GM_DYN_CAB_MAGIC;
+        ((int *)blk)[1] = 0;             /* total */
+        ((int *)blk)[2] = cap;           /* capacity */
+        *(void **)((char *)ext + GM_DYN_OVF_PTR) = blk;
+        *(int *)((char *)ext + GM_DYN_OVF_CAP) = cap; /* legacy mirror of cap */
+        { char ob[96]; wsprintfA(ob, "DYN: cabinet block=%p cap=%d total=0",
+            blk, cap); DebugLog(ob); Gm_LogCreated(ob); }
+        return blk;
+    }
+    cap = ((int *)blk)[2];
+    total = ((int *)blk)[1];
+    if (need <= cap) return blk; /* fits: caller appends at slot = total < cap */
+    {
+        int ncap = cap > 0 ? cap : GM_DYN_CAB_INIT;
+        void *nb;
+        while (ncap < need) ncap *= 2;
+        /* Grow = alloc-new + copy + free-old, NEVER HeapReAlloc in place:
+         * the index array lives AFTER the cards, so its offset moves with
+         * cap — in-place realloc copies only min(old,new) bytes and would
+         * leave the index at the OLD offset (garbage at the new one).
+         * Caught by the native cabinet harness at 256->512. */
+        nb = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+            (DWORD)GM_DYN_CAB_BYTES(ncap));
+        if (nb) {
+            /* Cards stay at the same offset (header fixed) — copy them.
+             * The index array lives AFTER the cards, so its offset moves
+             * with cap: copy it explicitly to the NEW offset (a plain
+             * whole-block memcpy would strand it at the old offset —
+             * caught by the native cabinet harness at 256->512). */
+            GmCabIdx *oix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(cap));
+            GmCabIdx *nix = (GmCabIdx *)((char *)nb + GM_DYN_CAB_IDXOFF(ncap));
+            memcpy(nb, blk, (DWORD)(GM_DYN_CAB_HDR + cap * GM_DYN_SLOT_SIZE));
+            memcpy(nix, oix, (DWORD)(total * sizeof(GmCabIdx)));
+            HeapFree(GetProcessHeap(), 0, blk);
+        }
+        if (!nb) return NULL; /* keep old block */
+        ((int *)nb)[2] = ncap;
+        *(void **)((char *)ext + GM_DYN_OVF_PTR) = nb;
+        *(int *)((char *)ext + GM_DYN_OVF_CAP) = ncap;
+        { char ob[96]; wsprintfA(ob, "DYN: cabinet grew block=%p cap=%d total=%d",
+            nb, ncap, total); DebugLog(ob); Gm_LogCreated(ob); }
+        return nb;
+    }
+}
+static void *Gm_EnsureOverflow(void *ext) { return Gm_EnsureCabinet(ext, 1); }
+/* Free the cabinet heap block (v39: was leaked on every level load). */
+void Gm_FreeDynamic(void *ext) {
+    void *blk;
+    if (!ext) return;
+    if (*(DWORD *)((char *)ext + GM_DYN_BASE) != GM_DYN_MAGIC) return;
+    blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
+    if (blk && *(DWORD *)blk == GM_DYN_CAB_MAGIC)
+        HeapFree(GetProcessHeap(), 0, blk);
+    *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
+    *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
 }
 static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     /* idx 0 = legacy singleton (caller uses existing UNI_* slot).
-     * idx>=1 = overflow block slot (type*16 + idx-1). */
+     * idx>=1 = cabinet card remembered by the flat index (v39). */
     void *blk;
-    int cap;
+    int total, i;
+    GmCabIdx *ix;
     if (!ext || type < 0 || type >= GM_DYN_MAXTYPES || idx < 1) return NULL;
-    if (*(DWORD *)((char *)ext + GM_DYN_BASE) != GM_DYN_MAGIC) return NULL;
-    blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
-    cap = *(int *)((char *)ext + GM_DYN_OVF_CAP);
-    if (!blk || cap <= 0) return NULL;
-    if (idx > cap) return NULL;
-    return (void *)((char *)blk +
-        (DWORD)((type * GM_DYN_PERSLOT + (idx - 1)) * GM_DYN_SLOT_SIZE));
+    blk = Gm_CabBlock(ext);
+    if (!blk) return NULL;
+    total = ((int *)blk)[1];
+    if (total <= 0) return NULL;
+    ix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(((int *)blk)[2]));
+    for (i = 0; i < total; i++) {
+        if (ix[i].type == type && ix[i].idx == idx) {
+            if (ix[i].slot < 0 || ix[i].slot >= ((int *)blk)[2]) return NULL;
+            return (void *)((char *)blk + GM_DYN_CAB_HDR +
+                (DWORD)(ix[i].slot * GM_DYN_SLOT_SIZE));
+        }
+    }
+    return NULL;
 }
 
 
@@ -268,9 +359,9 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
     cursors = (int *)((char *)ext + GM_DYN_CURSOR_BASE);
     counts = Gm_DynCounts(ext);
     idx = cursors[type];
-    /* Clamp: never exceed scanned count, never exceed 64. */
+    /* v39: no per-family cap — the unified cabinet grows on demand.
+     * (counts[] is now informational only, same as before.) */
     if (idx < 0) idx = 0;
-    if (idx >= 64) return -1;
     if (idx < counts[type]) {
         /* valid instance */
     } else {
@@ -297,19 +388,35 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
           Gm_LogCreated(dbg0); }
         return 0;
     }
-    if (!Gm_EnsureOverflow(ext)) return -1;
-    slot = Gm_DynSlotPtr(ext, type, idx);
-    if (!slot) {
-        /* Over cap (shouldn't happen now that PERSLOT==cursor clamp): log it
-         * so silent drawer drops never hide again. */
-        char dp[128];
-        wsprintfA(dp, "DYNCREATE: %s #%d DROPPED cap=%d s1='%.48s'",
-            Gm_TypeName(type), idx, GM_DYN_PERSLOT, s1name ? s1name : "?");
-        DebugLog(dp);
-        Gm_LogCreated(dp);
-        return -1;
+    /* v39: append to the unified cabinet. Ensure capacity for total+1,
+     * then remember {type, idx, globalSlot} in the flat index. Slot pointers
+     * are never cached across creates (a grow may move the block), so take
+     * the address fresh from the (possibly new) block here. */
+    {
+        void *blk = Gm_CabBlock(ext);
+        int total = blk ? ((int *)blk)[1] : 0;
+        GmCabIdx *ix;
+        if (!Gm_EnsureCabinet(ext, total + 1)) {
+            char dp[128];
+            wsprintfA(dp, "DYNCREATE: %s #%d DROPPED cabinet-alloc-fail s1='%.48s'",
+                Gm_TypeName(type), idx, s1name ? s1name : "?");
+            DebugLog(dp);
+            Gm_LogCreated(dp);
+            cursors[type] = idx; /* roll back: instance not tracked */
+            return -1;
+        }
+        blk = Gm_CabBlock(ext);
+        total = ((int *)blk)[1];
+        slot = (void *)((char *)blk + GM_DYN_CAB_HDR +
+            (DWORD)(total * GM_DYN_SLOT_SIZE));
+        ix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(((int *)blk)[2]));
+        ix[total].type = type;
+        ix[total].idx = idx;
+        ix[total].slot = total;
+        ((int *)blk)[1] = total + 1;
     }
-    /* 64B word map: 0 mesh,1 render,2 obj,3-5 xyz,6-8 rxyz,9 s1idx,10-15 state */
+    /* 64B word map: 0 mesh,1 render,2 obj,3-5 xyz,6-8 rxyz,9 s1idx,
+     * 10-14 state overlays, 15 family type tag (v39) */
     ((DWORD *)slot)[0] = 0;            /* mesh (shared singleton used) */
     ((DWORD *)slot)[1] = 0;            /* render */
     ((DWORD *)slot)[2] = (DWORD)obj;   /* instance object */
@@ -325,7 +432,7 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
     ((float *)slot)[12] = 0.0f;
     ((float *)slot)[13] = 0.0f;
     ((float *)slot)[14] = 0.0f;
-    ((float *)slot)[15] = 0.0f;
+    ((int *)slot)[15] = type; /* v39: family tag (was spare-zeroed) */
     wsprintfA(dbg, "DYNCREATE: %s #%d obj=0x%08X pos=%d,%d,%d s1='%.48s'",
         Gm_TypeName(type), idx, (DWORD)obj, (int)x, (int)y, (int)z,
         s1name ? s1name : "?");
@@ -382,13 +489,17 @@ static void Gm_WriteSummary(void *board, void *ext) {
 }
 
 /* Stamp the cabinet header + S1 census (informational). Drawers allocate
- * on demand via the separate overflow block — ext never grows/moves, so no
- * stale-pointer class at any hook point. Returns ext unchanged. */
+ * on demand via the unified cabinet block — ext never grows/moves, so no
+ * stale-pointer class at any hook point. Returns ext unchanged.
+ * v39: a previous cabinet on this ext is freed before re-stamping
+ * (reload-same-ext used to leak it; the block pointer was just nulled). */
 static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     int counts[16];
     int t;
     char dbg[256];
     if (!board || !ext || !meshWorld) return ext;
+    if (*(DWORD *)((char *)ext + GM_DYN_BASE) == GM_DYN_MAGIC)
+        Gm_FreeDynamic(ext); /* needs magic intact: safe pre-stamp here */
     Gm_CountS1(meshWorld, counts);
     /* Stamp header in fixed region. */
     *(DWORD *)((char *)ext + GM_DYN_BASE) = GM_DYN_MAGIC;
@@ -449,8 +560,7 @@ static void Feature_LifterLoop(void *board)
     if (ext) {
         app = *(DWORD *)((char *)board + BOARD_APP_PTR);
         if (app && !IsBadReadPtr((void *)app, 0x500)) ch = *(DWORD *)((char *)app + APP_SOUNDFX_47C);
-        nd = Gm_DrawerCount(ext, 15);
-        if (nd > 64) nd = 64;
+        nd = Gm_DrawerCount(ext, 15); /* v39: cabinet grows, no 64 clamp */
         for (si = 1; si < nd; si++) {
             void *sl = Gm_DynSlotPtr(ext, 15, si);
             int o;
