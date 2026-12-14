@@ -265,12 +265,18 @@ static int Gm_CabFreeBlock(void *blk) {
  * only via its own magic check... which recycled heap memory can
  * satisfy by coincidence. HeapValidate in Gm_CabFreeBlock closes that. */
 void Gm_FreeDynamic(void *ext) {
-    void *blk;
+    /* v39.5 BISECT: deliberately leak the cabinet block (v38 behavior).
+     * The v39.0-v39.4 free paths are the prime suspects for the
+     * whiteout-after-first-load (double-free / free-while-live on the
+     * reload-same-ext path). This build keeps unified growing storage
+     * but NEVER frees a cabinet block at teardown. Cards are per-board
+     * and small (~20KB/level at cap 256); the leak is acceptable for
+     * bisect. The grow path still frees the superseded block (safe:
+     * no live card pointers are cached across creates — verified).
+     * Null the ext fields so a re-used ext starts clean. */
     if (!ext) return;
-    blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
-    if (blk) Gm_CabFreeBlock(blk);
 }
 static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     /* idx 0 = legacy singleton (caller uses existing UNI_* slot).
