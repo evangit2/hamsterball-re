@@ -88,7 +88,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.31\r\n", 53);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.36\r\n", 53);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);

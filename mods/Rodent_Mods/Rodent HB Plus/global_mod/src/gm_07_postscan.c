@@ -874,6 +874,8 @@ static void ParseBranchQuad(void *board, void *ext, void *meshWorld, const char 
     }
     HeapFree(GetProcessHeap(), 0, buf);
 }
+
+
 /* E:ALERTSAW3 presence (S6-driven, no S1 needed): stock/custom files carry
  * saw triggers as S6 geometry without S1s (same disease as E:BRANCH(B)).
  * Sets COLL_FLAG_ALERTSAW3 when the record exists; absence leaves the

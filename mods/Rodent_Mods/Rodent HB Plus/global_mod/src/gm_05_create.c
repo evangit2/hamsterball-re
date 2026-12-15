@@ -450,12 +450,9 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
               CatapultSetVec(obj, vup, vfwd);
               { char cv[96]; wsprintfA(cv, "CATAPULT vec obj=0x%08X up=%d fwd=%d", (DWORD)obj, (int)(vup * 100.0f), (int)(vfwd * 100.0f)); Gm_LogSkip(cv); } }
             /* Fling profile: obj+0x1100 left at the ctor default 0 (Tower).
-             * The old Master content==14 write is gone: no +0x1100 reader
-             * remains in the update/Launch/CATAPULTBOTTOM paths under the mod
-             * (verified by disasm) — the 0x438179 hook drives release velocity
-             * from the S1 vector, so the field is a dead write. Per design rule
-             * (no inference from neighboring S1s), a bare CATAPULT keeps the
-             * Tower default everywhere; authors set per-instance vectors. */
+             * Master launch behavior is carried by the S1 vector
+             * (CATAPULT(34.38,-23.20) in the Master file), not by the
+             * native profile byte — matches the original Global Mod. */
             /* Dynamic fling power: CATAPULT<n> S1 suffix = percent of the
              * native 50 (e.g. CATAPULT150 = 75). Stashed here, applied after
              * Launch in E:CATAPULTBOTTOM (Launch always resets 0x10F4 to 50).
@@ -1420,7 +1417,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 void* pExtM = GetBoardExt(board); if (!pExtM) pExtM = ext;
                 meshVal = pExtM ? *(int*)((char*)pExtM + UNI_POPCYL_MESH_BASE) : *(int*)((char*)ext + UNI_POPCYL_MESH_BASE);
             }
-            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); { char sl[96]; wsprintfA(sl, "SKIP %s mesh missing (BONKCYL path)", name); Gm_LogSkip(sl); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
             if (!(GetBoardFeat(board) & FEAT_POP_LISTS)) {
                 if (g_AthenaListInit && BoardHasOffset(board, 0x5428, 4)) g_AthenaListInit((void*)((char*)board + 0x5428), 0);
                 OrBoardFeat(board, FEAT_POP_LISTS);
@@ -1441,6 +1438,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                  * render slot the Sky class uses. */
                 if (obj && !IsBadReadPtr(obj, 0x10E4)) renderOut = *(int*)((char*)obj + 0x10E0);
             }
+            if (ext) Gm_CreateSlot(board, ext, 14, x, y, z, x2, y2, z2, obj, name);
             *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
             return;
         }
