@@ -1,5 +1,35 @@
 /* Chapter 6 - collision config + UniversalDispatchCollision (LevelFeatures.c lines 4418-5674) */
+#ifndef GM_DYN_MAXTYPES
+#define GM_DYN_MAXTYPES 16 /* mirror of gm_11 (included later in the shell chain) */
+#endif
+#ifndef GM_DYN_IDX0_BASE
+#define GM_DYN_IDX0_BASE 0xBEE0 /* mirror of gm_11: 16 families x {obj,x,y,z} */
+#endif
 static int Gm_DrawerCount(void *ext, int type);
+/* v39.8 (wobbly pattern): resolve the touched entity to its drawer index.
+ * Candidates mirror the shell's gm_exact_obj: the touch pair (sceneObj /
+ * meshObj already captured at the dispatcher head) plus each +0x47C entity.
+ * Drawer obj equality may never hold for wheels (drawers store the shared
+ * mesh?) — then this returns a pseudo-index only on a vtable-set hit among
+ * SAME-FAMILY drawers... intentionally NOT done here: vtable-only matching
+ * across instances is the proximity failure again. Exact means pointer
+ * equality with a drawer/idx0 obj; anything else returns -1 and the caller
+ * falls back to nearest. idx0 hit returns 0. Type must match. */
+static int Gm_ExactDrawerIndex(void *ext, int type, int ent) {
+    int nd, si;
+    if (!ext || ent <= 0 || type < 0 || type >= GM_DYN_MAXTYPES) return -1;
+    nd = Gm_DrawerCount(ext, type);
+    for (si = 1; si < nd; si++) {
+        void *sl = Gm_DynSlotPtr(ext, type, si);
+        if (!sl || IsBadReadPtr(sl, 64)) continue;
+        if (((int *)sl)[2] == ent) return si;
+    }
+    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + type * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+        if ((int)t0[type * 4] == ent) return 0;
+    }
+    return -1;
+}
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 /* ═══════════════════════════════════════════════════════════════════════════
  * Universal DispatchCollision (Slot 29) — merges all 15 per-level handlers
@@ -500,21 +530,10 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Intermediate: N:BRIDGE ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BRIDGE)) && my_stricmp(name, "N:BRIDGE") == 0) {
-        /* Global Mod: any deck drawer (type 11, W15==1, idx>=1) in state 3
-         * also carries (singleton covers drawer 0). */
+        /* v39.7: W15 deck-gate removed (was dead in v38 — W15 maps 0 and
+         * the [15]=1 mark never executed; the v39 family tag made it
+         * spuriously true). Singleton state covers drawer 0. */
         int deckGo = (*(int *)((char *)ext + UNI_BRIDGE_STATE) == 3);
-        if (!deckGo) {
-            int ndk = Gm_DrawerCount(ext, 11);
-            if (ndk > 1) {
-                int di6;
-                for (di6 = 1; di6 < ndk && di6 < 64; di6++) {
-                    void *sl = Gm_DynSlotPtr(ext, 11, di6);
-                    if (!sl) continue;
-                    if (((DWORD *)sl)[15] != 1) continue;
-                    if ((int)((float *)sl)[12] == 3) { deckGo = 1; break; }
-                }
-            }
-        }
         if (deckGo) {
             *(BYTE *)((char *)ball + 0x778) = 1;
         }
@@ -532,27 +551,52 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
 
     /* ── Dizzy: N:WHEELEMBED ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_WHEELEMBED)) && my_stricmp(name, "N:WHEELEMBED") == 0) {
-        /* Global Mod: nearest wheel-drawer center (drawer 0 = singleton). */
+        /* v39.9 EXACT-ONLY (wobbly pattern, verified on-box via=3 on
+         * v39.8): resolve THIS touch's wheel by pointer identity
+         * (sceneObj/meshObj/+0x47C vs wheel drawers). No exact = no
+         * reposition — vanilla parity, no proximity fallback. via: 3=exact,
+         * 0=singleton (named), -1=no exact (skip). */
         float cx = *(float *)((char *)ext + UNI_WHEELEMBED_X);
         float cy = *(float *)((char *)ext + UNI_WHEELEMBED_Y);
         float cz = *(float *)((char *)ext + UNI_WHEELEMBED_Z);
-        { int nwd = 0; void *ex6 = ext;
-          nwd = Gm_DrawerCount(ex6, 1);
-          if (nwd > 1) {
-              float bx6 = *(float *)((char *)ball + 0x164);
-              float by6 = *(float *)((char *)ball + 0x168);
-              float bz6 = *(float *)((char *)ball + 0x16C);
-              float bdx = bx6 - cx, bdy = by6 - cy, bdz = bz6 - cz;
-              float best = bdx*bdx + bdy*bdy + bdz*bdz;
-              int wi6;
-              for (wi6 = 1; wi6 < nwd && wi6 < 64; wi6++) {
-                  void *sl6 = Gm_DynSlotPtr(ex6, 1, wi6);
-                  if (!sl6) continue;
-                  { float ex = ((float*)sl6)[3] - bx6, ey = ((float*)sl6)[4] - by6, ez = ((float*)sl6)[5] - bz6;
-                    float d2 = ex*ex + ey*ey + ez*ez;
-                    if (d2 < best) { best = d2; cx = ((float*)sl6)[3]; cy = ((float*)sl6)[4]; cz = ((float*)sl6)[5]; } }
-              }
-          } }
+        int wvia = 0;
+        {
+            int cands[4]; int nc6 = 0, ci6;
+            if (sceneObj) cands[nc6++] = (int)sceneObj;
+            if (meshObj) cands[nc6++] = (int)meshObj;
+            if (sceneObj && !IsBadReadPtr((void *)sceneObj, 0x480)) {
+                int e6 = *(int *)((char *)sceneObj + 0x47C);
+                if (e6 && e6 != (int)sceneObj && e6 != (int)meshObj) cands[nc6++] = e6;
+            }
+            if (meshObj && !IsBadReadPtr((void *)meshObj, 0x480)) {
+                int e6 = *(int *)((char *)meshObj + 0x47C);
+                if (e6 && e6 != (int)sceneObj && e6 != (int)meshObj) cands[nc6++] = e6;
+            }
+            for (ci6 = 0; ci6 < nc6 && !wvia; ci6++) {
+                int di6 = Gm_ExactDrawerIndex(ext, 1, cands[ci6]);
+                if (di6 > 0) {
+                    void *sl6 = Gm_DynSlotPtr(ext, 1, di6);
+                    if (sl6) {
+                        cx = ((float *)sl6)[3];
+                        cy = ((float *)sl6)[4];
+                        cz = ((float *)sl6)[5];
+                        wvia = 3;
+                    }
+                } else if (di6 == 0) {
+                    DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                    cx = ((float *)t0)[1 * 4 + 1];
+                    cy = ((float *)t0)[1 * 4 + 2];
+                    cz = ((float *)t0)[1 * 4 + 3];
+                    wvia = 3;
+                }
+            }
+            if (!wvia) {
+                /* v39.9: no exact wheel named — skip reposition entirely
+                 * (vanilla parity); goto emb_skip prints the via=-1 probe. */
+                wvia = -1;
+                goto emb_skip;
+            }
+        }
         float dx = *(float *)((char *)ball + 0x164) - cx;
         float dy = *(float *)((char *)ball + 0x168) - cy;
         float dz = *(float *)((char *)ball + 0x16C) - cz;
@@ -597,11 +641,23 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
           embc++;
           if (embc <= 8 || (embc % 120) == 0 || rl2 > 90000.0f) {
               char elb[160]; int eln;
-              eln = wsprintfA(elb, "[diz] EMBED b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n",
+              eln = wsprintfA(elb, "[diz] EMBED via=%d b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n", wvia,
                   (int)*(float *)((char *)ball + 0x164), (int)*(float *)((char *)ball + 0x168), (int)*(float *)((char *)ball + 0x16C),
                   (int)cx, (int)cy, (int)cz, (int)dx, (int)dy, (int)dz, (int)rl2);
               wlog(elb, eln);
-          } }
+          }
+        }
+        goto emb_done;
+emb_skip: ;
+          /* via=-1 probe (throttled): proves the skip actually happened. */
+          static int embSkip = 0;
+          embSkip++;
+          if (embSkip <= 8 || (embSkip % 120) == 0) {
+              char elb[96]; int eln;
+              eln = wsprintfA(elb, "[diz] EMBED via=-1 skip (no exact wheel)\r\n");
+              wlog(elb, eln);
+          }
+emb_done: ;
         return; /* Dizzy returns early */
     }
 

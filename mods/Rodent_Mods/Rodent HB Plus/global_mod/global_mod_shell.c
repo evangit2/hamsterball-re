@@ -88,7 +88,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.6\r\n", 49);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.31\r\n", 53);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2288,19 +2288,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
             lb = gm_report_ball(board, (int)a);
             if (lb) {
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_BRIDGE)) && my_stricmp(nm, "N:BRIDGE") == 0) {
-                    int deckGo = (*(int *)((char *)ext + UNI_BRIDGE_STATE) == 3);
-                    if (!deckGo) {
-                        int ndk = Gm_DrawerCount(ext, 11);
-                        if (ndk > 1) {
-                            int di6;
-                            for (di6 = 1; di6 < ndk && di6 < 64; di6++) {
-                                void *sl = Gm_DynSlotPtr(ext, 11, di6);
-                                if (!sl) continue;
-                                if (((unsigned *)sl)[15] != 1) continue;
-                                if ((int)((float *)sl)[12] == 3) { deckGo = 1; break; }
-                            }
-                        }
-                    }
+                    int deckGo = (*(int *)((char *)ext + UNI_BRIDGE_STATE) == 3); /* v39.7: W15 gate removed (see gm_11 header) */
                     if (deckGo) *(unsigned char *)((char *)lb + 0x778) = 1;
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WATERWHEEL)) && my_strnicmp(nm, "N:WATERWHEEL", 12) == 0) {
@@ -2308,37 +2296,52 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (gm_throttle(1)) { char lb2[64]; int n2 = wsprintfA(lb2, "[diz] WATERWHEEL\r\n"); wlog(lb2, n2); }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WHEELEMBED)) && my_stricmp(nm, "N:WHEELEMBED") == 0) {
+                    /* v39.9 EXACT-ONLY (wobbly pattern, verified on-box
+                     * via=3 on v39.8): the host pair names the touched
+                     * wheel; resolve its drawer center. No exact = no
+                     * reposition (vanilla parity, no proximity fallback).
+                     * via: 3=exact, -1=no exact (skip, probed). */
                     float cx = *(float *)((char *)ext + UNI_WHEELEMBED_X);
                     float cy = *(float *)((char *)ext + UNI_WHEELEMBED_Y);
                     float cz = *(float *)((char *)ext + UNI_WHEELEMBED_Z);
+                    int wvia = 0;
                     {
-                        int nwd = Gm_DrawerCount(ext, 1);
-                        if (nwd > 1) {
-                            float bx6 = *(float *)((char *)lb + 0x164);
-                            float by6 = *(float *)((char *)lb + 0x168);
-                            float bz6 = *(float *)((char *)lb + 0x16C);
-                            float bdx = bx6 - cx, bdy = by6 - cy, bdz = bz6 - cz;
-                            float best = bdx * bdx + bdy * bdy + bdz * bdz;
-                            int wi6;
-                            for (wi6 = 1; wi6 < nwd && wi6 < 64; wi6++) {
-                                void *sl6 = Gm_DynSlotPtr(ext, 1, wi6);
-                                if (!sl6) continue;
-                                {
-                                    float ex = ((float *)sl6)[3] - bx6;
-                                    float ey = ((float *)sl6)[4] - by6;
-                                    float ez = ((float *)sl6)[5] - bz6;
-                                    float d2 = ex * ex + ey * ey + ez * ez;
-                                    if (d2 < best) {
-                                        best = d2;
-                                        cx = ((float *)sl6)[3];
-                                        cy = ((float *)sl6)[4];
-                                        cz = ((float *)sl6)[5];
-                                    }
+                        int wbx = (int)*(float *)((char *)lb + 0x164);
+                        int wby = (int)*(float *)((char *)lb + 0x168);
+                        int wbz = (int)*(float *)((char *)lb + 0x16C);
+                        int wex = gm_exact_obj(board, ext, 1, (float)wbx, (float)wby, (float)wbz, 0.0f, 1);
+                        if (wex) {
+                            int nd1 = Gm_DrawerCount(ext, 1);
+                            int wi1;
+                            for (wi1 = 1; wi1 < nd1; wi1++) {
+                                void *sl1 = Gm_DynSlotPtr(ext, 1, wi1);
+                                if (!sl1 || IsBadReadPtr(sl1, 64)) continue;
+                                if (((int *)sl1)[2] == wex) {
+                                    cx = ((float *)sl1)[3];
+                                    cy = ((float *)sl1)[4];
+                                    cz = ((float *)sl1)[5];
+                                    wvia = 3;
+                                    break;
+                                }
+                            }
+                            if (!wvia) {
+                                /* exact named drawer 0 (no drawer slot) */
+                                DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                                if ((int)t0[1 * 4] == wex) {
+                                    cx = ((float *)t0)[1 * 4 + 1];
+                                    cy = ((float *)t0)[1 * 4 + 2];
+                                    cz = ((float *)t0)[1 * 4 + 3];
+                                    wvia = 3;
                                 }
                             }
                         }
+                        if (!wvia) {
+                            /* v39.9: no exact wheel named — skip reposition
+                             * entirely (vanilla parity). */
+                            wvia = -1;
+                        }
                     }
-                    {
+                    if (wvia > 0) {
                         float dx = *(float *)((char *)lb + 0x164) - cx;
                         float dy = *(float *)((char *)lb + 0x168) - cy;
                         float dz = *(float *)((char *)lb + 0x16C) - cz;
@@ -2377,13 +2380,18 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                           embc++;
                           if (embc <= 8 || (embc % 120) == 0 || rl2 > 90000.0f) {
                               char elb[160]; int eln;
-                              eln = wsprintfA(elb, "[diz] EMBED b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n",
+                              eln = wsprintfA(elb, "[diz] EMBED via=%d b=%d,%d,%d c=%d,%d,%d d=%d,%d,%d rl2=%d\r\n", wvia,
                                   (int)*(float *)((char *)lb + 0x164), (int)*(float *)((char *)lb + 0x168), (int)*(float *)((char *)lb + 0x16C),
                                   (int)cx, (int)cy, (int)cz, (int)dx, (int)dy, (int)dz, (int)rl2);
                               wlog(elb, eln);
                           } }
+                    } else {
+                        /* v39.9 via=-1: no exact wheel — probe only. */
+                        static int embSkip = 0;
+                        embSkip++;
+                        if (embSkip <= 8 || (embSkip % 120) == 0) { char lb2[96]; int n2 = wsprintfA(lb2, "[diz] EMBED via=-1 skip (no exact wheel)\r\n"); wlog(lb2, n2); }
                     }
-                    { if (gm_throttle(2)) { char lb2[64]; int n2 = wsprintfA(lb2, "[diz] WHEELEMBED\r\n"); wlog(lb2, n2); } }
+                    { if (gm_throttle(2)) { char lb2[80]; int n2 = wsprintfA(lb2, "[diz] WHEELEMBED via=%d\r\n", wvia); wlog(lb2, n2); } }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SWIRL)) && my_stricmp(nm, "N:SWIRL") == 0) {
                     *(unsigned char *)((char *)lb + 0x779) = 1;

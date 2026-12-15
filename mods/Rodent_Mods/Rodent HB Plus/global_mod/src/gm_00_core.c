@@ -589,7 +589,9 @@ static void FreeBoardExt(void* board) {
     for (i=0;i<MAX_EXT_MAP;i++) if (g_extMap[i].board == board) {
         if (g_extMap[i].ext) {
             BumperFreeEHV2(g_extMap[i].ext);
-            Gm_FreeDynamic(g_extMap[i].ext); /* v39: was leaked */
+            /* v39.10: destroys the cabinet heap block (nulls OVF fields
+             * first, then frees). MUST stay before the ext HeapFree below. */
+            Gm_FreeDynamic(g_extMap[i].ext);
             if (HeapValidate(GetProcessHeap(), 0, g_extMap[i].ext)) HeapFree(GetProcessHeap(),0,g_extMap[i].ext);
             g_extMap[i].ext=NULL;
             g_extMap[i].extSize=0;
@@ -1154,6 +1156,7 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_SKY_TRAPDOOR     0x8678
 #define UNI_PEG_COUNT        0x867C
 #define UNI_MAGNIFYING_GLASS 0x8680
+#define UNI_MAGGLASS_MESH    0xBF80  /* magnifyingglass MeshNode (board+0x4370 source; 0xA8B4=cloud sprite) */
 #define UNI_POPCYL_ARRAY     0x8684
 #define UNI_POPCYL_COUNTER   0x8688
 #define UNI_BLOCKDAWG1       0x868C

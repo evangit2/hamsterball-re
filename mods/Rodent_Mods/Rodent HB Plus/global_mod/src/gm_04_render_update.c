@@ -122,8 +122,24 @@ void UniversalRenderImpl(void *board, int unk) {
     if (!board || !g_RenderDynamicObjects) return;
     if (IsBadReadPtr(board, 4)) return;
     /* Teardown gate (v34): close-window + non-menu board = dying board.
-     * Skip entirely (no base call) — base walks dead ball lists. */
-    if (g_inCloseWindow && GetCurrentLevel(board) != 0) return;
+     * Skip entirely (no base call) — base walks dead ball lists.
+     * v39.11 FIX (user box: every level after the first white-screens):
+     * the gate was the whiteout. On the real loader the host never calls
+     * scene_end/level_start (vtable[15]/[16] are HB+ events the loader
+     * may not fire per race), so g_inCloseWindow stayed 1 forever after
+     * level 1's teardown, and EVERY subsequent race board rendered
+     * nothing (early return, no base call) while building fine. Rig
+     * harness never showed it (its pump never sets close-window).
+     * The gate's purpose was protecting the DYING board's last frames;
+     * a board with a live ext + fresh meshWorld is not dying. Open the
+     * window whenever a render arrives for a board that has an ext
+     * (GetBoardExt non-NULL): creates have run, balls are valid. */
+    { int lvl0 = GetCurrentLevel(board);
+      if (g_inCloseWindow && lvl0 != 0) {
+          void *ex0 = GetBoardExt(board);
+          if (ex0) g_inCloseWindow = 0;
+          else return;
+      } }
 
     int level = GetCurrentLevel(board);
     void *ext = GetBoardExt(board);
@@ -153,6 +169,22 @@ void UniversalRenderImpl(void *board, int unk) {
      * with the flag but no SMASHERs feed zeros (degenerate scale-0 panes,
      * nothing drawn, no crash) — same inputs the replica consumed. */
     if (ext && *(BYTE *)((char *)ext + COLL_FLAG_GLASS) && g_origRender[12]) {
+        /* v39.30b: native pane slots (+0x436C..) get zeroed somewhere
+         * between our post-Setup refill and the first render (rig:
+         * fill p1 correct, REND p1=0,0,z). Re-fill from ext mirrors here,
+         * right before the delegate reads them. Idempotent. */
+        if (BoardHasOffset(board, 0x436C, 16)) {
+            *(float *)((char *)board + 0x436C) = *(float *)((char *)ext + REND_GLASS_S1_X);
+            *(float *)((char *)board + 0x4370) = *(float *)((char *)ext + REND_GLASS_S1_Y);
+            *(float *)((char *)board + 0x4374) = *(float *)((char *)ext + REND_GLASS_S1_Z);
+            *(DWORD *)((char *)board + 0x4384) = *(DWORD *)((char *)ext + REND_GLASS_TRANSP1);
+        }
+        if (BoardHasOffset(board, 0x4378, 16)) {
+            *(float *)((char *)board + 0x4378) = *(float *)((char *)ext + REND_GLASS_S2_X);
+            *(float *)((char *)board + 0x437C) = *(float *)((char *)ext + REND_GLASS_S2_Y);
+            *(float *)((char *)board + 0x4380) = *(float *)((char *)ext + REND_GLASS_S2_Z);
+            *(float *)((char *)board + 0x4388) = *(float *)((char *)ext + REND_GLASS_TRANSP2);
+        }
         { static int gdiagBoard = 0;
           if (board != gdiagBoard) {
               char gd[160]; gdiagBoard = board;
@@ -170,7 +202,7 @@ void UniversalRenderImpl(void *board, int unk) {
      * The shared flow runs base first; Sky pre-runs its box here, then the
      * post-base block skips via skyPreRan. Only Sky sets REND_SKY_SPRITE. */
     int skyPreRan = 0;
-    if (ext && *(DWORD *)((char *)ext + REND_SKY_SPRITE) != 0) {
+        if (ext && *(DWORD *)((char *)ext + REND_SKY_SPRITE) != 0) {
         SkyBoxDraw(board, ext);
         skyPreRan = 1;
     }
@@ -201,7 +233,75 @@ void UniversalRenderImpl(void *board, int unk) {
               DWORD *mvt = *(DWORD **)mgObj;
               if (mvt && !IsBadReadPtr((void *)mvt, 12)) {
                   void (__fastcall *mfn)(DWORD) = (void (__fastcall *)(DWORD))mvt[2];
-                  if (mfn) mfn(mgObj);
+                  /* v39.21 SKY FIX (native-exact): native Sky render
+                   * (0x4110BD-0x4110C5) calls vtbl[2] as __thiscall with
+                   * NO stack args and ret 0: ECX = *board+0x47AC, call
+                   * *vtbl[2]. Callee 0x4362D0 reads ONLY ECX fields
+                   * (+0x24 scale, +0x20/+0x10 pos, +0x8 mesh, +0xC/+0x4)
+                   * and RETs plain. Our __fastcall AND __thiscall-with-
+                   * dummy-arg each pushed/popped a stack arg the callee
+                   * never cleans (ret 0): ESP drifted +4 per frame,
+                   * corrupting the stack until AV (on-box 0001:0003535A).
+                   * Hand-rolled asm matches native byte-for-byte:
+                   * ECX=obj, call *fn, no stack args. */
+                  { char sm2[256];
+                    DWORD b4370 = BoardHasOffset(board, 0x4370, 4) ? *(DWORD *)((char *)board + 0x4370) : 0xDEAD;
+                    DWORD b4370v = (b4370 && b4370 != 0xDEAD && !IsBadReadPtr((void *)b4370, 4)) ? *(DWORD *)b4370 : 0;
+                    Gm_LogSkip(sm2); }
+                  if (mfn) {
+                      /* v39.26 SKY FIX (on-box verified fault): 0x4362D0's
+                       * tail derefs *(board+0x4370) UNCONDITIONALLY
+                       * (0x436354-0x43635A: mesh=(board+0x4370), call
+                       * *mesh->vtbl[7]). On universal boards +0x4370 is
+                       * the SMASHER float Y (0.0) — NULL deref. Native Sky
+                       * ctor stores the skypillar MeshNode there
+                       * (0x41FA85). Fill it from the pillar mesh node
+                       * (ext REND_SKY_MESH, built by SkySceneTails) when
+                       * the slot is empty/invalid — guarded, once. */
+                      if (BoardHasOffset(board, 0x4370, 4)) {
+                          DWORD cur4370 = *(DWORD *)((char *)board + 0x4370);
+                          if (!cur4370 || IsBadReadPtr((void *)cur4370, 8)) {
+                              /* v39.28: native Sky ctor stores the
+                               * MAGNIFYINGGLASS MeshNode at +0x4370
+                               * (0x41FA85, path 0x4D0F78) — the mesh
+                               * 0x4362D0 draws. v39.27 wrongly used the
+                               * skypillar node (pole mesh on screen).
+                               * Build/fetch the magnifyingglass node via
+                               * S1EnsureMeshNode into ext REND_SKY_MESH?
+                               * NO — REND_SKY_MESH is the pillar node
+                               * (gm_07). Use a scratch ext slot:
+                               * UNI_MAGNIFYING_GLASS holds the magnifier
+                               * OBJECT, not its mesh. Defined locally. */
+                              extern void *S1EnsureMeshNodeShim(void *, void *, DWORD, const char *);
+                              DWORD pm = *(DWORD *)((char *)ext + UNI_MAGGLASS_MESH);
+                              if (!pm || IsBadReadPtr((void *)pm, 8)) {
+                                  pm = (DWORD)S1EnsureMeshNodeShim(board, ext, UNI_MAGGLASS_MESH, "meshes\\magnifyingglass");
+                              }
+                              if (pm && !IsBadReadPtr((void *)pm, 8)) {
+                                  *(DWORD *)((char *)board + 0x4370) = pm;
+                              }
+                          }
+                      }
+                      /* v39.23: re-enable with native-exact asm; v39.22's
+                       * skip proved Sky renders without the magnifier.
+                       * Fault hunt continues in 0x4362D0's tail (mesh draw
+                       * at board+0x4370). Keep the skip line in history. */
+                      __asm__ volatile (
+                          "movl %[obj], %%ecx\n\t"
+                          "call *%[fn]\n\t"
+                          : : [obj] "m" (mgObj), [fn] "r" (mfn)
+                          : "eax", "ecx", "edx", "memory");
+                      /* v39.22 BISECT: skip the magnifier draw entirely.
+                       * Three calling shapes (__fastcall, __thiscall+arg,
+                       * native asm) all fault INSIDE 0x4362D0 at the same
+                       * spot — the callee's own field reads are fine
+                       * (magwords verified). Remaining suspects: its
+                       * Timer-class helpers (0x457AD0 identity-init is
+                       * benign) or the final mesh draw at board+0x4370.
+                       * If Sky then renders, magnifier-draw is the fault
+                       * and we fix its inputs; if it still faults, the
+                       * fault is later (pillars) and magcall was innocent. */
+                  }
               } } } }
 
     DWORD meshWorld = *(DWORD *)((char *)board + BOARD_MESHWORLD);
@@ -848,8 +948,14 @@ static DWORD GetBoardApp(void *board); /* defined in gm_05_create.c */
 void __fastcall UniversalBoardUpdate(void *board) {
     if (!g_SceneUpdate || !board) return;
     if (IsBadReadPtr(board, 4)) return;
-    /* Teardown gate (v34): same dying-board window as render. */
-    if (g_inCloseWindow && GetCurrentLevel(board) != 0) return;
+    /* Teardown gate (v34): same dying-board window as render.
+     * v39.11: same fix — a board with a live ext is not dying; clear the
+     * window instead of freezing updates for every later race. */
+    { int lvl0 = GetCurrentLevel(board);
+      if (g_inCloseWindow && lvl0 != 0) {
+          if (GetBoardExt(board)) g_inCloseWindow = 0;
+          else return;
+      } }
     /* ENTRY DIAG v1: one-shot per board — maps entry 874 + ext state. */
     { static int ubEB = 0;
       if (board && ubEB != (int)board) { ubEB = (int)board;

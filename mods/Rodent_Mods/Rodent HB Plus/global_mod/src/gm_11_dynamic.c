@@ -11,14 +11,29 @@
  * the same heap block (block header: total, cap). The block grows (x2,
  * HeapReAlloc) whenever a new card doesn't fit; pointers into cards are
  * only ever obtained fresh via Gm_DynSlotPtr, never cached across creates,
- * so the move on grow is invisible. Card stays 64B; W15 (was spare) now
- * carries the family type tag — no feature overlay used W15.
+ * so the move on grow is invisible. Card stays 64B.
+ *
+ * v39.7 (this build): the planned next step — the cabinet finally GROWS.
+ * Grow = HeapAlloc a NEW block at 2x cap, memcpy header+cards+index, then
+ * HeapFree the old block and repoint the ext. Cards beyond `total` in the
+ * fresh block are zeroed by the alloc. Fail-closed: if the new alloc fails
+ * the old block stays untouched and the create is dropped+logged (same
+ * shape as v39.6's FULL). Initial cap is small (256) so stock levels pay
+ * one grow at most (32..256 total cards typical; max ~54 same-family).
+ * W15 also resolves here (v39.6): the family tag write collided with the
+ * drawbridge-deck rider gate at gm_06_collision.c:513 / shell:2299, which
+ * tests W15==1. v38 wrote W15=0.0f (bits 0) so the gate never passed
+ * (latent bug — the old [15]=1 mark never executed, see gm_05_create.c:1002)
+ * but v39's tag (type 11 for every BONK card) made EVERY bridge drawer
+ * read as a deck. v39.7 restores W15=0 on write and drops the vestigial
+ * gate (both sites): the singleton UNI_BRIDGE_STATE check already covers
+ * drawer 0; drawer>=1 decks carry via the bridge anim loop, not this gate.
  */
 #define GM_DYN_BASE   0xBD00  /* header inside fixed ext (free: 0xBBC8-0xC000) */
 #define GM_DYN_MAGIC  0x474D4459  /* 'GMDY' */
 #define GM_DYN_MAXTYPES 16
 #define GM_DYN_PERSLOT 64     /* legacy: initial per-family hint only (v39: cabinet is unified/growing) */
-#define GM_DYN_CAB_INIT 1024  /* v39.6 bisect: FIXED size up front, grow disabled (was 256+grows) */
+#define GM_DYN_CAB_INIT 256  /* v39.7: small start; cabinet grows x2 on demand */
 #define GM_DYN_CAB_MAGIC 0x474D4342 /* 'GMCB' block header tag */
 static void Gm_LogCreated(const char *line);
 #define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + 16 * 4)  /* void* overflow block */
@@ -33,7 +48,7 @@ static void Gm_LogCreated(const char *line);
 #define GM_DYN_IDX0_BASE 0xBEE0  /* 16 families x {obj:U32, x/y/z:F32} */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
- *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 family type (v39 tag)
+ *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 spare (0; see v39.7 note)
  * Overlays: WHEEL: A=angle. SWIRL2: A=angle. WINDMILL: A=angle B=speed
  *  C=state D=counter E=decay. CHOMPER: A=cs B=liftY C=state D=counter.
  *  BRIDGE: A=angle C=state D=counter, pivot xyz in W3-5, deck render in W1. */
@@ -176,6 +191,7 @@ static int Gm_DynExtra(void *ext) { return *(int *)((char *)ext + GM_DYN_BASE + 
 #define GM_DYN_CAB_IDXOFF(cap) (GM_DYN_CAB_HDR + (cap) * GM_DYN_SLOT_SIZE)
 #define GM_DYN_CAB_BYTES(cap) (GM_DYN_CAB_IDXOFF(cap) + (cap) * 12)
 typedef struct { int type; int idx; int slot; } GmCabIdx;
+static int Gm_CabFreeBlock(void *blk); /* v39.7 fwd: grow frees the old block */
 static void *Gm_CabBlock(void *ext) {
     void *blk;
     if (!ext) return NULL;
@@ -211,18 +227,40 @@ static void *Gm_EnsureCabinet(void *ext, int need) {
     cap = ((int *)blk)[2];
     total = ((int *)blk)[1];
     if (need <= cap) return blk; /* fits: caller appends at slot = total < cap */
-    /* v39.6 BISECT: grow DISABLED. v39.5 Tower load hung/crashed with
-     * zero frees active, implicating either this grow path (alloc-new +
-     * copy + free-old mid-load) or the block layout (64B header shift).
-     * Fixed 1024-card allocation (GM_DYN_CAB_INIT) covers every stock
-     * level many times over (max ~54 same-family). If Tower loads with
-     * this build, the grow path is guilty; if it still hangs, the
-     * layout/index is. Fail closed (return NULL -> create dropped+logged)
-     * rather than ever growing. */
-    { char gb[128];
-      wsprintfA(gb, "DYN: cabinet FULL need=%d cap=%d total=%d (v39.6 no-grow)", need, cap, total);
-      Gm_LogCreated(gb); }
-    return NULL;
+    /* v39.7: grow x2. Alloc-new + copy + free-old. Safe by the cabinet
+     * invariant: card pointers are never cached across creates (callers
+     * re-resolve via Gm_DynSlotPtr every use), so the move is invisible.
+     * Fail-closed: alloc failure leaves the old block untouched and the
+     * create is dropped+logged by the caller. The copy covers exactly
+     * header + total cards + total index entries of the OLD block; the
+     * rest of the new block stays zeroed (HEAP_ZERO_MEMORY). */
+    {
+        int ncap = cap * 2;
+        void *nb;
+        GmCabIdx *oix, *nix;
+        while (ncap < need) ncap *= 2;
+        nb = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+            (DWORD)GM_DYN_CAB_BYTES(ncap));
+        if (!nb) {
+            char gb[128];
+            wsprintfA(gb, "DYN: cabinet GROW-FAIL need=%d cap=%d total=%d (v39.7)",
+                need, cap, total);
+            Gm_LogCreated(gb);
+            return NULL;
+        }
+        memcpy(nb, blk, (size_t)GM_DYN_CAB_IDXOFF(cap) + (size_t)total * 12);
+        oix = (GmCabIdx *)((char *)blk + GM_DYN_CAB_IDXOFF(cap));
+        nix = (GmCabIdx *)((char *)nb + GM_DYN_CAB_IDXOFF(ncap));
+        memcpy(nix, oix, (size_t)total * 12);
+        ((int *)nb)[2] = ncap; /* capacity; total/hits/misses copied verbatim */
+        *(void **)((char *)ext + GM_DYN_OVF_PTR) = nb;
+        *(int *)((char *)ext + GM_DYN_OVF_CAP) = ncap;
+        Gm_CabFreeBlock(blk);
+        { char gb[160];
+          wsprintfA(gb, "DYN: cabinet GROW %d->%d total=%d (v39.7)", cap, ncap, total);
+          DebugLog(gb); Gm_LogCreated(gb); }
+        return nb;
+    }
 }
 static void *Gm_EnsureOverflow(void *ext) { return Gm_EnsureCabinet(ext, 1); }
 /* Free ONE cabinet heap block (v39.2: split from Gm_FreeDynamic).
@@ -246,18 +284,28 @@ static int Gm_CabFreeBlock(void *blk) {
  * only via its own magic check... which recycled heap memory can
  * satisfy by coincidence. HeapValidate in Gm_CabFreeBlock closes that. */
 void Gm_FreeDynamic(void *ext) {
-    /* v39.5 BISECT: deliberately leak the cabinet block (v38 behavior).
-     * The v39.0-v39.4 free paths are the prime suspects for the
-     * whiteout-after-first-load (double-free / free-while-live on the
-     * reload-same-ext path). This build keeps unified growing storage
-     * but NEVER frees a cabinet block at teardown. Cards are per-board
-     * and small (~20KB/level at cap 256); the leak is acceptable for
-     * bisect. The grow path still frees the superseded block (safe:
-     * no live card pointers are cached across creates — verified).
-     * Null the ext fields so a re-used ext starts clean. */
+    /* v39.10 FIX (user box: every level after the first white-screens):
+     * DESTROY the cabinet block here (magic + HeapValidate + HeapFree,
+     * Gm_CabFreeBlock). v39.5's "leak but null the fields" left the old
+     * cabinet block ALIVE on the process heap while nulling OVF_PTR —
+     * the game's operator-new then RECYCLES that block for level-2
+     * objects (meshWorld, renders, ...) whose headers overwrite it.
+     * On the reload-same-ext path the stale OVF_PTR is dead weight and
+     * Gm_EnsureDynamic frees it via here (cursors-zero check) — with
+     * the fields already nulled by a prior Gm_FreeDynamic call, nothing
+     * guarded the recycled block except Gm_CabBlock's GMCB check, and
+     * the LEAKED block itself was free game for the allocator. Freeing
+     * the block removes the recycle hazard entirely. Double-free is
+     * impossible: OVF_PTR is nulled BEFORE the free, and Gm_CabFreeBlock
+     * re-checks magic+HeapValidate. ORDER MATTERS: read+null first,
+     * then free — never the reverse (0xBDA0/0xBDA4 writes in the caller
+     * must precede any HeapFree of the ext itself). */
+    void *blk;
     if (!ext) return;
+    blk = *(void **)((char *)ext + GM_DYN_OVF_PTR);
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;
+    if (blk) Gm_CabFreeBlock(blk);
 }
 static void *Gm_DynSlotPtr(void *ext, int type, int idx) {
     /* idx 0 = legacy singleton (caller uses existing UNI_* slot).
@@ -440,7 +488,7 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
     ((float *)slot)[12] = 0.0f;
     ((float *)slot)[13] = 0.0f;
     ((float *)slot)[14] = 0.0f;
-    ((int *)slot)[15] = type; /* v39: family tag (was spare-zeroed) */
+    ((float *)slot)[15] = 0.0f; /* v39.7: spare word (v38 semantics; see header) */
     wsprintfA(dbg, "DYNCREATE: %s #%d obj=0x%08X pos=%d,%d,%d s1='%.48s'",
         Gm_TypeName(type), idx, (DWORD)obj, (int)x, (int)y, (int)z,
         s1name ? s1name : "?");
@@ -474,6 +522,9 @@ static void Gm_SetSlotMesh(void *ext, int type, int idx, void *mesh) {
     slot = Gm_DynSlotPtr(ext, type, idx);
     if (slot) ((DWORD *)slot)[0] = (DWORD)mesh;
 }
+/* v39.8: exact touch -> drawer index (defined in gm_06; declared here so
+ * the shell's gm_exact_obj family scan and gm_06 share one resolver). */
+static int Gm_ExactDrawerIndex(void *ext, int type, int ent);
 static int Gm_DrawerCount(void *ext, int type) {
     /* Live truth = create cursors (actual registrations), NOT the Step-1b
      * census (the S1 list fills during Setup, after the census runs). */

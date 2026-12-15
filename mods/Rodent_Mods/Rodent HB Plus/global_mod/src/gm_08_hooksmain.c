@@ -212,6 +212,17 @@ static void UniversalConstructor(void *board, int raceIndex) {
              * 2026-11-25.) Pre-Setup hooks get wiped by Setup's +0x4394
              * re-init (native setup does the same). */
             if (ext) SkySceneTails(board, ext);
+            /* Step 6e-glass: re-fill smasher DAT after Setup. Board_Setup's
+             * scene-init (0x41C5B0) runs BEFORE create and the native scene
+             * consumes SMASHER S1s itself, so the create-time mirrors in
+             * gm_05 (and FillGlassSmasherDat pre-Setup) get wiped/never
+             * stick: on-box log shows [glass] REND p1=0,0,z (X/Y zeroed by
+             * Setup, Z surviving) — pane 1's tenbonus then checks
+             * BoardHasOffset(+0x436C) against a zeroed slot and the
+             * TENBONUS1 handler's position gate fails silently (clink
+             * only, no flag/score). Re-fill here, post-Setup, exactly
+             * like Step 6e's master-UI re-apply. */
+            if (ext && meshWorld) FillGlassSmasherDat(board, ext, meshWorld);
             /* Step 6e: master-UI re-apply. Proven live (rig mem-read):
              * Setup heap-duplicates the title/boardname and rewrites 0x1508
              * from the slot stock, wiping the ctor-time Ui_ApplyRace writes

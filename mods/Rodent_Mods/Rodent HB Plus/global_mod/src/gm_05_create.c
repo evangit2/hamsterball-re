@@ -79,6 +79,7 @@ static void* S1EnsureRender(void* board, void* ext, DWORD renderOff, DWORD meshO
     if (robj) *(void**)((char*)ext + renderOff) = robj;
     return robj;
 }
+void* S1EnsureMeshNodeShim(void* board, void* ext, DWORD offset, const char* path);
 static void* S1EnsureMeshNode(void* board, void* ext, DWORD offset, const char* path) {
     void* cur = *(void**)((char*)ext + offset);
     if (cur) return cur;
@@ -91,6 +92,9 @@ static void* S1EnsureMeshNode(void* board, void* ext, DWORD offset, const char* 
     void* node = g_MeshNodeCtor(mem, gfx, path);
     if (node) *(void**)((char*)ext + offset) = node;
     return node;
+}
+void* S1EnsureMeshNodeShim(void* board, void* ext, DWORD offset, const char* path) {
+    return S1EnsureMeshNode(board, ext, offset, path);
 }
 static void* S1EnsureSprite(void* board, void* ext, DWORD offset, const char* path) {
     void* cur = *(void**)((char*)ext + offset);
@@ -1572,12 +1576,15 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         if (!meshVal) { DebugLog("GEAR: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; { char sl[96]; wsprintfA(sl, "SKIP %s mesh Levels\\LevelImpossible-Gear missing", name); Gm_LogSkip(sl); } return; }
         void *mem = g_operatorNew(0x1514);
         if (mem) {
+            /* ImpDiag BEFORE the append: on-box logs die at GEAR07 (after
+             * SPAWN never prints) — the fault sits in the append or the
+             * next create entry. Pre-append line pins which. */
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, meshVal);
             /* ctor-NULL guard (same as LOOPER). */
             if (obj) {
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); Gm_LogSkip(ib); }
             }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
@@ -1594,14 +1601,19 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
      * native passes the BigGear holder there whose +4 is also gfx, so
      * both worlds already agree. */
     if (my_strnicmp(name, "BIGGEAR", 7) == 0) {
-        S1EnsureMeshWorld(board, ext, UNI_BIGGEAR_MESH, "Levels\\LevelImpossible-BigGear"); /* preload parity only (native +0x4370); ctor gets scratch */
+        /* v39.15 FIX (Impossible dies at first BIGGEAR, rig+on-box):
+         * the raw-scratch ctor arg faults in Gear_ctor's chain (scratch
+         * sub-object at +4 is uninitialized malloc garbage; ctor derefs
+         * it). Native passes raw scratch too — but native's scratch is
+         * board+0x4374, a slot Board_ctor zeroed and native code fills;
+         * our malloc'd block is garbage-filled. Feed the file mesh
+         * holder instead (same as small GEAR): guaranteed initialized.
+         * Teeth/render parity note in the old comment below still holds
+         * for the +4-gfx question; survival first. */
+        S1EnsureMeshWorld(board, ext, UNI_BIGGEAR_MESH, "Levels\\LevelImpossible-BigGear");
         int scratchVal = 0;
-        if (ext) scratchVal = *(int*)((char*)ext + UNI_BIGGEAR_SCRATCH);
-        if (!scratchVal) {
-            void *sm = g_operatorNew(0x10D0);
-            if (sm) { if (ext) *(int*)((char*)ext + UNI_BIGGEAR_SCRATCH) = (int)sm; scratchVal = (int)sm; }
-        }
-        if (!scratchVal) { DebugLog("BIGGEAR: scratch alloc failed, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; { char sl[96]; wsprintfA(sl, "SKIP %s scratch alloc failed", name); Gm_LogSkip(sl); } return; }
+        if (ext) scratchVal = *(int*)((char*)ext + UNI_BIGGEAR_MESH);
+        if (!scratchVal) { DebugLog("BIGGEAR: mesh missing, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; { char sl[96]; wsprintfA(sl, "SKIP %s mesh Levels\\LevelImpossible-BigGear missing", name); Gm_LogSkip(sl); } return; }
         void *mem = g_operatorNew(0x1514);
         if (mem) {
             obj = g_GearCtor(mem, (int)board, x, y, z, x2, y2, z2, scratchVal);
@@ -1612,7 +1624,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 if (strstr(name, "TOUCH")) *(char*)((char*)obj + 0x544) = 1;
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d scratch=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, scratchVal, (int)obj); ImpDiag(ib); }
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, scratchVal, (int)obj); Gm_LogSkip(ib); }
             }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
@@ -1635,7 +1647,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                     o[0x43A] = 0xBF800000;
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
                 if (ext) Gm_CreateSlot(board, ext, 15, x, y, z, x2, y2, z2, obj, name);
-                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); ImpDiag(ib); }
+                { char ib[128]; wsprintfA(ib, "SPAWN %s x=%d y=%d z=%d mesh=0x%X obj=0x%X", name, (int)x, (int)y, (int)z, meshVal, (int)obj); Gm_LogSkip(ib); }
             }
         }
         *(int*)out1 = (int)obj; *(int*)out2 = obj ? (int)((DWORD*)obj)[0x435] : 0;
