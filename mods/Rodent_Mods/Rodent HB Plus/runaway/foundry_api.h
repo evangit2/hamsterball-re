@@ -8,14 +8,19 @@
  *
  *   HMODULE h = GetModuleHandleA("badball_foundry.dll");
  *   freg_fn reg = (freg_fn)GetProcAddress(h, "Foundry_RegisterBrain");
- *   if (reg) reg("RUNAWAY", my_tick, NULL);
+ *   if (reg) reg("RUNAWAY", my_tick, my_ctx);
  *
  * Tick signature: void (__cdecl *fn)(foundry_ctx_t* c).
  * c->ball / c->player are live game ball pointers (badball vtable on ball,
  * player may be 0). c->tick is the foundry tick counter. c->bus is always
  * NULL: brains that talk to other mods bring their own HamsterBus.
- * Same rules as every polling mod: IsBadReadPtr everything, pause/quit
- * are gated for you (you only get called in-race), no .text patches.
+ * c->ctx is the void* you handed to Foundry_RegisterBrain for this type
+ * (NULL if you passed NULL) — your per-type private state. Same rules as
+ * every polling mod: IsBadReadPtr everything, pause/quit are gated for
+ * you (you only get called in-race), no .text patches.
+ *
+ * Foundry_Version() returns 4 (API v4, ctx delivery). Old v3 brains keep
+ * working unchanged: their ctx slot was simply never delivered.
  */
 #ifndef FOUNDRY_API_H
 #define FOUNDRY_API_H
@@ -25,6 +30,7 @@ typedef struct {
     int player;  /* player ball (0 if none) */
     int tick;    /* foundry tick counter */
     void* bus;   /* always NULL: brains bring their own HamsterBus */
+    void* ctx;   /* the ctx you registered with: per-type private state */
 } foundry_ctx_t;
 
 /* Body a brain mod defines for itself (no .ball file needed). Fill name +

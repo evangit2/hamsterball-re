@@ -195,7 +195,7 @@ static void try_register(void) {
     h = GetModuleHandleA("badball_foundry.dll");
     if (!h) return;
     ver = (foundry_version_fn)GetProcAddress(h, "Foundry_Version");
-    if (!ver || ver() != 3) return;
+    if (!ver || ver() < 3 || ver() > 4) return;
     /* Body first (self-describing: no .ball file), then the brain. */
     def = (foundry_body_fn)GetProcAddress(h, "Foundry_DefineBody");
     if (def) {

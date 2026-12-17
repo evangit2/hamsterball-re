@@ -1,4 +1,4 @@
-# Runaway (HB+ v3) — a foundry brain: the ball that flees you.
+# Runaway (HB+ v4) — a foundry brain: the ball that flees you.
 
 This mod holds no spawner, no S1 scan, no looks, no `.ball` file. It hands
 one body definition plus one tick
@@ -11,7 +11,7 @@ nudge can never compound. Plus `runaway.near` = 1-dist/300 while close
 
 ## Install
 
-HB+ v3 loader, `Mods/` folder: one file, `runaway.dll`. Reboot after
+HB+ v4 loader, `Mods/` folder: one file, `runaway.dll`. Reboot after
 adding. Without the foundry present it does nothing (no host, no spawn).
 
 ## Notes

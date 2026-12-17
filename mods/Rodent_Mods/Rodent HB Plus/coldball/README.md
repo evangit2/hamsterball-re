@@ -1,4 +1,4 @@
-# Coldball (HB+ v3) — a foundry brain: the cold ball.
+# Coldball (HB+ v4) — a foundry brain: the cold ball.
 
 This is the hb+ `coldball`, rehoused as a foundry brain in a single
 file: same S1 name (`COLDBALL`, `COLDBALL1..`), same body (size
@@ -17,7 +17,7 @@ before — harmless without it.
 
 ## Install
 
-HB+ v3 loader, `Mods/` folder: one file, `coldball.dll`, next to
+HB+ v4 loader, `Mods/` folder: one file, `coldball.dll`, next to
 `badball_foundry.dll`. Reboot after adding.
 
 ## Notes

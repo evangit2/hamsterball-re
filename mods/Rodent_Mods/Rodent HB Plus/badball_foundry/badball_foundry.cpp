@@ -13,22 +13,19 @@
  * it once per live ball per tick. No brain registered -> the ball runs
  * pure native (constructor params only).
  *
- * File format: key=value lines, '#' comments. Keys (all optional,
- * defaults give a plain native ball):
- *   name=COLDBALL        S1 prefix (bare + trailing digits)
- *   radius=35            CreateBadBall radius (AI fields are fixed:
+ * Body (via Foundry_DefineBody, see foundry_api.h):
+ *   name                 S1 prefix (bare + trailing digits)
+ *   radius               body size only (AI fields are spawn-wide:
  *                        chase/home huge, spin 0 — brains own them)
- *   tint_r/tint_g/tint_b diffuse preset (absent = mesh keeps its own)
- *   emi_r/emi_g/emi_b    emission preset (absent = no emission touch)
- *   emi_on=0             1 = arm emission (ball+0xC80)
- *   mesh=8ball           body mesh: shelf names (8ball default, funball,
- *                        bell, dizzy, mousetrap) borrow native shapes
- *                        through the per-draw gate. Anything else names a
- *                        file: Meshes\<value>.MESH on disk, loaded once
- *                        through the game's own mesh loader. The foundry
- *                        installs the per-draw gate itself (HB+ gives mods
- *                        no per-ball-draw callback).
- *   (unknown keys, incl. the old tag=, are ignored.)
+ *   tint_r/g/b           diffuse preset (absent/zero = mesh keeps its own)
+ *   emi_r/g/b + emi_on   emission preset (absent/zero = no emission touch)
+ *   mesh                 shelf names (8ball default, funball, bell, dizzy,
+ *                        mousetrap) borrow native shapes through the
+ *                        per-draw gate. Anything else names a file:
+ *                        Meshes\<value>.MESH on disk, loaded once through
+ *                        the game's own mesh loader. The foundry installs
+ *                        the per-draw gate itself (HB+ gives mods no
+ *                        per-ball-draw callback).
  *
  * Requires: HB+ v3 loader, Mods/ folder. One verify-or-skip .text detour
  * (the per-draw mesh gate at Ball_Render+0); everything else is spawn +
@@ -161,6 +158,8 @@ static int brain_name_eq(const char* a, const char* b) {
     return 1;  /* both run past 31: our slots are 32-capped anyway */
 }
 
+/* tick fn + ctx for a type name, in one lookup (brain_for stays for the
+ * status log; brain_ctx was dead — ctx now rides foundry_ctx_t). */
 static foundry_tick_fn brain_for(const char* name) {
     int i;
     if (!name || !name[0]) return NULL;
@@ -169,13 +168,17 @@ static foundry_tick_fn brain_for(const char* name) {
             return g_brains[i].fn;
     return NULL;
 }
-static void* brain_ctx(const char* name) {
+static void brain_for_type(const char* name, foundry_tick_fn* fn, void** ctx) {
     int i;
-    if (!name || !name[0]) return NULL;
+    *fn = NULL;
+    *ctx = NULL;
+    if (!name || !name[0]) return;
     for (i = 0; i < g_nbrains; i++)
-        if (brain_name_eq(g_brains[i].name, name) && g_brains[i].fn)
-            return g_brains[i].ctx;
-    return NULL;
+        if (brain_name_eq(g_brains[i].name, name) && g_brains[i].fn) {
+            *fn = g_brains[i].fn;
+            *ctx = g_brains[i].ctx;
+            return;
+        }
 }
 
 /* Brains are per-process (DLLs stay loaded); types reload per boot.
@@ -756,13 +759,16 @@ static void __thiscall game_update_impl(void*) {
             continue;
         }
         {
-            foundry_tick_fn fn = brain_for(t->name);
+            foundry_tick_fn fn;
+            void* bctx;
+            brain_for_type(t->name, &fn, &bctx);
             if (fn) {
                 foundry_ctx_t c;
                 c.ball = bb;
                 c.player = player;
                 c.tick = g_tick;
                 c.bus = NULL;  /* brains bring their own bus */
+                c.ctx = bctx;
                 fn(&c);
             }
         }
@@ -810,7 +816,7 @@ extern "C" __declspec(dllexport) HamsterballAPI* CreateModInstance() {
 
 /* ---- carrier API: brains live in other DLLs, register here ---- */
 extern "C" __declspec(dllexport) int __cdecl Foundry_Version(void) {
-    return 3;
+    return 4;
 }
 
 /* A mod defines its body in code. First definition wins; a second

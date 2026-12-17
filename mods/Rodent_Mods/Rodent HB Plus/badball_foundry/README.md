@@ -1,4 +1,4 @@
-# BadballFoundry (HB+ v3)
+# BadballFoundry (HB+ v4)
 
 One mod, many badballs. Each ball is a small DLL: a body (name, size,
 look) plus optionally a brain (whatever it does). Add S1 ref points
@@ -33,7 +33,7 @@ Two definers, one name: first wins, second is logged and skipped.
 
 ## Install
 
-HB+ v3 loader, `Mods/` folder: `badball_foundry.dll` plus the ball
+HB+ v4 loader, `Mods/` folder: `badball_foundry.dll` plus the ball
 DLLs next to it. Reboot after adding. Log: `foundry.log` next to the
 DLL (INIT first, edges only).
 
@@ -41,7 +41,9 @@ DLL (INIT first, edges only).
 
 - Max 12 types per boot. The foundry's own ball list is the authority
   for which balls are ours — no tag byte, no stamp, no bit cap. Brains
-  register by type name.
+  register by type name. `Foundry_Version()` returns 4 (ctx delivery:
+  the void* a brain registers with arrives as `c->ctx` each tick;
+  v3 brains keep working unchanged).
 - No brain registered for a type: the ball runs pure native.
 
 ## Build
