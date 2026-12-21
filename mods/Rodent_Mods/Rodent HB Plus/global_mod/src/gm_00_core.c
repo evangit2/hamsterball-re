@@ -2014,118 +2014,98 @@ next_rf_line:
     InitRaceFilesDefaults();
 }
 
-/* ── Dynamic race override (Option 2): another mod publishes a path hash
- * on HamsterBus ("race.<n>.pathhash" LEVEL, float bits) and drops the
- * full path + hash into race_override.txt (next to this DLL, same dir
- * as RaceFiles.txt). Format:
- *     5 = Levels\Tower\MyCustomTower
- *     # lines starting with # ; [ ignored; "Race 5:" also accepted.
- *     (.MESHWORLD suffix optional; bare names resolve like RaceFiles.)
- * global_mod reads the file ONLY if the bus level is present and its
- * bits match the file's FNV-1a hash of the canonical path string --
- * stale note files from previous sessions are ignored (no decider =>
- * no override). Checked per load in UniversalConstructor, highest
- * priority. Returns 1 + fills outPath (bare, extension stripped like
- * RaceFiles) on match. */
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
+
+/* ── Dynamic race override (behind the scenes, no txt handoff) ───────
+ * A decider mod (level_randomizer) publishes the pick per slot on
+ * HamsterBus and global_mod resolves it in memory. The bus carries no
+ * strings — only float-bit words (hambus.h) — so the contract is:
+ *   "race.<slot>.pathhash"  LEVEL: FNV-1a bits of the canonical path
+ *                           string (e.g. "levels\Tower"). Presence
+ *                           alone is the live-decider gate: no decider
+ *                           (or enabled=0) publishes nothing, so no
+ *                           override applies and RaceFiles rules.
+ *   "race.<slot>.content"   LEVEL: content race id 1..15 (0 = custom /
+ *                           secret path, no stock identity).
+ * global_mod reconstructs the canonical path from its OWN race tables
+ * (ContentIdFromPath over g_levelData meshPaths) and verifies it against
+ * the published hash before trusting it — a stale or foreign note can
+ * never redirect a load. Custom/secret picks (cid 0) have no stock row
+ * to reconstruct from and are DECLINED (logged as hash-mismatch): the
+ * decider must express those through RaceFiles instead. Checked per
+ * load in UniversalConstructor, highest priority. */
 static unsigned Gm_Fnv1a(const char *s) {
     unsigned h = 2166136261u;
     while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
     return h;
 }
-static void Gm_CanonRacePath(char *out, int outSize, const char *in) {
-    char tmp[MAX_PATH];
-    my_strncpy(tmp, in, MAX_PATH);
-    trim_str(tmp);
-    { int l = (int)strlen(tmp);
-      if (l >= 10 && my_strnicmp(tmp + l - 10, ".MESHWORLD", 10) == 0) tmp[l - 10] = 0; }
-    if (my_strnicmp(tmp, "levels\\", 7)==0 || my_strnicmp(tmp, "levels/", 7)==0 ||
-        my_strnicmp(tmp, "Levels\\", 7)==0 || my_strnicmp(tmp, "Levels/", 7)==0 ||
-        my_strnicmp(tmp, "custom\\", 7)==0 || my_strnicmp(tmp, "Custom\\", 7)==0) {
-        my_strncpy(out, tmp, outSize);
-    } else {
-        wsprintfA(out, "levels\\%s", tmp);
-    }
-}
-/* Reads race_override.txt next to RaceFiles.txt. pubHash = bus bits.
- * outPath gets the matched canonical path. Returns 1 on hash match. */
-static int Gm_LoadRaceOverride(int raceIndex, unsigned pubHash, char *outPath, int outSize) {
-    char path[MAX_PATH];
-    HANDLE h; DWORD fsize, br = 0; char *buf; char *line;
-    if (!g_raceFilesPath[0] || raceIndex < 1 || raceIndex > 15) return 0;
-    strcpy(path, g_raceFilesPath);
-    { char *p = strrchr(path, '\\'); if (p) strcpy(p + 1, "race_override.txt"); else strcpy(path, "race_override.txt"); }
-    /* v39.93: retry briefly on sharing violation. The decider rewrites
-     * this note (CREATE_ALWAYS, share=0) on every board change; a probe
-     * landing in that window otherwise reads as "no override" (menus and
-     * ctor identity probes failed exactly then). Load/menu paths only. */
-    { int tryN;
-      for (tryN = 0; tryN < 6; tryN++) {
-          h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-          if (h != INVALID_HANDLE_VALUE) break;
-          if (GetLastError() != ERROR_SHARING_VIOLATION) break;
-          Sleep(2);
-      } }
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    fsize = GetFileSize(h, NULL);
-    if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x10000) { CloseHandle(h); return 0; }
-    buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize + 1);
-    if (!buf) { CloseHandle(h); return 0; }
-    if (!ReadFile(h, buf, fsize, &br, NULL) || br != fsize) { HeapFree(GetProcessHeap(),0,buf); CloseHandle(h); return 0; }
-    CloseHandle(h);
-    buf[fsize] = 0;
-    line = buf;
-    if (fsize >= 3 && (unsigned char)line[0]==0xEF && (unsigned char)line[1]==0xBB && (unsigned char)line[2]==0xBF) line += 3;
-    while (line < buf + br) {
-        char *eol = line; char saved;
-        char *pnt; int raceNum = 0; char *sep;
-        while (*eol && *eol != '\n' && *eol != '\r') eol++;
-        saved = *eol; *eol = 0;
-        pnt = line; while (*pnt==' '||*pnt=='\t') pnt++;
-        if (*pnt=='\0' || *pnt=='#' || *pnt==';' || *pnt=='[') goto next_ovr;
-        { char *q=pnt; while (*q) { if (*q>='0'&&*q<='9') { int v=atoi(q); if (v>=1&&v<=15) { raceNum=v; break; } while (*q>='0'&&*q<='9') q++; } else q++; } }
-        if (!raceNum) goto next_ovr;
-        if (raceNum == raceIndex) {
-            sep = pnt; while (*sep>='0'&&*sep<='9') sep++;
-            while (*sep==' '||*sep=='\t') sep++;
-            if (*sep=='R'||*sep=='r') { while (*sep && *sep!=':' && *sep!='=') sep++; }
-            if (*sep!=':' && *sep!='=') { char *alt=pnt; while (*alt && *alt!=':' && *alt!='=') alt++; if (*alt==':'||*alt=='=') sep=alt; else goto next_ovr; }
-            { char *val = sep+1; char *cmt; char canon[MAX_PATH];
-              while (*val==' '||*val=='\t') val++;
-              trim_str(val);
-              cmt = val; while (*cmt && *cmt!='#' && *cmt!=';') cmt++;
-              if (*cmt) { *cmt=0; trim_str(val); }
-              Gm_CanonRacePath(canon, sizeof(canon), val);
-              if (Gm_Fnv1a(canon) == pubHash) {
-                  my_strncpy(outPath, canon, outSize);
-                  HeapFree(GetProcessHeap(),0,buf);
-                  return 1;
-              }
-            }
+/* Canonical path for a content race id (1..15), reconstructed from the
+ * shared level tables. The decider's folder-primary spellings
+ * ("levels\Tower", "levels\level4") hash differently, so the candidate
+ * set below re-spells this content's path the ways a decider may have
+ * published it; the caller verifies by hash. Returns 1 + writes the
+ * matched spelling to outPath (extension stripped, verbatim case). */
+static int Gm_CanonForContent(int cid, unsigned pubHash, char *outPath, int outSize) {
+    static const char *const folders[16] = { "", "Warm-Up", "Beginner", "Intermediate",
+        "Dizzy", "Tower", "Up", "Neon", "Expert", "Odd",
+        "Toob", "Wobbly", "Glass", "Sky", "Master", "Impossible" };
+    char cand[MAX_PATH];
+    int t;
+    if (cid < 1 || cid > 15) return 0;
+    for (t = 0; t < 4; t++) {
+        switch (t) {
+            case 0: wsprintfA(cand, "levels\\%s", folders[cid]); break;
+            case 1: wsprintfA(cand, "Levels\\%s", folders[cid]); break;
+            case 2: my_strncpy(cand, g_levelData[cid].meshPath, MAX_PATH); break;
+            default: wsprintfA(cand, "levels\\%s", g_levelData[cid].meshPath); break;
         }
-next_ovr:
-        *eol = saved;
-        line = eol + 1;
-        if (saved=='\r' && line < buf+br && *line=='\n') line++;
+        { int l = (int)strlen(cand);
+          if (l >= 10 && my_strnicmp(cand + l - 10, ".MESHWORLD", 10) == 0) cand[l - 10] = 0; }
+        if (Gm_Fnv1a(cand) == pubHash) {
+            my_strncpy(outPath, cand, outSize);
+            return 1;
+        }
     }
-    HeapFree(GetProcessHeap(),0,buf);
+    return 0;
+}
+/* Bus-only resolve: reads race.<slot>.content + race.<slot>.pathhash.
+ * Returns 1 on hash-verified match (outPath = canonical path), 0 when
+ * the decider is silent. A present-but-unverifiable pick (custom path,
+ * or a spelling outside the candidate set) is DECLINED, never guessed,
+ * and logged once per board so the decider's intent stays visible. */
+static int Gm_LoadRaceOverrideBus(int raceIndex, char *outPath, int outSize) {
+    int cid = 0;
+    unsigned pub = 0;
+    if (raceIndex < 1 || raceIndex > 15) return 0;
+    { extern hbus_t *g_bus;
+      char lname[48]; float fv = 0.0f;
+      if (!g_bus) return 0;
+      wsprintfA(lname, "race.%d.content", raceIndex);
+      if (!hbus_get(g_bus, lname, &fv)) return 0; /* no decider: silent */
+      { unsigned bits; memcpy(&bits, &fv, 4); cid = (int)bits; }
+      wsprintfA(lname, "race.%d.pathhash", raceIndex);
+      fv = 0.0f;
+      if (!hbus_get(g_bus, lname, &fv)) return 0;
+      memcpy(&pub, &fv, 4);
+    }
+    if (!pub) return 0;
+    if (Gm_CanonForContent(cid, pub, outPath, outSize)) return 1;
+    { char dl[256];
+      wsprintfA(dl, "[raceovr] race=%d DECLINED cid=%d pub=0x%08X (no canonical match; custom picks must ride RaceFiles)\r\n",
+          raceIndex, cid, pub);
+      Gm_LogSkip(dl); }
     return 0;
 }
 
 
 /* Effective race path for "what will actually load" (content identity +
- * board UI): race_override hash match first (same gate as
+ * board UI): bus override hash match first (same gate as
  * UniversalConstructor in gm_08), else RaceFiles/default. Result is
  * ResolveRacePath+fallback resolved. Non-static (single-TU chapters). */
 int Gm_ResolveEffectiveRacePath(int raceIndex, char *out, int outSize) {
     char ovr[MAX_PATH]; const char *raw = NULL;
     if (raceIndex < 1 || raceIndex > 15 || !out || outSize < 2) return 0;
-    { extern hbus_t *g_bus;
-      if (g_bus) {
-          char lname[48]; float fv = 0.0f;
-          wsprintfA(lname, "race.%d.pathhash", raceIndex);
-          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
-              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) raw = ovr; }
-      } }
+    if (Gm_LoadRaceOverrideBus(raceIndex, ovr, sizeof(ovr))) raw = ovr;
     LoadRaceFiles();
     if (!raw) {
         if (g_raceFiles[raceIndex][0]) raw = g_raceFiles[raceIndex];
@@ -2137,20 +2117,14 @@ int Gm_ResolveEffectiveRacePath(int raceIndex, char *out, int outSize) {
     return 1;
 }
 /* v39.91 order-table support: effective content race for a slot =
- * ContentIdFromPath(effective path) when an override MATCHED (bus hash
- * + note), else 0 (= slot identity). gm_02 uses it for identity fields.
- * Match is probed directly: path-inequality vs RaceFiles is NOT the
- * signal (permuted RaceFiles can coincidentally name the same file). */
+ * ContentIdFromPath(effective path) when a bus override MATCHED, else
+ * 0 (= slot identity). gm_02 uses it for identity fields. Match is
+ * probed directly: path-inequality vs RaceFiles is NOT the signal
+ * (permuted RaceFiles can coincidentally name the same file). */
 int Gm_EffectiveContentRace(int raceIndex, char *effPathOut, int effSize) {
     char ovr[MAX_PATH]; int matched = 0;
     if (raceIndex < 1 || raceIndex > 15) return 0;
-    { extern hbus_t *g_bus;
-      if (g_bus) {
-          char lname[48]; float fv = 0.0f;
-          wsprintfA(lname, "race.%d.pathhash", raceIndex);
-          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
-              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) matched = 1; }
-      } }
+    if (Gm_LoadRaceOverrideBus(raceIndex, ovr, sizeof(ovr))) matched = 1;
     if (!matched) {
         if (effPathOut && effSize > 0) {
             char eff[MAX_PATH];
@@ -2166,21 +2140,16 @@ int Gm_EffectiveContentRace(int raceIndex, char *effPathOut, int effSize) {
       if (effPathOut && effSize > 0) my_strncpy(effPathOut, eff, effSize);
       return ContentIdFromPath(eff); /* 0=custom/secret: caller keeps slot row */ }
 }
-/* v39.93: 1 iff a hash-matched override exists for this slot (any
- * content incl. cid-0 custom/secret); outPath gets the CANON path
- * (unresolved, pre-doubling). Menus key off MATCH, not path inequality. */
+/* v39.93: 1 iff a hash-matched bus override exists for this slot;
+ * outPath gets the CANON path (unresolved, pre-doubling). Menus key off
+ * MATCH, not path inequality. (Custom/secret picks are declined by the
+ * bus resolver — see Gm_LoadRaceOverrideBus.) */
 int Gm_OverrideMatchedPath(int raceIndex, char *outPath, int outSize) {
     char ovr[MAX_PATH];
     if (raceIndex < 1 || raceIndex > 15) return 0;
-    { extern hbus_t *g_bus;
-      if (g_bus) {
-          char lname[48]; float fv = 0.0f;
-          wsprintfA(lname, "race.%d.pathhash", raceIndex);
-          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
-              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) {
-                  if (outPath && outSize > 0) my_strncpy(outPath, ovr, outSize);
-                  return 1;
-              } } }
+    if (Gm_LoadRaceOverrideBus(raceIndex, ovr, sizeof(ovr))) {
+        if (outPath && outSize > 0) my_strncpy(outPath, ovr, outSize);
+        return 1;
     }
     return 0;
 }

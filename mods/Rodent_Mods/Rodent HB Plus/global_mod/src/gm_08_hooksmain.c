@@ -27,31 +27,18 @@ static void UniversalConstructor(void *board, int raceIndex) {
     }
 
     LoadRaceFiles();
-    /* Dynamic override (Option 2): decider publishes "race.<n>.pathhash"
-     * (FNV-1a of canonical path) on HamsterBus + matching entry in
-     * race_override.txt. Hash-gated, so stale notes are ignored. */
+    /* Dynamic override (bus-only, behind the scenes): a decider mod
+     * publishes "race.<n>.content" + "race.<n>.pathhash" LEVELs on
+     * HamsterBus; global_mod reconstructs the canonical path from its
+     * own race tables and verifies it against the published hash.
+     * No txt handoff. Declined picks (custom paths) log themselves. */
     char ovrPathBuf[MAX_PATH];
     const char *ovrPath = NULL;
-    {
-        extern hbus_t *g_bus;
-        if (g_bus) {
-            char lname[48]; float fv = 0.0f;
-            wsprintfA(lname, "race.%d.pathhash", raceIndex);
-            if (hbus_get(g_bus, lname, &fv)) {
-                unsigned pub;
-                memcpy(&pub, &fv, 4);
-                if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovrPathBuf, sizeof(ovrPathBuf))) {
-                    char ol[700];
-                    wsprintfA(ol, "[raceovr] race=%d override -> '%s' (hash match)", raceIndex, ovrPathBuf);
-                    Gm_LogSkip(ol);
-                    ovrPath = ovrPathBuf;
-                } else {
-                    char ol[700];
-                    wsprintfA(ol, "[raceovr] race=%d hash published, no matching note (ignored)", raceIndex);
-                    Gm_LogSkip(ol);
-                }
-            }
-        }
+    if (Gm_LoadRaceOverrideBus(raceIndex, ovrPathBuf, sizeof(ovrPathBuf))) {
+        char ol[700];
+        wsprintfA(ol, "[raceovr] race=%d override -> '%s' (bus hash match)", raceIndex, ovrPathBuf);
+        Gm_LogSkip(ol);
+        ovrPath = ovrPathBuf;
     }
     /* RaceFiles.txt overrides everything: Race 1..15 -> file. Then LevelData, then g_meshPaths.
      * Bare names like "LoopyRace" resolve to "levels\\LoopyRace\\LoopyRace" if that

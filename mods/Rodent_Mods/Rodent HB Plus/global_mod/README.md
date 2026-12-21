@@ -83,8 +83,11 @@ Both files publish next to Hamsterball.exe / bass.dll (the exe dir),
 not in Mods\: `global_mod.log` (truncated per launch) and
 `RaceFiles.txt` (auto-generated with defaults on first run; a pre-1.0
 `Mods\RaceFiles.txt` is copied over once, never moved or deleted).
-`race_override.txt` (level_randomizer's note, read by global_mod) stays
-next to RaceFiles.txt.
+The level_randomizer handoff is bus-only (no txt): it publishes
+`race.<slot>.content` + `race.<slot>.pathhash` LEVELs and global_mod
+verifies the reconstructed canonical path by hash. Custom/secret picks
+are declined (loud `[raceovr] DECLINED` log) — express them via
+RaceFiles.txt.
 
 ## Build
 ./build.sh (chapters as C in one TU + C shell + nocrt; MinGW 17-entry
