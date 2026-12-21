@@ -1582,8 +1582,10 @@ typedef void (__thiscall *DispatchCollisionEvents_t)(void *board, void *ball, vo
 DispatchCollisionEvents_t g_OriginalDispatch = NULL;
 
 static unsigned char *g_trampoline = NULL;
-static char g_configPath[MAX_PATH] = "";
-static char g_raceFilesPath[MAX_PATH] = "";
+static char g_configPath[MAX_PATH] = ""; /* this DLL's own path (legacy RaceFiles spot) */
+static char g_raceFilesPath[MAX_PATH] = ""; /* exe-dir RaceFiles.txt (v1.0 publish spot) */
+static char g_raceFilesLegacyPath[MAX_PATH] = ""; /* Mods\RaceFiles.txt (copy source only) */
+static char g_gameDir[MAX_PATH] = ""; /* exe dir, trailing '\' (next to Hamsterball.exe/bass.dll) */
 static char g_raceFiles[16][MAX_PATH] = {{0}}; // 1..15, each holds mesh path like "levels\\level1"
 static char g_levelDir[MAX_PATH] = ""; // fallback dir for textures/sounds/sub-meshworlds (e.g. "levels\\MyLevel\\")
 /* Tower crash forensics: dispatcher records the last touch here (memory
@@ -1748,6 +1750,36 @@ static int ContentFileId(void *ext) {
  * Get config paths (next to this DLL)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* v1.0 publish spot: RaceFiles.txt (and the global_mod.log written by
+ * the shell) live next to Hamsterball.exe/bass.dll — the exe dir, which
+ * the game always resolves against — not in this DLL's Mods\ folder.
+ * Migration: an existing Mods\RaceFiles.txt (pre-1.0 installs) is COPIED
+ * here on first run (never moved/deleted), so custom mappings carry
+ * over; LoadRaceFiles then reads only the exe-dir path. */
+static int Gm_FileExists(const char *path) {
+    HANDLE h;
+    if (!path || !path[0]) return 0;
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+static void Gm_CopyFileTo(const char *src, const char *dst) {
+    HANDLE hs, hd;
+    char buf[4096]; DWORD n = 0;
+    if (!src || !dst || !src[0] || !dst[0]) return;
+    if (Gm_FileExists(dst)) return;
+    hs = CreateFileA(src, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hs == INVALID_HANDLE_VALUE) return;
+    hd = CreateFileA(dst, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hd == INVALID_HANDLE_VALUE) { CloseHandle(hs); return; }
+    while (ReadFile(hs, buf, sizeof(buf), &n, NULL) && n) {
+        DWORD w = 0;
+        if (!WriteFile(hd, buf, n, &w, NULL)) break;
+    }
+    CloseHandle(hd);
+    CloseHandle(hs);
+}
 static void GetConfigPath(void) {
     HMODULE hSelf = NULL;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
@@ -1756,16 +1788,28 @@ static void GetConfigPath(void) {
     if (hSelf && GetModuleFileNameA(hSelf, g_configPath, MAX_PATH)) {
         char *p = strrchr(g_configPath, '\\');
         if (p) {
-            /* RaceFiles.txt lives next to this DLL (was derived via the
-             * now-removed root LevelFeatures.txt path). g_configPath keeps
-             * the module path; DebugLog swaps the basename for its log name.
-             * v39.67 fix: p aliases g_configPath, so recompute the tail in
-             * g_raceFilesPath (writing p+1 left raceFiles pointing at the
-             * DLL itself -> LoadRaceFiles parsed PE binary and hung). */
-            strcpy(g_raceFilesPath, g_configPath);
-            p = strrchr(g_raceFilesPath, '\\');
+            /* Legacy spot (pre-1.0): RaceFiles.txt next to this DLL.
+             * Kept in g_raceFilesLegacyPath purely as the copy source. */
+            strcpy(g_raceFilesLegacyPath, g_configPath);
+            p = strrchr(g_raceFilesLegacyPath, '\\');
             if (p) strcpy(p + 1, "RaceFiles.txt");
         }
+    }
+    /* New spot: exe dir (next to Hamsterball.exe / bass.dll). */
+    if (!GetModuleFileNameA(NULL, g_gameDir, MAX_PATH)) g_gameDir[0] = 0;
+    else {
+        char *p = strrchr(g_gameDir, '\\');
+        if (!p) p = strrchr(g_gameDir, '/');
+        if (p) p[1] = 0; else g_gameDir[0] = 0;
+    }
+    if (g_gameDir[0]) {
+        wsprintfA(g_raceFilesPath, "%sRaceFiles.txt", g_gameDir);
+        /* One-time carry-over: Mods\RaceFiles.txt -> exe dir (copy only). */
+        if (g_raceFilesLegacyPath[0] && !Gm_FileExists(g_raceFilesPath))
+            Gm_CopyFileTo(g_raceFilesLegacyPath, g_raceFilesPath);
+    } else if (g_raceFilesLegacyPath[0]) {
+        /* No exe dir resolved: fall back to the legacy DLL-dir spot. */
+        strcpy(g_raceFilesPath, g_raceFilesLegacyPath);
     }
 }
 

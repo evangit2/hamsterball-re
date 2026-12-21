@@ -123,12 +123,33 @@ int Gm_LogKeep(const char *line)
     return 0;
 }
 
+/* Log path (v1.0): exe dir next to Hamsterball.exe/bass.dll — the same
+ * dir RaceFiles.txt publishes to — never CWD-relative, so the log lands
+ * in one predictable place no matter how the game was launched.
+ * Resolved once in init_impl (before any writer); Gm_LogWrite falls
+ * back to the bare name only if resolution failed. */
+static char g_logPath[MAX_PATH] = "global_mod.log";
+void Gm_ResolveLogPath(void)
+{
+    char exe[MAX_PATH];
+    int last = -1, t, j;
+    const char *fn = "global_mod.log";
+    if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) return;
+    exe[MAX_PATH - 1] = 0;
+    for (t = 0; exe[t]; t++) if (exe[t] == '\\' || exe[t] == '/') last = t;
+    if (last < 0 || last + 1 + 14 >= MAX_PATH) return;
+    for (j = 0; j <= last; j++) g_logPath[j] = exe[j];
+    { int m = 0;
+      while (fn[m]) { g_logPath[last + 1 + m] = fn[m]; m++; }
+      g_logPath[last + 1 + m] = 0; }
+}
+
 /* Ungated append primitive (VEH crash block + kept lines). */
 void Gm_LogWrite(const char *msg, int len)
 {
     HANDLE h;
     if (!msg || len <= 0) return;
-    h = CreateFileA("global_mod.log", FILE_APPEND_DATA,
+    h = CreateFileA(g_logPath, FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -244,7 +265,8 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     /* Fresh log per launch: truncate whatever a previous launch left
      * behind, then append from here on. Done once, before any writer
      * runs this session; a reload re-inits and truncates again. */
-    { HANDLE lh = CreateFileA("global_mod.log", GENERIC_WRITE,
+    Gm_ResolveLogPath();
+    { HANDLE lh = CreateFileA(g_logPath, GENERIC_WRITE,
           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
           FILE_ATTRIBUTE_NORMAL, NULL);
       if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh); }

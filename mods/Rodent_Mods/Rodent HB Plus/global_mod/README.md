@@ -23,7 +23,8 @@ included by `global_mod_shell.c`); HB+-only adaptations are marked
   sets a one-shot revive latch (consumed before the engine eats the
   death), so gravity levels keep their axis gating.
 - No float logging anywhere (wsprintfA rule); math via x87 (no libm).
-- Log: one file, `global_mod.log` in the game dir, truncated fresh on
+- Log: one file, `global_mod.log` next to Hamsterball.exe/bass.dll,
+  truncated fresh on
   every launch so it never bloats across sessions. Public builds
   (`GM_LOG_VERBOSE=0`, default — `./build.sh`) keep only bug/crash
   lines: banner, per-load `LEVEL`/`SUMMARY` headers, `SPAWN-FAIL` /
@@ -78,7 +79,12 @@ quads, so touches never arrive). Hammer CALLHAMMER/CHASE + bridge break
 
 ## Install
 Copy global_mod.dll into the loader's Mods folder.
-Log: global_mod.log (game dir).
+Both files publish next to Hamsterball.exe / bass.dll (the exe dir),
+not in Mods\: `global_mod.log` (truncated per launch) and
+`RaceFiles.txt` (auto-generated with defaults on first run; a pre-1.0
+`Mods\RaceFiles.txt` is copied over once, never moved or deleted).
+`race_override.txt` (level_randomizer's note, read by global_mod) stays
+next to RaceFiles.txt.
 
 ## Build
 ./build.sh (chapters as C in one TU + C shell + nocrt; MinGW 17-entry
