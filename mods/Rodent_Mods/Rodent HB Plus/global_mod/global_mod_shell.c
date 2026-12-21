@@ -1,10 +1,10 @@
 /*
  * global_mod_shell.c — HamsterBus Global Mod shell (HB+ port, MinGW, C).
  *
- * Port of the bass-proxy The Global Mod (RodentRacer). The original stays
- * as is. Chapters are included single-TU (same pattern as GlobalMod.c),
- * compiled as C (the chapters use `this` as an identifier — C++ rejects
- * it). Only this shell + compat are new; chapter diffs are #ifdef'd.
+ * The Global Mod (RodentRacer), HB+ build. Chapters are included
+ * single-TU, compiled as C (the chapters use `this` as an identifier —
+ * C++ rejects it). Only this shell + compat are HB+-specific; chapter
+ * diffs are #ifdef'd.
  *
  * Frame v1: hooks install lazily from game_update, census runs, features
  * dormant (g_gmFeaturesOn=0), slot 29 stays native. Vanilla-identical
@@ -47,13 +47,19 @@ static int g_inCloseWindow = 0;
 int g_gmFeaturesOn = 1;
 
 static void* g_api = NULL;
-static hbus_t* g_bus = NULL;
+hbus_t* g_bus = NULL; /* non-static: chapters read it (race override) */
 static int g_installed = 0;
 
+/* One log for the whole mod: global_mod.log in the game dir.
+ * init_impl truncates any log left over from a previous launch
+ * (CREATE_ALWAYS) before the first line is written — so each launch
+ * starts a fresh file and the log can't bloat across sessions. Both
+ * writers (this wlog and the chapters' Gm_LogCreated in gm_11)
+ * append from then on. */
 static void wlog(const char *msg, int len)
 {
     HANDLE h = CreateFileA("global_mod.log", FILE_APPEND_DATA,
-        FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
         WriteFile(h, msg, (DWORD)len, &w, NULL);
@@ -87,8 +93,15 @@ static const char* __attribute__((thiscall)) get_contributors(void* t) { (void)t
 static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
+    /* Fresh log per launch: truncate whatever a previous launch left
+     * behind, then append from here on. Done once, before any writer
+     * runs this session; a reload re-inits and truncates again. */
+    { HANDLE lh = CreateFileA("global_mod.log", GENERIC_WRITE,
+          FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+          FILE_ATTRIBUTE_NORMAL, NULL);
+      if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh); }
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.36\r\n", 53);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.98\r\n", 53);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -123,7 +136,7 @@ static int g_extimeDone = 0;
 /* Race epoch: bumped on scene end + level start. Address-keyed latches
  * (extime done, revive) stick forever when a retry reuses the same board
  * address; the epoch tells a new race from a stale latch. */
-static int g_epoch = 0;
+int g_epoch = 0; /* non-static: chapters epoch-key one-shots (v39.92) */
 
 /* Object<->ball proximity using the object's live position triples (tries
  * both known dynamic-object layouts: +0x10D4 and +0x10E0). The touching
@@ -985,12 +998,48 @@ static void gm_award(int app, int board, int lb, int amount)
 static void gm_snd3d(int app, int devOff, int lb)
 {
     unsigned snd = 0;
-    if (!g_SoundPlay3D || !app || !lb) return;
+    char db[128]; int dn;
+    if (!g_SoundPlay3D || !app || !lb) {
+        dn = wsprintfA(db, "[snd3d] SKIP dev=0x%X app=%d lib=%d sndfn=%d\r\n", devOff, app ? 1 : 0, lb ? 1 : 0, g_SoundPlay3D ? 1 : 0);
+        wlog(db, dn); return;
+    }
     if (!IsBadReadPtr((void *)(app + devOff), 4)) snd = *(unsigned *)(app + devOff);
+    dn = wsprintfA(db, "[snd3d] dev=0x%X snd=0x%X app=0x%X lb=0x%X\r\n", devOff, snd, (unsigned)app, (unsigned)lb);
+    wlog(db, dn);
     if (!snd) return;
     if (IsBadReadPtr((void *)(lb + 0x164), 12)) return;
-    if (g_SoundPlay3D) g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
+    g_SoundPlay3D((void *)snd, *(float *)(lb + 0x164), *(float *)(lb + 0x168), *(float *)(lb + 0x16C), 1.0f);
+    dn = wsprintfA(db, "[snd3d] dev=0x%X DONE\r\n", devOff);
+    wlog(db, dn);
 }
+
+/* Neon LIGHTSOFF/LIGHTSON (shell path): ext-first light resolve + vtable
+ * validation. board+0x436C is cross-family shared; ext UNI_NEON_LIGHT_P1/P2
+ * is authoritative (gm_06 order). toggleFn expected at RVA 0x6B4D0. */
+static unsigned gm_neon_light(int board, void *ext, int pidx, const char *ev)
+{
+    unsigned cand = 0, src = 0, vtbl = 0, fn = 0;
+    unsigned expFn = g_moduleBase + 0x6B4D0;
+    DWORD extOff = (pidx == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1;
+    char db[224]; int dn;
+    if (ext && ExtHasOffset(ext, extOff, 4)) { cand = *(unsigned *)((char *)ext + extOff); if (cand) src = 1; }
+    if (!cand && BoardHasOffset((void *)board, 0x436C + (unsigned)pidx * 4, 4)) {
+        cand = *(unsigned *)((char *)board + 0x436C + (unsigned)pidx * 4);
+        if (cand) src = 2;
+    }
+    dn = wsprintfA(db, "[neon] %s pidx=%d light=0x%X src=%d(board436C=%d)\r\n", ev, pidx, cand, (int)src,
+        BoardHasOffset((void *)board, 0x436C + (unsigned)pidx * 4, 4) ? *(int *)((char *)board + 0x436C + (unsigned)pidx * 4) : 0);
+    wlog(db, dn);
+    if (!cand || IsBadReadPtr((void *)cand, 4)) return 0;
+    vtbl = *(unsigned *)cand;
+    if (!vtbl || IsBadReadPtr((void *)vtbl, 0x14)) return 0;
+    fn = *(unsigned *)(vtbl + 0x10);
+    dn = wsprintfA(db, "[neon] %s vt=0x%X slot4=0x%X exp=0x%X ok=%d\r\n", ev, vtbl, fn, expFn, (fn == expFn) ? 1 : 0);
+    wlog(db, dn);
+    if (fn != expFn) return 0;
+    return cand;
+}
+static void gm_neon_log(const char *s) { char db[64]; int dn = wsprintfA(db, "%s\r\n", s); wlog(db, dn); }
 
 /* ---- pair2: exact touch identity via mid-function tap ----
  * The loader reports (ball, plane name); the game sees (collObj pair).
@@ -1585,6 +1634,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         if (bumperNum <= BUMPER_NATIVE_COUNT && BoardHasOffset((void *)board, 0x6448 + bumperNum * 4, 4))
                             *(float *)((char *)board + 0x6448 + bumperNum * 4) = 1.0f;
                         *(unsigned *)((char *)ext + (bumperNum - 1) * 4 + UNI_BUMPER_LIT) = 0x3F800000;
+                        { static int btN = 0;
+                          if (btN < 20) { btN++; char bt[128];
+                            wsprintfA(bt, "BUMPERTOUCH num=%d count=%d name=%s", (int)bumperNum, *(int *)((char *)ext + UNI_BUMPER_COUNT), name);
+                            Gm_LogSkip(bt); } }
                     }
                 }
                 /* Up: inertia helpers. */
@@ -1599,11 +1652,18 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     *(int *)((char *)lb + 0xA1 * 4) = 0x41D00000;
                     gm_snd3d(app, 0x468, lb);
                 }
-                /* Neon: zoop. */
+                /* Neon: zoop (reload path: a reused board keeps the stale
+                 * ball+0x7F0=100 arm, so re-touching ZOOP would be a no-op
+                 * and the ball would never zoom. LIGHTSOFF path is
+                 * unaffected — same reload rule applies there. */
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_ZOOP)) && my_strnicmp(name, "E:ZOOP", 6) == 0) {
-                    if (*(int *)((char *)lb + 0x7F0) == 0) {
+                    gm_neon_log("[neon] ZOOP enter");
+                    if (Neon_IsActive((void *)board)) {
                         gm_snd3d(app, 0x524, lb);
                         *(int *)((char *)lb + 0x7F0) = 100;
+                        gm_neon_log("[neon] ZOOP armed");
+                    } else {
+                        { char zb[96]; int zn = wsprintfA(zb, "[neon] ZOOP not-active defer act=0 lb7F0=%d\r\n", *(int *)((char *)lb + 0x7F0)); wlog(zb, zn); }
                     }
                 }
             }
@@ -1620,30 +1680,52 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 diff = *(int *)(app + APP_DIFFICULTY);
             lb = gm_report_ball(board, (int)a);
             if (lb) {
+                if (my_strnicmp(nm, "E:LIGHTSOFF", 10) == 0 || my_strnicmp(nm, "E:LIGHTSON", 10) == 0) {
+                    { char pdb[224]; int pdn = wsprintfA(pdb, "[neonprobe] %s act=%d off=%d on=%d board=0x%X ext=%p lb=0x%X ANTI=%d extLight1=0x%X extLight2=0x%X b436C=0x%X b4370=0x%X dark=0x%X b438C=0x%X\r\n",
+                        (my_strnicmp(nm, "E:LIGHTSOFF", 10) == 0) ? "LIGHTSOFF" : "LIGHTSON",
+                        Neon_IsActive((void *)board) ? 1 : 0,
+                        *(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSOFF) ? 1 : 0,
+                        *(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSON) ? 1 : 0,
+                        (unsigned)board, ext, (unsigned)lb,
+                        *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT),
+                        *(unsigned *)((char *)ext + UNI_NEON_LIGHT_P1),
+                        *(unsigned *)((char *)ext + UNI_NEON_LIGHT_P2),
+                        BoardHasOffset((void *)board, 0x436C, 4) ? *(unsigned *)((char *)board + 0x436C) : 0,
+                        BoardHasOffset((void *)board, 0x4370, 4) ? *(unsigned *)((char *)board + 0x4370) : 0,
+                        *(unsigned *)((char *)ext + UNI_NEON_DARK_COUNT),
+                        BoardHasOffset((void *)board, 0x438C, 4) ? *(unsigned *)((char *)board + 0x438C) : 0);
+                      wlog(pdb, pdn); }
+                }
                 if (Neon_IsActive((void *)board) && (*(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSOFF)) && my_strnicmp(nm, "E:LIGHTSOFF", 10) == 0) {
                     if (*(int *)((char *)lb + 0x7B4) == 0) {
-                        unsigned *renderObj = NULL;
+                        unsigned renderObj;
                         int neon_pidx = *(int *)(lb + 0x18);
-                        gm_snd3d(app, 0x528, lb);
+                        char db2[192]; int dn2;
                         if (neon_pidx < 0) neon_pidx = 0;
                         if (neon_pidx > 1) neon_pidx = 1;
-                        if (BoardHasOffset((void *)board, 0x436C + (unsigned)neon_pidx * 4, 4))
-                            renderObj = *(unsigned **)((char *)board + 0x436C + (unsigned)neon_pidx * 4);
+                        dn2 = wsprintfA(db2, "[neon] LIGHTSOFF enter pidx=%d ball7B4=%d ANTI=%d DFLOOR4=ext0x%X board438C=%d\r\n", neon_pidx, *(int *)((char *)lb + 0x7B4), *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT), (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT), BoardHasOffset((void *)board, 0x438C, 4) ? *(int *)((char *)board + 0x438C) : 0);
+                        wlog(db2, dn2);
+                        gm_snd3d(app, 0x528, lb);
+                        gm_neon_log("[neon] LIGHTSOFF snd done");
+                        renderObj = gm_neon_light(board, ext, neon_pidx, "LIGHTSOFF");
                         if (renderObj) {
                             unsigned *vtbl = *(unsigned **)renderObj;
-                            if (vtbl && !IsBadReadPtr(vtbl, 0x40)) {
-                                void (__attribute__((thiscall)) *fn)(unsigned, int) =
-                                    (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
-                                if (fn && (int)fn >= 0x401000 && (int)fn < 0x4D0000) fn((unsigned)renderObj, 0);
-                            }
+                            void (__attribute__((thiscall)) *fn)(unsigned, int) =
+                                (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
+                            fn(renderObj, 0);
+                            gm_neon_log("[neon] LIGHTSOFF toggle done");
                             if (g_SceneRegisterObject && app) {
                                 void *gfx = NULL;
                                 if (!IsBadReadPtr((void *)(app + 0x174), 4)) gfx = *(void **)(app + 0x174);
+                                dn2 = wsprintfA(db2, "[neon] LIGHTSOFF gfx=%d regFn=%d\r\n", gfx ? 1 : 0, g_SceneRegisterObject ? 1 : 0); wlog(db2, dn2);
                                 if (gfx) g_SceneRegisterObject(gfx, neon_pidx, (int *)renderObj);
                             }
+                            gm_neon_log("[neon] LIGHTSOFF register done");
                         }
-                        if (*(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) == 0 && g_AthenaListAppend && *(int *)((char *)ext + UNI_NEON_DARK_COUNT))
+                        if (*(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) == 0 && g_AthenaListAppend && *(int *)((char *)ext + UNI_NEON_DARK_COUNT)) {
+                            dn2 = wsprintfA(db2, "[neon] LIGHTSOFF append DFLOOR4=0x%X list2578\r\n", (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT)); wlog(db2, dn2);
                             g_AthenaListAppend((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                        }
                         *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) += 1;
                         *(int *)((char *)lb + 0x7B4) = 100;
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[neon] LIGHTSOFF\r\n"); wlog(lb2, n2); }
@@ -1651,36 +1733,45 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if (Neon_IsActive((void *)board) && (*(unsigned char *)((char *)ext + COLL_FLAG_LIGHTSON)) && my_strnicmp(nm, "E:LIGHTSON", 10) == 0) {
                     if (*(int *)((char *)lb + 0x7B8) == 0) {
-                        unsigned *renderObj = NULL;
+                        unsigned renderObj;
                         int neon_pidx = *(int *)(lb + 0x18);
                         int n;
-                        gm_snd3d(app, 0x528, lb);
+                        char db2[192]; int dn2;
                         if (neon_pidx < 0) neon_pidx = 0;
                         if (neon_pidx > 1) neon_pidx = 1;
-                        if (BoardHasOffset((void *)board, 0x436C + (unsigned)neon_pidx * 4, 4))
-                            renderObj = *(unsigned **)((char *)board + 0x436C + (unsigned)neon_pidx * 4);
+                        dn2 = wsprintfA(db2, "[neon] LIGHTSON enter pidx=%d ANTI=%d DFLOOR4=ext0x%X board438C=%d\r\n", neon_pidx, *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT), (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT), BoardHasOffset((void *)board, 0x438C, 4) ? *(int *)((char *)board + 0x438C) : 0);
+                        wlog(db2, dn2);
+                        gm_snd3d(app, 0x528, lb);
+                        gm_neon_log("[neon] LIGHTSON snd done");
+                        renderObj = gm_neon_light(board, ext, neon_pidx, "LIGHTSON");
                         if (renderObj) {
                             unsigned *vtbl = *(unsigned **)renderObj;
-                            if (vtbl && !IsBadReadPtr(vtbl, 0x40)) {
-                                void (__attribute__((thiscall)) *fn)(unsigned, int) =
-                                    (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
-                                if (fn && (int)fn >= 0x401000 && (int)fn < 0x4D0000) fn((unsigned)renderObj, 1);
-                            }
+                            void (__attribute__((thiscall)) *fn)(unsigned, int) =
+                                (void (__attribute__((thiscall)) *)(unsigned, int))vtbl[4];
+                            fn(renderObj, 1);
+                            gm_neon_log("[neon] LIGHTSON toggle done");
                             if (g_SceneRegisterObject && app) {
                                 void *gfx = NULL;
                                 if (!IsBadReadPtr((void *)(app + 0x174), 4)) gfx = *(void **)(app + 0x174);
+                                dn2 = wsprintfA(db2, "[neon] LIGHTSON gfx=%d regFn=%d\r\n", gfx ? 1 : 0, g_SceneRegisterObject ? 1 : 0); wlog(db2, dn2);
                                 if (gfx) g_SceneRegisterObject(gfx, neon_pidx, (int *)renderObj);
                             }
+                            gm_neon_log("[neon] LIGHTSON register done");
                         }
                         *(int *)((char *)lb + 0x7B8) = 100;
                         n = *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) - 1;
                         *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = n;
+                        dn2 = wsprintfA(db2, "[neon] LIGHTSON ANTI %d->%d removeFn=%d list2578 DFLOOR4=0x%X\r\n", n + 1, n, g_AthenaListRemoveByValue ? 1 : 0, (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT)); wlog(db2, dn2);
                         if (n < 1 && g_AthenaListRemoveByValue) {
                             *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = 0;
-                            if (g_AthenaListRemoveByValue) g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                            g_AthenaListRemoveByValue((void *)((char *)board + UNI_OBJ_LIST), *(int *)((char *)ext + UNI_NEON_DARK_COUNT));
+                            gm_neon_log("[neon] LIGHTSON remove done");
                             {
                                 unsigned trapObj = (unsigned)*(int *)((char *)ext + UNI_NEON_DARK_COUNT);
-                                if (trapObj) { *(unsigned *)(trapObj + 0x10DC) = 2; *(unsigned *)(trapObj + 0x10E0) = 0; }
+                                dn2 = wsprintfA(db2, "[neon] LIGHTSON DFLOOR writes trap=0x%X\r\n", trapObj); wlog(db2, dn2);
+                                /* Native writes unguarded via board+0x438C; ours
+                                 * via ext copy — only when the object is readable. */
+                                if (trapObj && !IsBadReadPtr((void *)trapObj, 0x10E4)) { *(unsigned *)(trapObj + 0x10DC) = 2; *(unsigned *)(trapObj + 0x10E0) = 0; }
                             }
                         }
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[neon] LIGHTSON\r\n"); wlog(lb2, n2); }
@@ -1702,8 +1793,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     if (diff != 0 && g_BreakBridgeBreak) {
                         int h1 = *(int *)((char *)ext + UNI_BBRIDGE1_OBJ);
                         int h2 = *(int *)((char *)ext + UNI_BBRIDGE2_OBJ);
-                        if (h1 && !IsBadReadPtr((void *)h1, 0x1100)) g_BreakBridgeBreak((void *)h1, 0);
-                        if (h2 && !IsBadReadPtr((void *)h2, 0x1100)) g_BreakBridgeBreak((void *)h2, 1);
+                        if (h1 && !IsBadReadPtr((void *)h1, 0x1100) &&
+                            (*(DWORD *)h1 == g_moduleBase + 0xD5890 || *(DWORD *)h1 == g_moduleBase + 0xD58F0)) g_BreakBridgeBreak((void *)h1, 0);
+                        if (h2 && !IsBadReadPtr((void *)h2, 0x1100) &&
+                            (*(DWORD *)h2 == g_moduleBase + 0xD5890 || *(DWORD *)h2 == g_moduleBase + 0xD58F0)) g_BreakBridgeBreak((void *)h2, 1);
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[tower] BONKPOPUP\r\n"); wlog(lb2, n2); }
                     }
                 }
@@ -1835,6 +1928,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                             if (diff != 0 && (GetBoardFeat((void *)board) & FEAT_BADBALL)) {
                                 *(char *)((char *)ext + BRD_BB_FLAG) = 1;
                                 { char lb2[64]; int n2 = wsprintfA(lb2, "[odd] ODDARM diff=%d\r\n", diff); wlog(lb2, n2); }
+                                /* Native OddBoard_CollisionHandler arms board+0x4370;
+                                 * native slot1 (0x41EE80) reads it. Mirror byte-exact. */
                                 if (BoardHasOffset((void *)board, 0x4370, 1)) *(unsigned char *)((char *)board + 0x4370) = 1;
                             }
                         }
@@ -1918,9 +2013,8 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_ALERTSAW4)) && my_stricmp(nm, "E:ALERTSAW4") == 0) {
                     if (diff != 0) {
-                        int sawObj = 0;
-                        if (BoardHasOffset((void *)board, 0x4380, 4)) sawObj = *(int *)((char *)board + 0x4380);
-                        if (!sawObj) sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+                        int sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+                        if (!sawObj && !(GetBoardFeat((void *)board) & FEAT_EXPERT_LISTS) && BoardHasOffset((void *)board, 0x4380, 4)) sawObj = *(int *)((char *)board + 0x4380);
                         if (sawObj) *(unsigned char *)(sawObj + 0x110C) = 1;
                         { char lb2[64]; int n2 = wsprintfA(lb2, "[toob] ALERTSAW4\r\n"); wlog(lb2, n2); }
                     }
@@ -2542,35 +2636,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                      * a wrong kind cannot happen; if it ever does, skip (no
                      * same-kind proximity re-resolve). via=4. */
                     if (o && gm_obj_vtable(o) != VTBL_GameLevel) { o = 0; via = 4; }
-                    /* Ownership hysteresis (Wobbly 2026-12-11 #2): per-frame
-                     * nearest flips at deck seams (user log: C52F690<->C491EA0
-                     * flap) — old deck untilts under the ball = fling. Keep the
-                     * owned deck until a same-kind rival wins by 80u. via=6. */
-                    { static int owBoard = 0, owObj = 0, owEpoch = -1;
-                      if (o && gm_obj_vtable(o) == VTBL_GameLevel) {
-                          if (owBoard == board && owObj && owEpoch == g_epoch &&
-                              gm_obj_vtable(owObj) == VTBL_GameLevel && o != owObj) {
-                              float ox, oy, oz, nx, ny, nz;
-                              if (gm_anchor_of(ext, 13, owObj, &ox, &oy, &oz) &&
-                                  gm_anchor_of(ext, 13, o, &nx, &ny, &nz)) {
-                                  float odx = ox - bx, ody = oy - by, odz = oz - bz;
-                                  float ndx = nx - bx, ndy = ny - by, ndz = nz - bz;
-                                  float od2 = odx*odx + ody*ody + odz*odz;
-                                  float nd2 = ndx*ndx + ndy*ndy + ndz*ndz;
-                                  if (!(nd2 + 6400.0f < od2)) {
-                                      int rival = o;
-                                      o = owObj; via = 6;
-                                      { static int hldc = 0;
-                                        if ((++hldc % 60) == 0) {
-                                            char hb[128]; int hn;
-                                            hn = wsprintfA(hb, "[wob] HOLD obj=0x%X rival=0x%X b=%d,%d,%d od2=%d nd2=%d\r\n", (unsigned)o, (unsigned)rival, (int)bx, (int)by, (int)bz, (int)od2, (int)nd2);
-                                            wlog(hb, hn);
-                                        } }
-                                  }
-                                  else { owObj = o; }
-                              } else { owObj = o; }
-                          } else { owBoard = board; owObj = o; owEpoch = g_epoch; }
-                      } else if (!o) { owBoard = 0; owObj = 0; owEpoch = -1; } }
+                    /* Hysteresis removed: exact touch (via=3) names the
+                     * platform under the ball, so no stickiness override —
+                     * the old 80u hold kept driving the previous deck
+                     * (user log: via=6 run on WOBBLY5 while standing on #6). */
                     /* Switch telemetry (probe, no behavior change): log every
                      * driven-object change with ball pos so switch points can
                      * be mapped against deck geometry. */

@@ -18,7 +18,8 @@
  *    4-step scene loader (MeshWorldCtor, RenderCtor, InitScene, Board_Setup).
  *
  * 4. COLLISION HOOK: Hooks DispatchCollisionEvents (0x0040C5D0) to
- *    handle N:BUMPER collisions on any level, driven by LevelFeatures.txt.
+ *    handle N:BUMPER collisions on any level (S1-driven; legacy
+ *    root LevelFeatures.txt [COLLISION] config removed).
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -59,7 +60,8 @@ void ImpDiag(const char *msg);
 /* Chapter 12 master-UI forward declarations (defined in gm_12_ui.c). */
 void Ui_RefreshAll(void);
 void Ui_ApplyRace(void *board, int raceIndex);
-void Ui_OnLevelDir(const char *levelDir);
+extern int g_epoch; /* shell: bumped on scene_end/level_start */
+void Ui_OnLevelDir(const char *levelDir, const char *trackName);
 void Ui_ClearMusic(void);
 int Ui_TryMusic(const char *req, char *out);
 int Ui_TryMenuPng(const char *req, char *out);
@@ -351,19 +353,7 @@ void Ui_SetHudText(float *rgb, int has);
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Object type system — extensible per-level feature toggles
  * ═══════════════════════════════════════════════════════════════════════════ */
-
-typedef enum {
-    OBJ_BUMPERS = 0,
-    OBJ_BRIDGE,
-    OBJ_COUNT
-} ObjectType;
-
-static const char *g_objectNames[OBJ_COUNT] __attribute__((unused)) = {
-    "BUMPERS",
-    "BRIDGE",
-};
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Update feature system — per-level Board_Update feature blocks
@@ -449,7 +439,10 @@ static int BoardHasOffset(void* board, DWORD offset, DWORD need) {
     if (base + offset + need > regionEnd) return 0;
     /* Heap blocks are sub-allocations — VirtualQuery over-estimates. Use HeapSize
      * for precise check when this is a Heap block. If HeapValidate says not a heap
-     * block, VirtualQuery result stands. */
+     * block, VirtualQuery result stands. HeapValidate CONTRACT: flags==0 with a
+     * pointer NOT in the heap faults inside the validator (crash 0001:00002487
+     * in ExtHasOffset's twin below, Dec 18). Only call it on pointers already
+     * proven to be process-heap blocks (map exts) -- never on raw/stale ptrs. */
     if (HeapValidate(GetProcessHeap(), 0, board)) {
         DWORD hs = HeapSize(GetProcessHeap(), 0, board);
         if (hs == (DWORD)-1) return 0;
@@ -464,13 +457,11 @@ static int ExtHasOffset(void* ext, DWORD offset, DWORD need) {
         if (offset + need > g_extMap[i].extSize) return 0;
         return 1;
     }
-    /* Not in map — stale or unknown ext. Use HeapSize precisely, fail closed. */
-    if (HeapValidate(GetProcessHeap(), 0, ext)) {
-        DWORD hs = HeapSize(GetProcessHeap(), 0, ext);
-        if (hs == (DWORD)-1) return 0;
-        if (offset + need > hs) return 0;
-        return 1;
-    }
+    /* Not in map — stale or unknown ext: fail closed WITHOUT HeapValidate.
+     * HeapValidate(flags=0, ptr) faults inside the validator when ptr is
+     * not a process-heap block (proven: crash 0001:00002487, `call
+     * *HeapValidate` in this branch on a stale ext at first Update).
+     * Map membership is the only safe proof; anything else is rejected. */
     return 0;
 }
 
@@ -627,7 +618,6 @@ static void* EnsureBoardExt(void* board) {
 /* lf_10_neon.c — prototypes (defined in last chapter; single TU). */
 static int Neon_IsActive(void *board);
 static void Neon_PostSetup(void *board, void *ext, int raceIndex, const char *meshPath);
-/* 1 if [FEATURES] section overrode defaults for this level */
 typedef void (__fastcall *Scene_Update_t)(void *board);
 typedef void (__fastcall *Board_UpdateRaceState_t)(void *board);
 typedef void (__thiscall *Level_RenderDynamicObjects_t)(void *board, int unk); /* native 0x40B420: ret $0x4 (gfx ctx), verified 2026-09-12 */
@@ -708,6 +698,16 @@ static int CatapultParseVec(const char *name, float *up, float *fwd) {
 void CatapultFlingOverride(void *obj, float *dir) {
     float up, fwd;
     if (CatapultGetVec(obj, &up, &fwd)) {
+        /* v39.37: diag proves the hook fires + which vec it applies.
+         * User reported Master catapult "fires like Tower" despite
+         * CATAPULT(34.38,-23.20) parsing correctly at create — if this
+         * line never prints at launch, the hook is not installed/firing
+         * and native math (profile 0 = Tower vector) runs instead. */
+        { char fl[160]; wsprintfA(fl, "[cat] FLING obj=0x%X from=(%d,%d,%d) to=(0,%d,%d)\r\n",
+            (DWORD)obj, (int)dir[0], (int)dir[1], (int)dir[2], (int)up, (int)fwd);
+          /* Gm_LogCreated is gm_11-local; use DebugLog-free path via
+           * the shared created-log writer declared in gm_11 chain. */
+          extern void Gm_LogSkip(const char *line); Gm_LogSkip(fl); }
         dir[0] = 0.0f; dir[1] = up; dir[2] = fwd;
     }
 }
@@ -729,9 +729,10 @@ static int __fastcall RNG_call(void *this_ptr, int dummy_edx, int range, char fl
 typedef int (__thiscall *CPUID_RNG_t)(void *ptr, int range, char flag);
 typedef void *__thiscall (*BadBall_ctor_t)(void *mem, int board);
 /* Up VAC CollisionFace (0x38B, vtable 0x4D5768): __thiscall, ECX=mem,
- * ret $0x28 = board(4) + IN(12) + OUT(12) + VEC(12). Disasm-verified
- * 2026-09-11 (Up scene loader 0x411620 tail; dir = normalize(VEC-OUT)
- * cross-checked against LevelUp VAC S1 positions). */
+ * ret $0x28 = board(4) + IN(12) + OUT(12) + VEC(12). Verified 2026-12-18
+ * (Up loader 0x411620: lookup#1(VEC)->arg8..10, lookup#2(OUT)->arg5..7
+ * stored at +0x14 pop-out pos, IN copy->arg2..4; dir=normalize(VEC-OUT)
+ * in +0x20. A Dec-18 swap to (IN,VEC,OUT) reversed pop+velocity — reverted.) */
 typedef void *__thiscall (*VacFace_ctor_t)(void *mem, void *board,
     float inX, float inY, float inZ,
     float outX, float outY, float outZ,
@@ -741,16 +742,20 @@ typedef void *__thiscall (*VacFace_ctor_t)(void *mem, void *board,
  * on difficulty != 0 + MAGNIFYER S1 (Sky loader 0x410900 tail). */
 typedef void *__thiscall (*Magnifier_ctor_t)(void *mem, void *board,
     float x, float y, float z);
-typedef void (__thiscall *Ball_SetTrajectory_t)(void *ball, int unk, float x, float y, float f1, float f2);
-/* DISPROVEN 2026-11-26: the 0x401040 Vec3_Init temp is dead (overwritten by
- * SetTrajectory locals, never feeds the call — native args 4/5 are ~0).
- * Kept only to avoid churning the resolver; spawner no longer calls it. */
+/* Native 0x403850: ECX=ball, FIVE stack dwords, ret $0x14. Callers pass a
+ * 20-byte Vec4 temp BY VALUE (Setup 0x41C83D / spawner 0x41EFC4: sub $0x14,
+ * temp = {vtbl 0x4CF300, x, y, z, w}); callee reads arg2..arg5 = x,y,z,w
+ * (ball+0x2AC/B0/B4/B8), arg1 ignored. The old 3-float typedef pushed 12B
+ * while the callee popped 20B -> ESP +8 after return -> the next
+ * esp-relative reload (Append ECX) read garbage -> crash 0001:00052783.
+ * Match native: (ball, tempVtbl, x, y, z, w). */
+typedef void (__thiscall *Ball_SetTrajectory_t)(void *ball, DWORD tempVtbl, float x, float y, float z, float w);
 typedef void (__thiscall *Board_TrajectoryBuf_t)(void *buf, void *mesh);
 typedef void (__thiscall *Ball_SetVec3AtOffset_t)(void *ball, float *vec);
 typedef void (__thiscall *Vec3_NormalizeAndScale_t)(float *vec, float scale);
 typedef void (__thiscall *Vec3_Copy_t)(float *dst, float *src);
 typedef float (__thiscall *Sound_CalcDistAtten_t)(int soundDevice, float x, float y, float z);
-typedef void (__thiscall *Sound_Play3DAtPos_t)(int channel, float unk); /* native 0x458EE0: ret $0x4 */
+typedef void (__thiscall *Sound_Play3DAtPos_t)(int channel, float volume); /* native 0x458EE0: ECX=channelObj, [esp+4]=volume, helper(this+8) then sound vtbl+0x3C */
 typedef void (__thiscall *Scene_SetRaceActive_t)(int obj);
 typedef void (__thiscall *Scene_AddObject_t)(void *scene, void *obj);
 
@@ -798,7 +803,11 @@ static Matrix_TransformVec3_t     g_MatrixTransformVec3 = NULL;
  * stack garbage and the built matrix scrambles). Old proven shape: 4 regs.
  * Bridge: dword mode @call-esp+0xC0 (carry 0x41CF17-2B mode 0, pose mode 1).
  * Wheel (Dizzy 0x41DCC7-DF): byte 3 @call-esp+0x118. Swirl (0x41DDFE-0C):
- * no mode write (zeroed scratch). Buffers must be >= 0x100. */
+ * no mode write (zeroed scratch). Buffers must be >= 0x100.
+ * STACK BALANCE (verified 2026-12-18): callees pop their args (Scale* ret $4,
+ * SetPos ret $0xC), so post-call add must equal the sub amount ONLY. The old
+ * adds ($0x104/$0x124/$0x12C) leaked +4/+12 per call, shifting every later
+ * esp-relative reload -> wild ext read in SwirlZones (crash 0001:000023D7). */
 static void ScaleZ_Native(void *timer, float angle, int mode) {
     union { float f; int i; } u; u.f = angle;
     __asm__ volatile (
@@ -808,8 +817,59 @@ static void ScaleZ_Native(void *timer, float angle, int mode) {
         "pushl %1\n\t"
         "movl %0, %%ecx\n\t"
         "call *%3\n\t"
-        "addl $0x104, %%esp\n\t"
+        "addl $0x100, %%esp\n\t"
         : : "r"(timer), "r"(u.i), "r"(mode), "r"(g_GfxScaleZ)
+        : "ecx", "memory", "cc");
+}
+/* Wheel/Swirl Scale call frames (native 0x41DCC7 wheel: byte3 mode @call-esp+0x118
+ * for ScaleY 0x457C90; swirl 0x41DDFE: no mode write on zeroed scratch).
+ * Plain __thiscall leaves the callee's mode slot (timer+~0x114 area read via
+ * stack-relative addressing in 0x45A446 helpers) as stack garbage. Native
+ * allocates big scratch (0x4xx) so the slot lands in zeroed/controlled
+ * memory. Our replica buffers are 68B — the callee reads/writes ~0x118
+ * BELOW the timer pointer on the stack (lea timer+4 then stack offsets in
+ * helpers reach into caller frame). With 68B buf + small frame, that slot
+ * overlaps caller locals/return area -> stack corruption -> wild ret.
+ * Fix shape (ScaleZ_Native pattern): sub 0x100 scratch, zero it, mode at
+ * +0xBC/0x118-equivalent is INSIDE our scratch (never caller frame). */
+static void ScaleY_Native(void *timer, float angle) {
+    union { float f; int i; } u; u.f = angle;
+    __asm__ volatile (
+        "subl $0x120, %%esp\n\t"
+        "movl $0, (%%esp)\n\t"
+        "pushl %1\n\t"
+        "movl %0, %%ecx\n\t"
+        "call *%2\n\t"
+        "addl $0x120, %%esp\n\t"
+        : : "r"(timer), "r"(u.i), "r"(g_GfxScaleY)
+        : "ecx", "memory", "cc");
+}
+static void ScaleX_Native(void *timer, float angle) {
+    union { float f; int i; } u; u.f = angle;
+    __asm__ volatile (
+        "subl $0x120, %%esp\n\t"
+        "movl $0, (%%esp)\n\t"
+        "pushl %1\n\t"
+        "movl %0, %%ecx\n\t"
+        "call *%2\n\t"
+        "addl $0x120, %%esp\n\t"
+        : : "r"(timer), "r"(u.i), "r"(g_GfxScaleX)
+        : "ecx", "memory", "cc");
+}
+static void SetPos_Native(void *timer, float x, float y, float z) {
+    union { float f; int i; } ux; ux.f = x;
+    union { float f; int i; } uy; uy.f = y;
+    union { float f; int i; } uz; uz.f = z;
+    __asm__ volatile (
+        "subl $0x120, %%esp\n\t"
+        "movl $0, (%%esp)\n\t"
+        "pushl %3\n\t"
+        "pushl %2\n\t"
+        "pushl %1\n\t"
+        "movl %0, %%ecx\n\t"
+        "call *%4\n\t"
+        "addl $0x120, %%esp\n\t"
+        : : "r"(timer), "r"(ux.i), "r"(uy.i), "r"(uz.i), "r"(g_GfxSetPosition)
         : "ecx", "memory", "cc");
 }
 static Matrix44_Zero_t            g_Matrix44Zero = NULL;
@@ -1009,6 +1069,13 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define BALL_POS_X_OFS      0x164
 #define BALL_POS_Y_OFS      0x168
 #define BALL_POS_Z_OFS      0x16C
+/* Ball glass-reflect enable (native Glass slot18 tail 0x417721:
+ * movb $1,+0x280 for every ball on board+0x29D4; Ball render
+ * 0x402CAE/0x402D7A gates the ball-reflect RS(57) on it. Vanilla
+ * Glass balls read 1, universal-build balls read 0 — the missing
+ * reflection. Set only under the N:GLASS presence gate.) */
+#define BALL_GLASS_REFLECT_OFS 0x280
+static void GlassBallReflectArm(void *board, void *ext);
 #define BALL_PHYS_PTR_OFS   0x1A4
 #define BALL_PHYS_VEL_X     0xCA4
 #define BALL_PHYS_VEL_Y     0xCA8
@@ -1051,8 +1118,8 @@ static Scene_AddObject_t          g_SceneAddObject = NULL;
 #define UNI_BUMPER_VELSCALE 0xBEB4
 #define UNI_BUMPER_MAXSPEED 0xBEB8
 #define UNI_BUMPER_DECAYRATE 0xBEBC  /* Glow decay/frame, DECAY(rate) S1, default 0.05 */
-#define UNI_VAC_COUNT 0xBEC0        /* dword: VAC tube face count (max 8) */
-#define UNI_VAC_FACES 0xBEC4        /* 8 dwords: vacuum face obj ptrs (ext list) */
+#define UNI_VAC_COUNT 0xBA50        /* dword: VAC tube face count (max 8). Was 0xBEC0: FACES[1] aliased UNI_NEON_LIGHT_P1 (0xBEC8), zeroed by Neon_PostSetup -> tube 2 dead. */
+#define UNI_VAC_FACES 0xBA54        /* 8 dwords: vacuum face obj ptrs (ext list) */
 #define BUMPER_EHV2_BYTES(n) ((n) * 0x418)
 
 /* Bumper slot access: slots 1-8 live in ext, 9+ in the EHV2 heap array.
@@ -1371,7 +1438,7 @@ static int IsS1CollisionEnabled(void *board, const char *eventName);
 #define UNI_TARBUBBLE_LIST  UNI_LIST_3
 #define UNI_OBJ_LIST        0x2578
 #define UNI_RACE_TITLE      0x29B4
-#define UNI_BALL_LIST       0x29D4
+#define UNI_BALL_LIST       0x29D4 /* AthenaList of balls (Board_ctor-inited) */
 #define UNI_BALL_COUNT      0x29D8
 #define UNI_BALL_ITER       0x29DC
 #define UNI_BALL_ARRAY      0x2DE0
@@ -1501,13 +1568,6 @@ static LevelData g_levelData[16] = {
     {"Impossible",0x004D21C0,"Board (Impossible)","IMPOSSIBLE RACE","IMPOSSIBLERACE","Impossible Theme",{1.0f,0.0f,0.0f},"levels\\levelimpossible",{"0x86D8:Levels\\LevelImpossible-Looper","0x86DC:Levels\\LevelImpossible-Gear","0x86E0:Levels\\LevelImpossible-BigGear","0xB90C:Levels\\LevelImpossible-Rotator","0xB9DC:Levels\\LevelImpossible-Pendulum"},5,0,
      {UNI_LIST_0,UNI_LIST_1,UNI_LIST_2,UNI_LIST_3,UNI_LIST_4,UNI_LIST_5,UNI_LIST_6,UNI_LIST_7},UNI_EHVECTOR,8,0x418,{0},{0},0,0,0x4348,1,0,0},
 };
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * Config: per-level feature flags
- * g_objectEnabled[objType][level] = 1 if enabled
- * ═══════════════════════════════════════════════════════════════════════════ */
-
-static int g_objectEnabled[OBJ_COUNT][16] __attribute__((unused)) = {{0}};
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Globals
@@ -1646,6 +1706,9 @@ static int ContentIdFromPath(const char *path) {
     static const char *names[16] = { "", "level1", "levelcascade", "level2",
         "level3", "level4", "levelup", "leveldark", "level5", "level6",
         "level8", "level7", "levelglass", "level9", "level10", "levelimpossible" };
+    static const char *folders[16] = { "", "warm-up", "beginner", "intermediate",
+        "dizzy", "tower", "up", "neon", "expert", "odd",
+        "toob", "wobbly", "glass", "sky", "master", "impossible" };
     char base[64];
     int n = 0, i;
     const char *p;
@@ -1660,6 +1723,8 @@ static int ContentIdFromPath(const char *path) {
     base[n] = '\0';
     for (i = 1; i <= 15; i++)
         if (my_stricmp(base, names[i]) == 0) return i;
+    for (i = 1; i <= 15; i++)
+        if (my_stricmp(base, folders[i]) == 0) return i;
     return 0;
 }
 
@@ -1668,17 +1733,9 @@ static int ContentFileId(void *ext) {
     return *(int *)((char *)ext + UNI_CONTENT_FILE);
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
- * Config parser (LevelFeatures.txt)
- * Format:
- *   [OBJECTS]
- *   BUMPERS = 2 5 8
- *   BRIDGE = 3 14
- *
- * Object name = level numbers (1-15). Empty () = disabled.
- * ═══════════════════════════════════════════════════════════════════════════ */
-
-/* Forward declarations — defined later but used by UniversalRender */
+/* Legacy root LevelFeatures.txt ([OBJECTS]/[FEATURES]/[COLLISION]) — REMOVED.
+ * Collisions/features are S1-driven (ScanS1AndAutoEnable / COLL_FLAG_*).
+ * Per-folder UI files (gm_12_ui.c) are unrelated and remain. */
 /* ═══════════════════════════════════════════════════════════════════════════
  * LevelData.txt parser
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -1699,7 +1756,12 @@ static void GetConfigPath(void) {
     if (hSelf && GetModuleFileNameA(hSelf, g_configPath, MAX_PATH)) {
         char *p = strrchr(g_configPath, '\\');
         if (p) {
-            strcpy(p + 1, "LevelFeatures.txt");
+            /* RaceFiles.txt lives next to this DLL (was derived via the
+             * now-removed root LevelFeatures.txt path). g_configPath keeps
+             * the module path; DebugLog swaps the basename for its log name.
+             * v39.67 fix: p aliases g_configPath, so recompute the tail in
+             * g_raceFilesPath (writing p+1 left raceFiles pointing at the
+             * DLL itself -> LoadRaceFiles parsed PE binary and hung). */
             strcpy(g_raceFilesPath, g_configPath);
             p = strrchr(g_raceFilesPath, '\\');
             if (p) strcpy(p + 1, "RaceFiles.txt");
@@ -1831,6 +1893,21 @@ static void ResolveRacePath(char *out, const char *in) {
     my_strncpy(out, in, MAX_PATH);
 }
 
+/* Vanilla fallback: if the resolved race path does not exist on disk,
+ * fall back to that race's vanilla meshPath. Returns 1 if swapped. */
+static int Gm_FallbackVanilla(int raceIndex, char *resolved) {
+    extern void Gm_LogSkip(const char *line);
+    const char *van;
+    if (raceIndex < 1 || raceIndex > 15) return 0;
+    if (RaceFileExists(resolved)) return 0;
+    van = g_levelData[raceIndex].meshPath;
+    if (!van || !*van) return 0;
+    if (my_stricmp(resolved, van) == 0) return 0; /* already vanilla (missing file -> loader popup as before) */
+    { char lg[700]; wsprintfA(lg, "[racefb] race %d '%s' not found -> vanilla '%s'", raceIndex, resolved, van); Gm_LogSkip(lg); }
+    my_strncpy(resolved, van, MAX_PATH);
+    return 1;
+}
+
 static void LoadRaceFiles(void) {
     InitRaceFilesDefaults();
     if (!g_raceFilesPath[0]) return;
@@ -1893,6 +1970,176 @@ next_rf_line:
     InitRaceFilesDefaults();
 }
 
+/* ── Dynamic race override (Option 2): another mod publishes a path hash
+ * on HamsterBus ("race.<n>.pathhash" LEVEL, float bits) and drops the
+ * full path + hash into race_override.txt (next to this DLL, same dir
+ * as RaceFiles.txt). Format:
+ *     5 = Levels\Tower\MyCustomTower
+ *     # lines starting with # ; [ ignored; "Race 5:" also accepted.
+ *     (.MESHWORLD suffix optional; bare names resolve like RaceFiles.)
+ * global_mod reads the file ONLY if the bus level is present and its
+ * bits match the file's FNV-1a hash of the canonical path string --
+ * stale note files from previous sessions are ignored (no decider =>
+ * no override). Checked per load in UniversalConstructor, highest
+ * priority. Returns 1 + fills outPath (bare, extension stripped like
+ * RaceFiles) on match. */
+static unsigned Gm_Fnv1a(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+    return h;
+}
+static void Gm_CanonRacePath(char *out, int outSize, const char *in) {
+    char tmp[MAX_PATH];
+    my_strncpy(tmp, in, MAX_PATH);
+    trim_str(tmp);
+    { int l = (int)strlen(tmp);
+      if (l >= 10 && my_strnicmp(tmp + l - 10, ".MESHWORLD", 10) == 0) tmp[l - 10] = 0; }
+    if (my_strnicmp(tmp, "levels\\", 7)==0 || my_strnicmp(tmp, "levels/", 7)==0 ||
+        my_strnicmp(tmp, "Levels\\", 7)==0 || my_strnicmp(tmp, "Levels/", 7)==0 ||
+        my_strnicmp(tmp, "custom\\", 7)==0 || my_strnicmp(tmp, "Custom\\", 7)==0) {
+        my_strncpy(out, tmp, outSize);
+    } else {
+        wsprintfA(out, "levels\\%s", tmp);
+    }
+}
+/* Reads race_override.txt next to RaceFiles.txt. pubHash = bus bits.
+ * outPath gets the matched canonical path. Returns 1 on hash match. */
+static int Gm_LoadRaceOverride(int raceIndex, unsigned pubHash, char *outPath, int outSize) {
+    char path[MAX_PATH];
+    HANDLE h; DWORD fsize, br = 0; char *buf; char *line;
+    if (!g_raceFilesPath[0] || raceIndex < 1 || raceIndex > 15) return 0;
+    strcpy(path, g_raceFilesPath);
+    { char *p = strrchr(path, '\\'); if (p) strcpy(p + 1, "race_override.txt"); else strcpy(path, "race_override.txt"); }
+    /* v39.93: retry briefly on sharing violation. The decider rewrites
+     * this note (CREATE_ALWAYS, share=0) on every board change; a probe
+     * landing in that window otherwise reads as "no override" (menus and
+     * ctor identity probes failed exactly then). Load/menu paths only. */
+    { int tryN;
+      for (tryN = 0; tryN < 6; tryN++) {
+          h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+          if (h != INVALID_HANDLE_VALUE) break;
+          if (GetLastError() != ERROR_SHARING_VIOLATION) break;
+          Sleep(2);
+      } }
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    fsize = GetFileSize(h, NULL);
+    if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x10000) { CloseHandle(h); return 0; }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize + 1);
+    if (!buf) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, buf, fsize, &br, NULL) || br != fsize) { HeapFree(GetProcessHeap(),0,buf); CloseHandle(h); return 0; }
+    CloseHandle(h);
+    buf[fsize] = 0;
+    line = buf;
+    if (fsize >= 3 && (unsigned char)line[0]==0xEF && (unsigned char)line[1]==0xBB && (unsigned char)line[2]==0xBF) line += 3;
+    while (line < buf + br) {
+        char *eol = line; char saved;
+        char *pnt; int raceNum = 0; char *sep;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        saved = *eol; *eol = 0;
+        pnt = line; while (*pnt==' '||*pnt=='\t') pnt++;
+        if (*pnt=='\0' || *pnt=='#' || *pnt==';' || *pnt=='[') goto next_ovr;
+        { char *q=pnt; while (*q) { if (*q>='0'&&*q<='9') { int v=atoi(q); if (v>=1&&v<=15) { raceNum=v; break; } while (*q>='0'&&*q<='9') q++; } else q++; } }
+        if (!raceNum) goto next_ovr;
+        if (raceNum == raceIndex) {
+            sep = pnt; while (*sep>='0'&&*sep<='9') sep++;
+            while (*sep==' '||*sep=='\t') sep++;
+            if (*sep=='R'||*sep=='r') { while (*sep && *sep!=':' && *sep!='=') sep++; }
+            if (*sep!=':' && *sep!='=') { char *alt=pnt; while (*alt && *alt!=':' && *alt!='=') alt++; if (*alt==':'||*alt=='=') sep=alt; else goto next_ovr; }
+            { char *val = sep+1; char *cmt; char canon[MAX_PATH];
+              while (*val==' '||*val=='\t') val++;
+              trim_str(val);
+              cmt = val; while (*cmt && *cmt!='#' && *cmt!=';') cmt++;
+              if (*cmt) { *cmt=0; trim_str(val); }
+              Gm_CanonRacePath(canon, sizeof(canon), val);
+              if (Gm_Fnv1a(canon) == pubHash) {
+                  my_strncpy(outPath, canon, outSize);
+                  HeapFree(GetProcessHeap(),0,buf);
+                  return 1;
+              }
+            }
+        }
+next_ovr:
+        *eol = saved;
+        line = eol + 1;
+        if (saved=='\r' && line < buf+br && *line=='\n') line++;
+    }
+    HeapFree(GetProcessHeap(),0,buf);
+    return 0;
+}
+
+
+/* Effective race path for "what will actually load" (content identity +
+ * board UI): race_override hash match first (same gate as
+ * UniversalConstructor in gm_08), else RaceFiles/default. Result is
+ * ResolveRacePath+fallback resolved. Non-static (single-TU chapters). */
+int Gm_ResolveEffectiveRacePath(int raceIndex, char *out, int outSize) {
+    char ovr[MAX_PATH]; const char *raw = NULL;
+    if (raceIndex < 1 || raceIndex > 15 || !out || outSize < 2) return 0;
+    { extern hbus_t *g_bus;
+      if (g_bus) {
+          char lname[48]; float fv = 0.0f;
+          wsprintfA(lname, "race.%d.pathhash", raceIndex);
+          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
+              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) raw = ovr; }
+      } }
+    LoadRaceFiles();
+    if (!raw) {
+        if (g_raceFiles[raceIndex][0]) raw = g_raceFiles[raceIndex];
+        if (!raw || !*raw) raw = g_levelData[raceIndex].meshPath;
+    }
+    if (!raw || !*raw) return 0;
+    my_strncpy(out, raw, outSize);
+    { char res[MAX_PATH]; ResolveRacePath(res, out); Gm_FallbackVanilla(raceIndex, res); my_strncpy(out, res, outSize); }
+    return 1;
+}
+/* v39.91 order-table support: effective content race for a slot =
+ * ContentIdFromPath(effective path) when an override MATCHED (bus hash
+ * + note), else 0 (= slot identity). gm_02 uses it for identity fields.
+ * Match is probed directly: path-inequality vs RaceFiles is NOT the
+ * signal (permuted RaceFiles can coincidentally name the same file). */
+int Gm_EffectiveContentRace(int raceIndex, char *effPathOut, int effSize) {
+    char ovr[MAX_PATH]; int matched = 0;
+    if (raceIndex < 1 || raceIndex > 15) return 0;
+    { extern hbus_t *g_bus;
+      if (g_bus) {
+          char lname[48]; float fv = 0.0f;
+          wsprintfA(lname, "race.%d.pathhash", raceIndex);
+          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
+              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) matched = 1; }
+      } }
+    if (!matched) {
+        if (effPathOut && effSize > 0) {
+            char eff[MAX_PATH];
+            if (Gm_ResolveEffectiveRacePath(raceIndex, eff, sizeof(eff)))
+                my_strncpy(effPathOut, eff, effSize);
+            else effPathOut[0] = '\0';
+        }
+        return 0;
+    }
+    { char eff[MAX_PATH];
+      my_strncpy(eff, ovr, MAX_PATH);
+      { char res[MAX_PATH]; ResolveRacePath(res, eff); Gm_FallbackVanilla(raceIndex, res); my_strncpy(eff, res, MAX_PATH); }
+      if (effPathOut && effSize > 0) my_strncpy(effPathOut, eff, effSize);
+      return ContentIdFromPath(eff); /* 0=custom/secret: caller keeps slot row */ }
+}
+/* v39.93: 1 iff a hash-matched override exists for this slot (any
+ * content incl. cid-0 custom/secret); outPath gets the CANON path
+ * (unresolved, pre-doubling). Menus key off MATCH, not path inequality. */
+int Gm_OverrideMatchedPath(int raceIndex, char *outPath, int outSize) {
+    char ovr[MAX_PATH];
+    if (raceIndex < 1 || raceIndex > 15) return 0;
+    { extern hbus_t *g_bus;
+      if (g_bus) {
+          char lname[48]; float fv = 0.0f;
+          wsprintfA(lname, "race.%d.pathhash", raceIndex);
+          if (hbus_get(g_bus, lname, &fv)) { unsigned pub; memcpy(&pub, &fv, 4);
+              if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovr, sizeof(ovr))) {
+                  if (outPath && outSize > 0) my_strncpy(outPath, ovr, outSize);
+                  return 1;
+              } } }
+    }
+    return 0;
+}
 static void GenerateRaceFiles(void) {
     if (!g_raceFilesPath[0]) return;
     HANDLE hFile = CreateFileA(g_raceFilesPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1900,26 +2147,23 @@ static void GenerateRaceFiles(void) {
     const char *header =
         "# RaceFiles.txt — map each Race 1..15 to a .MESHWORLD file\r\n"
         "# No renaming needed: edit the name on the right side.\r\n"
-        "# Formats accepted (all equivalent):\r\n"
-        "#   Race 1: Level1\r\n"
-        "#   2 = LevelCascade\r\n"
-        "#   3 = levels\\\\level2.MESHWORLD\r\n"
-        "# Lines starting with # ; [ are ignored.\r\n"
-        "# You can use a bare name (Level1) or a full path (levels\\\\level1).\r\n"
-        "# Bare names try levels\\\\<Name>\\\\<Name>.MESHWORLD first, then levels\\\\<Name>.MESHWORLD.\r\n"
-        "# Example: \"LoopyRace\" loads levels\\\\LoopyRace\\\\LoopyRace.MESHWORLD if that folder exists,\r\n"
-        "# otherwise it falls back to levels\\\\LoopyRace.MESHWORLD.\r\n"
-        "# Changes are picked up on the next level load (no restart needed).\r\n\r\n";
+        "# Display names (Warm-Up, Tower, ...) are the folder names:"
+        "#   Race 5: Tower  ->  Levels\\Tower\\Tower.MESHWORLD first,\r\n"
+        "#                        then Levels\\level4.MESHWORLD (vanilla).\r\n"
+        "# Bare names (Level1) and full paths (levels\\level1) also work.\r\n"
+        "# Folder form: levels\\<Name>\\<Name> is tried before flat levels\\<Name>.\r\n"
+        "# If neither file exists, the vanilla level for that race loads.\r\n"
+        "# Lines starting with # ; [ are ignored. Changes apply on next load.\r\n\r\n";
     DWORD written; WriteFile(hFile, header, strlen(header), &written, NULL);
     InitRaceFilesDefaults();
     for (int i=1;i<=15;i++) {
         char line[256];
-        // write bare filename for readability (strip levels\\ prefix)
-        const char *p=g_raceFiles[i]; const char *bare=p;
-        const char *slash=strrchr(p, '\\'); if (slash) bare=slash+1;
-        const char *slash2=strrchr(bare, '/'); if (slash2) bare=slash2+1;
+        /* Write display (folder) name: Warm-Up, Beginner, ... so the
+         * folder-primary resolution finds Levels\\<Name>\\<Name> first.
+         * Parser treats bare names as levels\\<Name> (NormalizeRaceFile). */
+        const char *disp = g_levelData[i].name[0] ? g_levelData[i].name : g_raceFiles[i];
         int pos=0;
-        pos+=sprintf(line+pos, "Race %d: %.200s\r\n", i, bare[0]?bare:"level1");
+        pos+=sprintf(line+pos, "Race %d: %.200s\r\n", i, disp[0]?disp:"level1");
         WriteFile(hFile, line, pos, &written, NULL);
     }
     CloseHandle(hFile);

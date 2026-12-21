@@ -36,104 +36,15 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx);
  *
  * Instead of delegating to per-level handlers, this function implements ALL
  * collision event checks from all 15 levels in one place. Each level-specific
- * event is gated by IsCollisionEventEnabled() which reads from the [COLLISION]
- * section of LevelFeatures.txt. At the end, it calls DispatchCollisionEvents
+ * event is gated by its per-board COLL_FLAG_* bit (S1-driven, set in
+ * BuildCollisionFlags). At the end, it calls DispatchCollisionEvents
  * (the global handler) which handles shared events (N:GOAL, N:TARPIT, etc.).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* Collision event config table — maps event name to per-level enabled flags.
- * Populated from [COLLISION] section of LevelFeatures.txt. */
-#define MAX_COLLISION_EVENTS 64
-typedef struct {
-    char name[32];
-    int enabled[16]; /* enabled[level] = 1 if active */
-} CollisionEventEntry;
-
-
-static CollisionEventEntry g_collisionEvents[MAX_COLLISION_EVENTS];
-static int g_collisionEventCount = 0;
-
 /* Toob branch self-diagnosis: RETIRED 2026-11-26 (user asked to drop
  * unneeded logs). No-op stub so old call sites still compile. */
-static int g_toobDiagInit = 0;
-void ToobDiag(const char *line) {
-    (void)line;
-}
-void Gm_LogSkip(const char *line); /* game-dir globalmod_created.txt (gm_11) */
-
-/* Default collision event assignments (matching original game behavior).
- * These are set on startup, then overridden by [COLLISION] section if present. */
-/* Parse [COLLISION] section from LevelFeatures.txt */
-static void LoadCollisionConfig(char *buf, DWORD bufSize) {
-    char *line = buf;
-    int inCollisionSection = 0;
-    while (line < buf + bufSize) {
-        char *eol = line;
-        while (*eol && *eol != '\n' && *eol != '\r') eol++;
-        char saved = *eol;
-        *eol = '\0';
-        char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '\0' || *p == '#' || *p == ';') goto next_coll_line;
-        if (p[0] == '[') {
-            inCollisionSection = (my_strnicmp(p, "[COLLISION", 10) == 0);
-            goto next_coll_line;
-        }
-        if (inCollisionSection) {
-            /* Parse: EVENT_NAME = 1 3 5 */
-            char *eq = p;
-            while (*eq && *eq != '=') eq++;
-            if (*eq == '=') {
-                *eq = '\0';
-                char *name = p;
-                char *val = eq + 1;
-                /* trim name */
-                while (*name == ' ' || *name == '\t') name++;
-                int nl = strlen(name);
-                while (nl > 0 && (name[nl-1] == ' ' || name[nl-1] == '\t')) name[--nl] = '\0';
-                /* find or create entry */
-                int idx = -1, i;
-                for (i = 0; i < g_collisionEventCount; i++) {
-                    if (my_stricmp(g_collisionEvents[i].name, name) == 0) {
-                        idx = i; break;
-                    }
-                }
-                if (idx < 0 && g_collisionEventCount < MAX_COLLISION_EVENTS) {
-                    idx = g_collisionEventCount++;
-                    my_strncpy(g_collisionEvents[idx].name, name, 32);
-                    memset(g_collisionEvents[idx].enabled, 0, sizeof(int)*16);
-                }
-                if (idx >= 0) {
-                    /* clear existing, parse level numbers */
-                    memset(g_collisionEvents[idx].enabled, 0, sizeof(int)*16);
-                    while (*val) {
-                        while (*val == ' ' || *val == '\t') val++;
-                        if (!*val) break;
-                        if (*val == '(') {
-                            val++;
-                            while (*val && *val != ')') val++;
-                            if (*val == ')') val++;
-                            continue;
-                        }
-                        if (*val >= '0' && *val <= '9') {
-                            int levelNum = atoi(val);
-                            if (levelNum >= 1 && levelNum <= 15)
-                                g_collisionEvents[idx].enabled[levelNum] = 1;
-                            while (*val && *val >= '0' && *val <= '9') val++;
-                        } else {
-                            val++;
-                        }
-                    }
-                }
-            }
-        }
-    next_coll_line:
-        *eol = saved;
-        if (*eol == '\r') eol++;
-        if (*eol == '\n') eol++;
-        line = eol;
-    }
-}
+void ToobDiag(const char *line) { (void)line; }
+void Gm_LogSkip(const char *line); /* game-dir global_mod.log "[created] ..." lines (gm_11) */
 
 /* Collision handler function pointer types */
 /* Native Sound_PlayChannel (0x4597B0): ECX=channel + pushed float volume
@@ -227,7 +138,7 @@ static Pendulum_AddIndex_t          g_PendulumAddIndex = NULL;
 static ScoreObject_ctor_t           g_ScoreObjectCtor = NULL;
 static Timer_Decrement_t            g_TimerDecrement = NULL;
 static ArenaScoreParticle_ctor_t    g_ArenaScoreParticleCtor = NULL;
-static AthenaHashTable_Lookup_t    g_AthenaHashTableLookup = NULL;
+AthenaHashTable_Lookup_t    g_AthenaHashTableLookup = NULL; /* extern: shared with gm_05 saw-park probe */
 static AthenaList_ContainsValue_t  g_AthenaListContainsValue = NULL;
 static SceneObject_sub1_ctor_t     g_SceneObjectSub1Ctor = NULL;
 static AthenaString_Set_t          g_AthenaStringSet = NULL;
@@ -387,14 +298,36 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
 void __thiscall UniversalSlot34Touch(void *board, void *touched) {
     void *ext = GetBoardExt(board);
     int hasMasterTouch = 0;
+    /* v39.94 split gate: BONKBASH (popcylinder consumption) must run
+     * whenever this board carries BONKCYLINDERs + a bonk -- the native
+     * delegate's BONKBASH half only needs board+0x5428 (real list iff
+     * FEAT_POP_LISTS) and board+0x540C (bonk). It does NOT need the
+     * BBRIDGE halves (those are only derefed by the BONKPOPUP half).
+     * Requiring halves + pop-list together (pre-v39.94) left custom
+     * Expert (bonk + BONKCYLINDERs, no BBRIDGE S1s) with inert cylinders:
+     * creates all succeeded, touch delegate never ran.
+     * BONKPOPUP still requires both halves (native derefs unguarded). */
+    if (ext && (GetBoardFeat(board) & FEAT_POP_LISTS) &&
+        BoardHasOffset(board, 0x540C, 4) && *(void **)((char *)board + 0x540C) &&
+        touched && !IsBadReadPtr((void *)touched, 8) &&
+        strstr((const char *)touched, "BONKBASH")) {
+        ((Slot34Touch_t)(g_moduleBase + RVA_MasterSlot34Touch))(board, touched);
+        return;
+    }
     if (ext && !IsBadReadPtr((char *)ext + UNI_BBRIDGE1_OBJ, 8)) {
         /* Break needs BOTH halves: native 0x412F80 derefs 0x5418/0x541C with
          * no null check (touch-crash 0001:00035E7C on bonk-only boards —
          * stock Expert has a Bonk S1 but no BBRIDGE S1s, leaving those slots
-         * uninitialized garbage). Bonk alone never arms the Master delegate. */
-        if (*(void **)((char *)ext + UNI_BBRIDGE1_OBJ) && *(void **)((char *)ext + UNI_BBRIDGE2_OBJ))
-            hasMasterTouch = 1;
-        else if (GetBoardFeat(board) & FEAT_POP_LISTS)
+         * uninitialized garbage). Bonk alone never arms the Master delegate.
+         * Halves alone must NOT arm it either (v39.40): the delegate's
+         * BONKBASH half walks board+0x5428, which is only a real list
+         * when BONKCYLINDER creates init it (FEAT_POP_LISTS). Boards with
+         * halves but no BONKCYLINDERs (Dizzy mashup) faulted in that walk
+         * (crash 0001:0001203D). The ctor now inits 0x5428 empty as a
+         * backstop; the BONKPOPUP break stays covered by the gm_06 touch
+         * handler + gm_04 stage2 (both ext-identity guarded). */
+        if ((GetBoardFeat(board) & FEAT_POP_LISTS) &&
+            *(void **)((char *)ext + UNI_BBRIDGE1_OBJ) && *(void **)((char *)ext + UNI_BBRIDGE2_OBJ))
             hasMasterTouch = 1;
     }
     if (hasMasterTouch) {
@@ -981,8 +914,10 @@ emb_done: ;
             int h1 = be3 ? *(int*)((char*)be3 + UNI_BBRIDGE1_OBJ) : 0;
             int h2 = be3 ? *(int*)((char*)be3 + UNI_BBRIDGE2_OBJ) : 0;
             { char pq[192]; wsprintfA(pq, "BONKPOPUP break h1=0x%08X h2=0x%08X", h1, h2); Gm_LogSkip(pq); }
-            if (h1 && !IsBadReadPtr((void *)h1, 0x1100)) g_BreakBridgeBreak((void *)h1, 0);
-            if (h2 && !IsBadReadPtr((void *)h2, 0x1100)) g_BreakBridgeBreak((void *)h2, 1);
+            if (h1 && !IsBadReadPtr((void *)h1, 0x1100) &&
+                (*(DWORD *)h1 == g_moduleBase + 0xD5890 || *(DWORD *)h1 == g_moduleBase + 0xD58F0)) g_BreakBridgeBreak((void *)h1, 0);
+            if (h2 && !IsBadReadPtr((void *)h2, 0x1100) &&
+                (*(DWORD *)h2 == g_moduleBase + 0xD5890 || *(DWORD *)h2 == g_moduleBase + 0xD58F0)) g_BreakBridgeBreak((void *)h2, 1);
         }
     }
 
@@ -1248,8 +1183,8 @@ emb_done: ;
             *(char *)((char *)ext + BRD_BB_FLAG) = 1;
             /* ODD-FIX2: log the arming moment. */
             { char al[64]; wsprintfA(al, "ODDARM diff=%d", difficulty); Gm_LogSkip(al); }
-            /* Native also sets board+0x4370 (the spawner enable the Odd
-             * update reads). Mirror it (preload-gap pattern). */
+            /* Native OddBoard_CollisionHandler arms board+0x4370;
+             * native slot1 (0x41EE80) reads it. Mirror byte-exact. */
             if (BoardHasOffset(board, 0x4370, 1)) *(BYTE *)((char *)board + 0x4370) = 1;
         }
         }
@@ -1375,8 +1310,9 @@ emb_done: ;
      * so authors can arm the saw without riding the branch. */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_ALERTSAW4)) && my_stricmp(name, "E:ALERTSAW4") == 0) {
         if (difficulty != 0) {
-            int sawObj = BoardHasOffset(board, 0x4380, 4) ? *(int *)((char *)board + 0x4380) : 0;
-            if (!sawObj) sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+            int sawObj = *(int *)((char *)ext + UNI_SAW_TOOB_OBJ);
+            if (!sawObj && !(GetBoardFeat(board) & FEAT_EXPERT_LISTS))
+                sawObj = BoardHasOffset(board, 0x4380, 4) ? *(int *)((char *)board + 0x4380) : 0;
             if (sawObj) *(BYTE *)(sawObj + 0x110C) = 1;
         }
     }
@@ -1513,13 +1449,12 @@ emb_done: ;
             float vx1 = *(float *)(phys + 0xCA4), vy1 = *(float *)(phys + 0xCA8), vz1 = *(float *)(phys + 0xCAC);
             float mag1 = sqrtf(vx1*vx1 + vy1*vy1 + vz1*vz1);
             if (mag1 >= 3.75f) {
-            if (*(char *)((char *)board + 0x438C) == 0) {
+            if (*(BYTE *)((char *)ext + REND_GLASS_FLAG1) == 0) {
                 *(BYTE *)((char *)board + 0x438C) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG1) = 1;
                 if (g_SoundPlay3D && app) {
                     DWORD snd = *(DWORD *)(app + 0x52C);
                     float tpx = *(float *)((char *)ext + REND_GLASS_S1_X), tpy = *(float *)((char *)ext + REND_GLASS_S1_Y), tpz = *(float *)((char *)ext + REND_GLASS_S1_Z);
-                    if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x436C); tpy = *(float *)((char *)board + 0x4370); tpz = *(float *)((char *)board + 0x4374); }
                     if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                 }
                 if (app) {
@@ -1544,8 +1479,7 @@ emb_done: ;
                     if (g_SoundPlay3D && app) {
                         DWORD snd = *(DWORD *)(app + 0x4D0);
                         float tpx = *(float *)((char *)ext + REND_GLASS_S1_X), tpy = *(float *)((char *)ext + REND_GLASS_S1_Y), tpz = *(float *)((char *)ext + REND_GLASS_S1_Z);
-                        if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x436C); tpy = *(float *)((char *)board + 0x4370); tpz = *(float *)((char *)board + 0x4374); }
-                        if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
+                            if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                     }
                 }
             }
@@ -1559,7 +1493,7 @@ emb_done: ;
             float vx2 = *(float *)(phys + 0xCA4), vy2 = *(float *)(phys + 0xCA8), vz2 = *(float *)(phys + 0xCAC);
             float mag2 = sqrtf(vx2*vx2 + vy2*vy2 + vz2*vz2);
             if (mag2 >= 3.75f) {
-            if (*(char *)((char *)board + 0x438D) == 0) {
+            if (*(BYTE *)((char *)ext + REND_GLASS_FLAG2) == 0) {
                 *(BYTE *)((char *)board + 0x438D) = 1;
                 *(BYTE *)((char *)ext + REND_GLASS_FLAG2) = 1;
                 if (g_SoundPlay3D && app) {
@@ -1568,7 +1502,6 @@ emb_done: ;
                      * effect is the GlassBonus crash — user-confirmed. */
                     DWORD snd = *(DWORD *)(app + 0x52C);
                     float tpx = *(float *)((char *)ext + REND_GLASS_S2_X), tpy = *(float *)((char *)ext + REND_GLASS_S2_Y), tpz = *(float *)((char *)ext + REND_GLASS_S2_Z);
-                    if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x4378); tpy = *(float *)((char *)board + 0x437C); tpz = *(float *)((char *)board + 0x4380); }
                     if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                 }
                 if (app) {
@@ -1593,8 +1526,7 @@ emb_done: ;
                     if (g_SoundPlay3D && app) {
                         DWORD snd = *(DWORD *)(app + 0x4D0);
                         float tpx = *(float *)((char *)ext + REND_GLASS_S2_X), tpy = *(float *)((char *)ext + REND_GLASS_S2_Y), tpz = *(float *)((char *)ext + REND_GLASS_S2_Z);
-                        if (tpx == 0.0f && tpy == 0.0f && tpz == 0.0f) { tpx = *(float *)((char *)board + 0x4378); tpy = *(float *)((char *)board + 0x437C); tpz = *(float *)((char *)board + 0x4380); }
-                        if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
+                            if (snd) g_SoundPlay3D((void *)snd, tpx, tpy, tpz, 1.0f);
                     }
                 }
             }

@@ -1,9 +1,9 @@
 /*
  * gm_hbplus.h — HB+ port adaptations for The Global Mod (frame v1).
  *
- * Included FIRST in the port shell, before all gm_* chapters. Originals
- * in mods/Rodent_Mods/_WIP (The Global Mod)/src stay untouched; these are
- * copies that compile under MinGW -nostdlib + the HB+ 17-entry vtable.
+ * Included FIRST in the shell, before all gm_* chapters. The chapters
+ * in src/ compile under MinGW -nostdlib + the HB+ 17-entry vtable via
+ * the mappings below.
  *
  * Frame policy (trial-by-fire: g_gmFeaturesOn=1, all families awake):
  *   - All hooks install lazily from game_update (never DllMain/threads).

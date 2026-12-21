@@ -18,7 +18,7 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
  * Must be non-static for asm reference from the naked thunk. */
 void ToobDiag(const char *line);
 void ImpDiag(const char *msg);
-void Gm_LogSkip(const char *line); /* game-dir globalmod_created.txt (gm_11) */
+void Gm_LogSkip(const char *line); /* game-dir global_mod.log "[created] ..." lines (gm_11) */
 void Pennant_LazyInit(void *board); /* gm_09: first-frame flag registration */
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
@@ -118,9 +118,78 @@ static void SkyBoxDraw(void *board, void *ext)
             g_GraphicsSetProjection(gfx, 20.0f, fovAdjust + fovAdjust);
 }
 
+/* Bumper reflective glow (native 411380 loop): runs after base render on
+ * BOTH the normal path and the glass-delegate path. The glass delegate
+ * (417C00 replica below) returns before the normal bumper block, so a
+ * smashup file carrying N:GLASS + N:BUMPER (Megamix) lost the glow
+ * entirely. Presence-gated on COLL_FLAG_BUMPER only. */
+static void BumperGlowRender(void *board, void *ext, DWORD meshWorld, int unk) {
+    int bumperCount, i;
+    float *litPtr;
+    if (!board || !ext) return;
+    if (!*(BYTE *)((char *)ext + COLL_FLAG_BUMPER)) return;
+    bumperCount = *(int *)((char *)ext + UNI_BUMPER_COUNT);
+    if (bumperCount <= 0 || bumperCount > BUMPER_LIT_MAX) return;
+    litPtr = (float *)((char *)ext + UNI_BUMPER_LIT);
+    for (i = 0; i < bumperCount; i++) {
+        if (litPtr[i] != 0.0f) {
+            char *slotPtr = BumperSlotPtr(ext, i);
+            if (!slotPtr) continue;
+            if (IsBadReadPtr(slotPtr, 0x410)) continue;
+            if (*(int *)(slotPtr + 0x04) <= 0) continue;
+            { DWORD itArr = *(DWORD *)(slotPtr + 0x40C);
+              if (!itArr || IsBadReadPtr((void *)itArr, 4)) continue; }
+            { char renderCtx[0x60];
+              if (g_RenderContextInit) g_RenderContextInit(renderCtx);
+              *(float *)(renderCtx + 0x10) = litPtr[i];
+              *(float *)(renderCtx + 0x20) = litPtr[i];
+              *(DWORD *)(renderCtx + 0x04) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x08) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x0C) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x14) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x18) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x1C) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x34) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x38) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x3C) = 0x3F800000;
+              *(DWORD *)(renderCtx + 0x40) = 0x3F800000;
+              *(char *)(renderCtx + 0x4C) = (litPtr[i] != 1.0f) ? 1 : 0;
+              { static void *bdBoard = NULL; static unsigned bdMask = 0;
+                if (bdBoard != board) { bdBoard = board; bdMask = 0; }
+                if (!(bdMask & (1u << (i & 31)))) { bdMask |= (1u << (i & 31));
+                  DWORD ia2 = *(DWORD *)(slotPtr + 0x40C);
+                  DWORD it0 = (ia2 && !IsBadReadPtr((void *)ia2, 4)) ? *(DWORD *)ia2 : 0;
+                  DWORD itv = (it0 && !IsBadReadPtr((void *)it0, 4)) ? *(DWORD *)it0 : 0;
+                  char bd[384];
+                  DWORD mw4 = (meshWorld && !IsBadReadPtr((void *)meshWorld, 8)) ? *(DWORD *)((char *)meshWorld + 4) : 0;
+                  DWORD it83c = (it0 && !IsBadReadPtr((void *)(it0 + 0x83C), 4)) ? *(DWORD *)(it0 + 0x83C) : 0xDEAD;
+                  DWORD mw7c4 = (mw4 && !IsBadReadPtr((void *)(mw4 + 0x7C4), 4)) ? *(DWORD *)(mw4 + 0x7C4) : 0xDEAD;
+                  DWORD un7c4 = (!IsBadReadPtr((void *)unk, 0x7C8)) ? *(DWORD *)((char *)unk + 0x7C4) : 0xDEAD;
+                  DWORD it858 = (it0 && !IsBadReadPtr((void *)(it0 + 0x858), 4)) ? *(DWORD *)(it0 + 0x858) : 0;
+                  DWORD it4v = (it0 && !IsBadReadPtr((void *)(it0 + 4), 4)) ? *(DWORD *)(it0 + 4) : 0xDEAD;
+                  wsprintfA(bd, "BUMPERDRAW i=%d lit100=%d slotCnt=%d item0=0x%08X itemVt=0x%08X mw=0x%08X unk=%p mw4=0x%08X it83C=0x%08X mw7C4=0x%08X unk7C4=0x%08X it858=0x%08X it4=%d", i, (int)(100.0f*litPtr[i]), *(int *)(slotPtr + 4), it0, itv, meshWorld, (void *)unk, mw4, it83c, mw7c4, un7c4, it858, (int)it4v);
+                  Gm_LogSkip(bd); } }
+              if (!IsBadReadPtr((void *)unk, 0x800))
+                  *(void **)((char *)unk + 0x7C0) = renderCtx;
+              if (meshWorld && !IsBadReadPtr((void *)meshWorld, 0x54)) {
+                  DWORD *vtbl = *(DWORD **)meshWorld;
+                  if (vtbl) {
+                      void (__thiscall *fn)(DWORD, DWORD) = (void (__thiscall *)(DWORD, DWORD))vtbl[0x14];
+                      if (fn) fn((DWORD)meshWorld, (DWORD)slotPtr);
+                  }
+              }
+              if (g_Matrix4Identity) g_Matrix4Identity(renderCtx);
+            }
+        }
+    }
+    if (!IsBadReadPtr((void *)unk, 0x800))
+        *(void **)((char *)unk + 0x7C0) = NULL;
+}
+
 void UniversalRenderImpl(void *board, int unk) {
     if (!board || !g_RenderDynamicObjects) return;
     if (IsBadReadPtr(board, 4)) return;
+    /* BISECT reverted */
     /* Teardown gate (v34): close-window + non-menu board = dying board.
      * Skip entirely (no base call) — base walks dead ball lists.
      * v39.11 FIX (user box: every level after the first white-screens):
@@ -168,33 +237,176 @@ void UniversalRenderImpl(void *board, int unk) {
      * hook-filled DAT + render ctx. No level==12, no content gate. Boards
      * with the flag but no SMASHERs feed zeros (degenerate scale-0 panes,
      * nothing drawn, no crash) — same inputs the replica consumed. */
-    if (ext && *(BYTE *)((char *)ext + COLL_FLAG_GLASS) && g_origRender[12]) {
+    if (ext && *(BYTE *)((char *)ext + COLL_FLAG_GLASS)) {
         /* v39.30b: native pane slots (+0x436C..) get zeroed somewhere
          * between our post-Setup refill and the first render (rig:
          * fill p1 correct, REND p1=0,0,z). Re-fill from ext mirrors here,
          * right before the delegate reads them. Idempotent. */
-        if (BoardHasOffset(board, 0x436C, 16)) {
+        /* MASHUP GUARD (Megamix): on pillar boards board+0x436C is the
+         * Sky pillar MeshNode (ext REND_SKY_MESH). Writing pane floats
+         * here stomps the pointer every frame; pillar render's ext-first
+         * fallback never reads it (ext wins), but native Glass delegate
+         * reads +0x436C as PANES — correct — while pillar render reads
+         * ext — also correct. The stomp only hurts if something reads
+         * board+0x436C as mesh. SkySceneTails/gm_04 pillar block avoid
+         * that (ext-first). Keep refill unconditional: glass correctness
+         * (native delegate input) outranks the unused board mirror. */
+        /* Mashup guard: board+0x436C..0x4380 overlap pointer slots on
+         * non-glass families (pillar mesh, beam mesh ptr, ...). Only
+         * refill when no drawbridge exists (ext count 0 = stock glass). */
+        /* Mashup key: a REAL drawbridge object exists (drawer type 6
+         * present), NOT the shared LIST_2 count -- catapult/mace/saw2
+         * append to LIST_2 too (OFF_CATAPULT_LIST == UNI_LIST_2), so
+         * stock Glass... no: stock Glass has none of those, but Tower-
+         * family S1s on a glass board (Megamix) must not be mistaken
+         * for a drawbridge. Drawer count is presence-true. */
+        int dbCount = Gm_DrawerCount(ext, 6);
+        /* Spinner-list guard: +4380..+4388 are live AthenaList header fields
+         * (vt/cnt/items) whenever Expert spinners exist — pane floats there
+         * re-stomp the repair (crash 0001:00038A4B). Pane tails read ext. */
+        if (GetBoardFeat(board) & FEAT_EXPERT_LISTS) dbCount = 1;
+        /* Per-slot guard: never overwrite a live plain-MeshWorld pointer
+         * (vt 4D8FB0) with pane floats -- tower-family slots reuse
+         * +0x436C..+0x4380 as mesh pointers. Pane tails read from ext. */
+        { DWORD mwVt = g_moduleBase + 0xD8FB0;
+          #define GM_LIVE_MW(off_) (BoardHasOffset(board, off_, 4) && *(DWORD *)((char *)board + off_) && !IsBadReadPtr(*(void **)((char *)board + off_), 4) && *(DWORD *)(*(void **)((char *)board + off_)) == mwVt)
+        if (dbCount == 0 && BoardHasOffset(board, 0x436C, 16)) {
+            /* v39.92: unconditional on glass boards. The LIVE_MW skip trusted
+             * stale pointers left on the reused board block by prior races
+             * (Tournament reuses one board address; +0x436C/70 held earlier
+             * races' mesh-ptrs with MeshWorld vt) -> native pane 1 read
+             * pointer bits as position = invisible leftmost smasher.
+             * dbCount==0 + COLL_FLAG_GLASS means these slots ARE pane
+             * floats by native definition (mashup protection stays above). */
             *(float *)((char *)board + 0x436C) = *(float *)((char *)ext + REND_GLASS_S1_X);
             *(float *)((char *)board + 0x4370) = *(float *)((char *)ext + REND_GLASS_S1_Y);
-            *(float *)((char *)board + 0x4374) = *(float *)((char *)ext + REND_GLASS_S1_Z);
+            *(float *)((char *)board + 0x4374) = *(float *)((char *)ext + REND_GLASS_S1_Z); /* glass-flag path: slot is pane1 Z here (native 417C81 reads it); the live-MW test kept stale width bits = invisible pane */
+            /* board+0x4374 NOT refilled: on tower-family boards the native
+             * drawbridge slot18 (0x43F2F0) reads it as a POINTER (beam mesh
+             * object arg to 075AA0). Writing SMASHER1 Z float bits there
+             * (Megamix) made it a wild pointer -> crash 74C2B. Pane tail
+             * reads Z from ext instead. */
             *(DWORD *)((char *)board + 0x4384) = *(DWORD *)((char *)ext + REND_GLASS_TRANSP1);
         }
-        if (BoardHasOffset(board, 0x4378, 16)) {
+        if (dbCount == 0 && BoardHasOffset(board, 0x438C, 1)) *(BYTE *)((char *)board + 0x438C) = *(BYTE *)((char *)ext + REND_GLASS_FLAG1);
+        if (dbCount == 0 && BoardHasOffset(board, 0x4378, 16)) {
             *(float *)((char *)board + 0x4378) = *(float *)((char *)ext + REND_GLASS_S2_X);
             *(float *)((char *)board + 0x437C) = *(float *)((char *)ext + REND_GLASS_S2_Y);
-            *(float *)((char *)board + 0x4380) = *(float *)((char *)ext + REND_GLASS_S2_Z);
+            if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) *(float *)((char *)board + 0x4380) = *(float *)((char *)ext + REND_GLASS_S2_Z);
             *(float *)((char *)board + 0x4388) = *(float *)((char *)ext + REND_GLASS_TRANSP2);
         }
-        { static int gdiagBoard = 0;
-          if (board != gdiagBoard) {
-              char gd[160]; gdiagBoard = board;
-              wsprintfA(gd, "[glass] REND via=native p1=%d,%d,%d p2=%d,%d,%d\r\n",
-                  (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
-                  (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
-                  (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
-              Gm_LogSkip(gd);
-          } }
-        g_origRender[12](board, unk);
+        if (dbCount == 0 && BoardHasOffset(board, 0x438D, 1)) *(BYTE *)((char *)board + 0x438D) = *(BYTE *)((char *)ext + REND_GLASS_FLAG2);
+          #undef GM_LIVE_MW
+        }
+        /* Native Glass slot18 tail (0x417721) arms every ball's
+         * +0x280 reflect flag; universal balls never get it. Arm here
+         * (cheap, idempotent) so late spawns/respawns are covered. */
+        GlassBallReflectArm(board, ext);
+        /* Pane replica (native 417C00 tail, ext-sourced inputs): delegate
+         * bisect proved the swirl tint persists under the fully-native
+         * path too, so the replica is not the tint source — and native
+         * reads board slots that hold live pointers on mashup boards
+         * (panes at origin). Replica it is, with native head/tail. */
+        /* (Bounds precompute removed: GlassBonus device bounds are
+         * file-static (centre/radius identical on both levels) and
+         * the gate passes from frame 1 on vanilla — not the cause.
+         * Flicker in that build came from forcing them here.) */
+        /* Native tail only on non-mashup boards: it reads pane pos/timer
+         * from board slots (0x436C..0x438D) which mashup families own.
+         * On mashups the ext-sourced replica below draws both panes. */
+        if (dbCount == 0) {
+            Render_t fnNative = (Render_t)(g_moduleBase + 0x17C00);
+            if (fnNative) fnNative(board, unk);
+            else g_RenderDynamicObjects(board, unk);
+        } else {
+            g_RenderDynamicObjects(board, unk);
+        }
+        /* (slot24-order probe done 2026-12-19: unk==mw+4 gfx, entry6FC=1
+         * steady both levels; see GLASS_BALL_REFLECTION_SYSTEM.md) */
+
+        /* Native head consume (417C2C): gfx+0x70C set -> RS(0x0E)=0, tick, clear. */
+        if (unk && !IsBadReadPtr((void *)unk, 0x800) && *(BYTE *)((char *)unk + 0x70C)) {
+            DWORD devH = *(DWORD *)((char *)unk + 0x154);
+            if (devH && !IsBadReadPtr((void *)devH, 4)) { DWORD *dvH = *(DWORD **)devH; if (dvH && !IsBadReadPtr(dvH, 0xD0)) { void (__thiscall *rsH)(DWORD, DWORD, DWORD, DWORD) = (void (__thiscall *)(DWORD, DWORD, DWORD, DWORD))dvH[50]; if (rsH) rsH(dvH, devH, 0x0E, 0); } }
+            *(DWORD *)((char *)unk + 0x7C8) += 1;
+            *(BYTE *)((char *)unk + 0x70C) = 0;
+        }
+        /* PANEON probe (leave caches alone): log gfx state at pane
+         * entry + force the scene's shader mode (45DFE0: Clear flags
+         * 0x152 = stencil+depth, texture stages) so pane binds run
+         * natively. Then log post-panes state. */
+        /* (No mode forcing here: rig A/B proved mode2 forcing makes the
+         * SWIRL shiny instead — 470150's +459==1 branch shares the
+         * DrawPrimitiveUP present path. Native order preserved.) */
+        {
+            DWORD app = *(DWORD *)((char *)board + BOARD_APP_PTR);
+            if (app && !IsBadReadPtr((void *)app, 0x600)) {
+            typedef void (__thiscall *T57AD0)(void *);
+            typedef DWORD (__thiscall *T57C60)(void *, float);
+            T57AD0 fAD0 = (T57AD0)(g_moduleBase + 0x57AD0);
+            T57C60 fC60 = (T57C60)(g_moduleBase + 0x57C60);
+            typedef void (__thiscall *T57A40)(void *);
+            T57A40 fInit = (T57A40)(g_moduleBase + 0x57A40);
+            int i;
+            for (i = 0; i < 2; i++) {
+                /* Ext-sourced inputs (mashup-safe; HEAD replica read
+                 * board slots, valid only where refill ran). */
+                float px = *(float *)((char *)ext + (i ? REND_GLASS_S2_X : REND_GLASS_S1_X));
+                float py = *(float *)((char *)ext + (i ? REND_GLASS_S2_Y : REND_GLASS_S1_Y));
+                float pz = *(float *)((char *)ext + (i ? REND_GLASS_S2_Z : REND_GLASS_S1_Z));
+                /* Mashup (Megamix: drawbridge + glass): ALWAYS ext-sourced.
+                 * Native reads board slots; on mashup boards 0x4384/88
+                 * hold bridge state, so native draws a pane at origin
+                 * with a junk timer (user-reported ghost smasher). */
+                float pr = *(float *)((char *)ext + (i ? REND_GLASS_TRANSP2 : REND_GLASS_TRANSP1));
+                BYTE fg = *(BYTE *)((char *)ext + (i ? REND_GLASS_FLAG2 : REND_GLASS_FLAG1));
+                char bufA[256];
+                DWORD prod = 0;
+                /* Native sequence (417C5D): AD0(buf) -> C60(buf+4, pr)
+                 * -> pos(buf+12 vt[2]) -> dev-v7(buf+4). No prime draw
+                 * (native has none; the old prime drew the raw buffer
+                 * and left device state that swallows the real draw).
+                 * 457AD0 never writes [0] (timer vtable): native buffers
+                 * carry 0x457A40-init'd vtables from the EH frame (0x417C10
+                 * area). Init first or stack garbage kills vt[2]. */
+                if (fInit) fInit(bufA);
+                if (fAD0 && fC60) {
+                    fAD0(bufA);
+                    prod = fC60(bufA + 4, pr);
+                }
+                if (!IsBadReadPtr((void *)(bufA + 12), 0x10)) {
+                    DWORD sv = *(DWORD *)(bufA + 12);
+                    if (sv && !IsBadReadPtr((void *)sv, 0x10)) {
+                        void (__thiscall *p2)(DWORD, float, float, float) =
+                            (void (__thiscall *)(DWORD, float, float, float))(*(DWORD *)sv + 8);
+                        if (p2) p2((DWORD)(bufA + 12), px, py, pz);
+                    }
+                }
+                {
+                    DWORD dev = *(DWORD *)(app + (fg ? 0x588 : 0x584));
+                    if (dev && !IsBadReadPtr((void *)dev, 0x20)) {
+                        DWORD *dv = *(DWORD **)dev;
+                        if (dv && !IsBadReadPtr((void *)dv, 0x20)) {
+                            void (__thiscall *d7)(DWORD, DWORD, DWORD) =
+                                (void (__thiscall *)(DWORD, DWORD, DWORD))dv[7];
+                            if (d7) d7(dev, (DWORD)(bufA + 4), 0);
+                        }
+                    }
+                }
+                (void)prod;
+            }
+            }
+        }
+        /* RS restore tail (417D74+): ECX=*(gfx+0x154) vt, vt[50](dev,0x0E,1). */
+        if (unk && !IsBadReadPtr((void *)unk, 0x7CC) && *(unsigned char *)(unk + 0x70C) != 1) {
+            DWORD dev4 = *(DWORD *)(unk + 0x154);
+            if (dev4 && !IsBadReadPtr((void *)dev4, 4)) { DWORD *dv4 = *(DWORD **)dev4; if (dv4 && !IsBadReadPtr(dv4, 0xD0)) { void (__thiscall *rs4)(DWORD, DWORD, DWORD, DWORD) = (void (__thiscall *)(DWORD, DWORD, DWORD, DWORD))dv4[50]; if (rs4) rs4(dv4, dev4, 0x0E, 1); } }
+            *(unsigned char *)(unk + 0x70C) = 1;
+            *(DWORD *)(unk + 0x7C8) += 1;
+        }
+        /* (RS37 window removed: no effect — see PANEDIAG2.) */
+        { DWORD mwG = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+          BumperGlowRender(board, ext, mwG, unk); }
         return;
     }
 
@@ -205,6 +417,30 @@ void UniversalRenderImpl(void *board, int unk) {
         if (ext && *(DWORD *)((char *)ext + REND_SKY_SPRITE) != 0) {
         SkyBoxDraw(board, ext);
         skyPreRan = 1;
+    }
+
+    /* Glass reflect diag (2026-12-15): log slot18 gate state once per
+     * board so the live run shows exactly which native gate fails.
+     * (434-stomp / 6FC / RS57 theories all tested dead; see log.) */
+    if (ext && *(BYTE *)((char *)ext + COLL_FLAG_GLASS)) {
+        static int gdiagB2 = 0;
+        if ((int)board != gdiagB2 && BoardHasOffset(board, BOARD_MESHWORLD, 4)) {
+            DWORD mw0 = *(DWORD *)((char *)board + BOARD_MESHWORLD);
+            if (mw0 && !IsBadReadPtr((void *)mw0, 0x480)) {
+                void *gfx0 = *(void **)((char *)mw0 + 4);
+                DWORD par0 = *(DWORD *)((char *)mw0 + 0x47C);
+                char gd2[256];
+                gdiagB2 = (int)board;
+                wsprintfA(gd2, "[glassdiag] mw=%08X par=%08X mw434=%d par434=%d mw430=%d child434=%d gfx6FC=%08X\r\n",
+                    mw0, par0,
+                    !IsBadReadPtr((void *)mw0, 0x438) ? *(BYTE *)((char *)mw0 + 0x434) : -1,
+                    (par0 && !IsBadReadPtr((void *)par0, 0x438)) ? *(BYTE *)((char *)par0 + 0x434) : -1,
+                    *(BYTE *)((char *)mw0 + 0x430),
+                    0, 0);
+                Gm_LogSkip(gd2);
+                (void)gfx0;
+            }
+        }
     }
 
     /* Call shared base render (Level_RenderDynamicObjects) — forward gfx ctx (native ret $0x4) */
@@ -219,11 +455,13 @@ void UniversalRenderImpl(void *board, int unk) {
     { DWORD mapp = *(DWORD *)((char *)board + BOARD_APP_PTR);
       if (mapp && !IsBadReadPtr((void *)mapp, 0x240) && *(int *)(mapp + APP_DIFFICULTY) != 0) {
           DWORD mgObj = 0;
-          if (BoardHasOffset(board, 0x47AC, 4) &&
+          /* v39.92: EXT FIRST. board+0x47AC is a mirror that goes stale on
+           * the reused Tournament board block (previous race's object);
+           * ext is authoritative (fresh-zeroed per ctor, built per load). */
+          mgObj = *(DWORD *)((char *)ext + UNI_MAGNIFYING_GLASS);
+          if (!mgObj && BoardHasOffset(board, 0x47AC, 4) &&
               !IsBadReadPtr((void *)((char *)board + 0x47AC), 4))
               mgObj = *(DWORD *)((char *)board + 0x47AC);
-          if (!mgObj)
-              mgObj = *(DWORD *)((char *)ext + UNI_MAGNIFYING_GLASS);
           { static int magB = 0;
             if (magB != (int)board) { magB = (int)board;
               char mg[96];
@@ -260,6 +498,14 @@ void UniversalRenderImpl(void *board, int unk) {
                        * the slot is empty/invalid — guarded, once. */
                       if (BoardHasOffset(board, 0x4370, 4)) {
                           DWORD cur4370 = *(DWORD *)((char *)board + 0x4370);
+                          /* v39.92: also refill when slot holds a STALE pointer
+                           * (valid heap ptr from a previous race on this reused
+                           * board block): if ext already has the magglass mesh
+                           * and board disagrees, board loses. */
+                          { DWORD havePm = *(DWORD *)((char *)ext + UNI_MAGGLASS_MESH);
+                            if (havePm && !IsBadReadPtr((void *)havePm, 8) && cur4370 != havePm)
+                                *(DWORD *)((char *)board + 0x4370) = havePm; }
+                          cur4370 = *(DWORD *)((char *)board + 0x4370);
                           if (!cur4370 || IsBadReadPtr((void *)cur4370, 8)) {
                               /* v39.28: native Sky ctor stores the
                                * MAGNIFYINGGLASS MeshNode at +0x4370
@@ -327,36 +573,9 @@ void UniversalRenderImpl(void *board, int unk) {
     if (*(DWORD *)((char *)ext + REND_TOWER_TURRET) != 0)
         features |= REND_TURRET;
 
-    /* CHOMP DIAG v1: one-shot per board — pin which link kills the render
-     * (mesh load -> render flag -> board+0x4390 mirror -> vtbl[7]). */
-    { static int cdiagB = 0;
-      if (board && ext && cdiagB != (int)board &&
-          ((*(DWORD *)((char *)ext + REND_TOWER_CHOMPER) != 0) ||
-           BoardHasOffset(board, 0x4390, 4))) { cdiagB = (int)board;
-        void *em = *(void **)((char *)ext + UNI_CHOMPER_MESH);
-        DWORD rf = *(DWORD *)((char *)ext + REND_TOWER_CHOMPER);
-        int has = BoardHasOffset(board, 0x4390, 4);
-        void *bo = NULL; DWORD vt = 0, v7 = 0;
-        if (has && !IsBadReadPtr((void *)((char *)board + 0x4390), 4)) {
-          bo = *(void **)((char *)board + 0x4390);
-          if (bo && !IsBadReadPtr(bo, 4)) { vt = *(DWORD *)bo;
-            if (!IsBadReadPtr((void *)vt, 32)) v7 = ((DWORD *)vt)[7]; } }
-        { char cd[192];
-          wsprintfA(cd, "[chomp] em=0x%X rf=0x%X feat=%d has=%d bo=0x%X vt=0x%X v7=0x%X\r\n",
-            (DWORD)em, rf, (features & REND_CHOMPER) ? 1 : 0, has, (DWORD)bo, vt, v7);
-          Gm_LogSkip(cd); } } }
 
     /* REND_GLASS: active when N:GLASS collision event is enabled for this level */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_GLASS))) {
-        { static int gdiagBoardF = 0;
-          if (board != gdiagBoardF) {
-              char gd[160]; gdiagBoardF = board;
-              wsprintfA(gd, "[glass] REND via=feature p1=%d,%d,%d p2=%d,%d,%d\r\n",
-                  (int)*(float *)((char *)ext + REND_GLASS_S1_X), (int)*(float *)((char *)ext + REND_GLASS_S1_Y),
-                  (int)*(float *)((char *)ext + REND_GLASS_S1_Z), (int)*(float *)((char *)ext + REND_GLASS_S2_X),
-                  (int)*(float *)((char *)ext + REND_GLASS_S2_Y), (int)*(float *)((char *)ext + REND_GLASS_S2_Z));
-              Gm_LogSkip(gd);
-          } }
         features |= REND_GLASS;
     }
 
@@ -387,60 +606,14 @@ void UniversalRenderImpl(void *board, int unk) {
      * call. Old replica used a fixed ext slot + undersized ctx + board+0x7C0
      * (Draw crash + no flash). Capacity is dynamic: UNI_BUMPER_COUNT. */
     if (features & REND_BUMPER) {
-        /* All boards are replica-built (UNI_NATIVE_CTOR is always 0 —
-         * both nativeCtor assignments are if(0), so the native path is
-         * dead). Toob's 8 bumpers (N:BUMPER1-8 in the file bytes) flow
-         * through the same collect as everyone else. */
-        int bumperCount = *(int *)((char *)ext + UNI_BUMPER_COUNT);
-        if (bumperCount <= 0 || bumperCount > BUMPER_LIT_MAX) bumperCount = 0;
-        float *litPtr = (float *)((char *)ext + UNI_BUMPER_LIT);
-        int i;
-        for (i = 0; i < bumperCount; i++) {
-            if (litPtr[i] != 0.0f) {
-                /* Presence gate: our postscan collect fills ext slots with
-                 * AthenaLists (count + readable items). Skip anything
-                 * else rather than rendering a hollow/garbage slot. */
-                char *slotPtr = BumperSlotPtr(ext, i);
-                if (!slotPtr) continue;
-                if (IsBadReadPtr(slotPtr, 0x410)) continue;
-                if (*(int *)(slotPtr + 0x04) <= 0) continue;
-                { DWORD itArr = *(DWORD *)(slotPtr + 0x40C);
-                  if (!itArr || IsBadReadPtr((void *)itArr, 4)) continue; }
-                /* Native ctx is 0x4E bytes (Init writes vtable+17 dwords+
-                 * 2 bytes); 64-byte buffer smashed the stack. */
-                char renderCtx[0x60];
-                if (g_RenderContextInit) g_RenderContextInit(renderCtx);
-                *(float *)(renderCtx + 0x10) = litPtr[i];  /* lit */
-                *(float *)(renderCtx + 0x20) = litPtr[i];  /* lit */
-                *(DWORD *)(renderCtx + 0x04) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x08) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x0C) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x14) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x18) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x1C) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x34) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x38) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x3C) = 0x3F800000;
-                *(DWORD *)(renderCtx + 0x40) = 0x3F800000;
-                *(char *)(renderCtx + 0x4C) = (litPtr[i] != 1.0f) ? 1 : 0;
-                /* Ctx pointer belongs on GFX+0x7C0 (native reads it there). */
-                if (!IsBadReadPtr((void *)unk, 0x800))
-                    *(void **)((char *)unk + 0x7C0) = renderCtx;
-                /* Call meshWorld->vtable[0x14](slotPtr) to render bumper */
-                if (meshWorld && !IsBadReadPtr((void *)meshWorld, 0x54)) {
-                    DWORD *vtbl = *(DWORD **)meshWorld;
-                    if (vtbl) {
-                        void (__thiscall *fn)(DWORD, DWORD) = (void (__thiscall *)(DWORD, DWORD))vtbl[0x14];
-                        if (fn) fn((DWORD)meshWorld, (DWORD)slotPtr); /* native: ECX=meshWorld + push slot */
-                    }
-                }
-                /* Reset render context */
-                if (g_Matrix4Identity) g_Matrix4Identity(renderCtx);
-            }
-        }
-        /* Clear render context pointer */
-        if (!IsBadReadPtr((void *)unk, 0x800))
-            *(void **)((char *)unk + 0x7C0) = NULL;
+        { static void *bpBoard = NULL;
+          if (bpBoard != board) { bpBoard = board;
+            int bcnt0 = *(int *)((char *)ext + UNI_BUMPER_COUNT);
+            char bp[224]; float *lp0 = (float *)((char *)ext + UNI_BUMPER_LIT);
+            wsprintfA(bp, "BUMPERREND board=%p count=%d lit8=(%d,%d,%d,%d,%d,%d,%d,%d)", board, bcnt0,
+              (int)(100.0f*lp0[0]),(int)(100.0f*lp0[1]),(int)(100.0f*lp0[2]),(int)(100.0f*lp0[3]),(int)(100.0f*lp0[4]),(int)(100.0f*lp0[5]),(int)(100.0f*lp0[6]),(int)(100.0f*lp0[7]));
+            Gm_LogSkip(bp); } }
+        BumperGlowRender(board, ext, meshWorld, unk);
     }
 
     /* ── Tower Render — split per reference (WINDMILL / CHOMPER / TURRET tower) ──
@@ -457,7 +630,7 @@ void UniversalRenderImpl(void *board, int unk) {
          * State floats come from ext mirrors (animated by update features);
          * object pointers/positions from native board slots. */
 
-        char timerBuf[68];
+        char timerBuf[256];
         if (g_TimerInit && g_TimerCleanup && g_GfxScaleZ && g_GfxScaleX &&
             g_GfxSetPosition && g_WaveSin && g_Matrix44Zero) {
             if (g_TimerInit) g_TimerInit(timerBuf);
@@ -484,11 +657,11 @@ void UniversalRenderImpl(void *board, int unk) {
 
             /* Pass 1 */
             if (scaleFn) scaleFn(timerBuf, 1.15f, 1.15f, 1.15f);
-            if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, -chompState);
+            if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
             if (posFn) posFn(timerBuf, px, py, pz);
-            if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, 0.0f, liftY, 0.0f);
+            if (g_GfxSetPosition) SetPos_Native(timerBuf, 0.0f, liftY, 0.0f);
             if (g_GfxSetPosition && g_WaveSin)
-                g_GfxSetPosition(timerBuf, 0.0f, g_WaveSin((void *)0x4F7188, chompTimer) * 10.0f, 0.0f);
+                SetPos_Native(timerBuf, 0.0f, g_WaveSin((void *)0x4F7188, chompTimer) * 10.0f, 0.0f);
             if (chomperObj && !IsBadReadPtr((void *)chomperObj, 4)) {
                 DWORD *cvtbl = *(DWORD **)chomperObj;
                 if (cvtbl && !IsBadReadPtr(cvtbl, 32) && cvtbl[7]) {
@@ -501,13 +674,13 @@ void UniversalRenderImpl(void *board, int unk) {
              * ScaleX(180), offset jaw, same draws. */
             g_Matrix44Zero((int *)timerBuf);
             if (scaleFn) scaleFn(timerBuf, 1.15f, 1.15f, 1.15f);
-            if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, -chompState);
-            if (g_GfxScaleX) g_GfxScaleX(timerBuf, 180.0f);
-            if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, -35.0f, 0.0f, 0.0f);
+            if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+            if (g_GfxScaleX) ScaleX_Native(timerBuf, 180.0f);
+            if (g_GfxSetPosition) SetPos_Native(timerBuf, -35.0f, 0.0f, 0.0f);
             if (posFn) posFn(timerBuf, px, py, pz);
-            if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, 0.0f, liftY, 0.0f);
+            if (g_GfxSetPosition) SetPos_Native(timerBuf, 0.0f, liftY, 0.0f);
             if (g_GfxSetPosition && g_WaveSin)
-                g_GfxSetPosition(timerBuf, 0.0f, g_WaveSin((void *)0x4F7188, chompTimer) * 10.0f, 0.0f);
+                SetPos_Native(timerBuf, 0.0f, g_WaveSin((void *)0x4F7188, chompTimer) * 10.0f, 0.0f);
             /* Pass-2 draw with culling OFF for the 180-mirrored copy:
              * mirrored winding is backface-culled under LFL's phase
              * states (native draws with culling effectively off here). */
@@ -551,7 +724,7 @@ void UniversalRenderImpl(void *board, int unk) {
                     { float *w = (float *)slot;
                       float jaw = w[10], liftY = w[14];
                       float px = w[3], py = w[4] - adj, pz = w[5];
-                      char tbd[68];
+                      char tbd[256];
                       if (g_TimerInit) g_TimerInit(tbd);
                       { void *rotM = (void *)(tbd + 4);
                         void *wavC = (void *)(tbd + 8);
@@ -565,11 +738,11 @@ void UniversalRenderImpl(void *board, int unk) {
                             psFn = (void (__thiscall *)(void *, float, float, float))tvt[2];
                         }
                         if (scFn) scFn(tbd, 1.15f, 1.15f, 1.15f);
-                        if (g_GfxScaleZ) g_GfxScaleZ(tbd, -jaw);
+                        if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
                         if (psFn) psFn(tbd, px, py, pz);
-                        if (g_GfxSetPosition) g_GfxSetPosition(tbd, 0.0f, liftY, 0.0f);
+                        if (g_GfxSetPosition) SetPos_Native(tbd, 0.0f, liftY, 0.0f);
                         if (g_GfxSetPosition && g_WaveSin)
-                            g_GfxSetPosition(tbd, 0.0f, g_WaveSin((void *)0x4F7188, cTimer) * 10.0f, 0.0f);
+                            SetPos_Native(tbd, 0.0f, g_WaveSin((void *)0x4F7188, cTimer) * 10.0f, 0.0f);
                         if (cmesh && !IsBadReadPtr((void *)cmesh, 4)) {
                             DWORD *cvt = *(DWORD **)cmesh;
                             if (cvt && !IsBadReadPtr(cvt, 32) && cvt[7]) {
@@ -580,13 +753,13 @@ void UniversalRenderImpl(void *board, int unk) {
                         }
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)tbd);
                         if (scFn) scFn(tbd, 1.15f, 1.15f, 1.15f);
-                        if (g_GfxScaleZ) g_GfxScaleZ(tbd, -jaw);
-                        if (g_GfxScaleX) g_GfxScaleX(tbd, 180.0f);
-                        if (g_GfxSetPosition) g_GfxSetPosition(tbd, -35.0f, 0.0f, 0.0f);
+                        if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                        if (g_GfxScaleX) ScaleX_Native(tbd, 180.0f);
+                        if (g_GfxSetPosition) SetPos_Native(tbd, -35.0f, 0.0f, 0.0f);
                         if (psFn) psFn(tbd, px, py, pz);
-                        if (g_GfxSetPosition) g_GfxSetPosition(tbd, 0.0f, liftY, 0.0f);
+                        if (g_GfxSetPosition) SetPos_Native(tbd, 0.0f, liftY, 0.0f);
                         if (g_GfxSetPosition && g_WaveSin)
-                            g_GfxSetPosition(tbd, 0.0f, g_WaveSin((void *)0x4F7188, cTimer) * 10.0f, 0.0f);
+                            SetPos_Native(tbd, 0.0f, g_WaveSin((void *)0x4F7188, cTimer) * 10.0f, 0.0f);
                         { void *pgfx = NULL;
                           DWORD papp = *(DWORD *)((char *)board + BOARD_APP_PTR);
                           if (papp && !IsBadReadPtr((void *)papp, 0x600))
@@ -668,12 +841,12 @@ void UniversalRenderImpl(void *board, int unk) {
             T57A40 fInit = (T57A40)(g_moduleBase + 0x57A40);
             int i;
             for (i = 0; i < 2; i++) {
-                float px = *(float *)((char *)board + (i ? 0x4378 : 0x436C));
-                float py = *(float *)((char *)board + (i ? 0x437C : 0x4370));
-                float pz = *(float *)((char *)board + (i ? 0x4380 : 0x4374));
-                float pr = *(float *)((char *)board + (i ? 0x4388 : 0x4384));
-                BYTE fg = *(BYTE *)((char *)board + (i ? 0x438D : 0x438C));
-                char bufA[68];
+                float px = *(float *)((char *)ext + (i ? REND_GLASS_S2_X : REND_GLASS_S1_X));
+                float py = *(float *)((char *)ext + (i ? REND_GLASS_S2_Y : REND_GLASS_S1_Y));
+                float pz = *(float *)((char *)ext + (i ? REND_GLASS_S2_Z : REND_GLASS_S1_Z));
+                float pr = *(float *)((char *)ext + (i ? REND_GLASS_TRANSP2 : REND_GLASS_TRANSP1));
+                BYTE fg = *(BYTE *)((char *)ext + (i ? REND_GLASS_FLAG2 : REND_GLASS_FLAG1));
+                char bufA[256];
                 DWORD prod = 0;
                 if (fAD0 && fC60) {
                     /* Native 0x417C00 issues dev-v[7] BEFORE Timer_Init
@@ -769,9 +942,10 @@ void UniversalRenderImpl(void *board, int unk) {
     {
         extern float g_skyPillarPos[128 * 3];
         extern int g_skyPillarCount;
+        /* SEPARATED: ext-only. board+0x436C is glass pane floats on
+         * mashup boards -- never read it as a mesh. */
         DWORD pmesh = *(DWORD *)((char *)ext + REND_SKY_MESH);
-        if ((!pmesh || IsBadReadPtr((void *)pmesh, 8)) && BoardHasOffset(board, 0x436C, 4))
-            pmesh = *(DWORD *)((char *)board + 0x436C);
+        if (pmesh && IsBadReadPtr((void *)pmesh, 8)) pmesh = 0;
         { static int pgOnce = 0; if (!pgOnce) { pgOnce = 1;
           char pg[96]; wsprintfA(pg, "SKY-PILLARS render n=%d mesh=0x%X",
             g_skyPillarCount, pmesh);
@@ -781,7 +955,7 @@ void UniversalRenderImpl(void *board, int unk) {
             Gm_LogSkip(av);
 } } }
         if (pmesh && !IsBadReadPtr((void *)pmesh, 8) &&
-            g_skyPillarCount > 0 && g_skyPillarCount <= 128) {
+            g_skyPillarCount > 0 && g_skyPillarCount <= 128) { /* BISECT pillars off */
                 DWORD *mVtbl = *(DWORD **)pmesh;
                 if (mVtbl && !IsBadReadPtr(mVtbl, 0x20)) {
                     void *fnRender = (void *)mVtbl[7];
@@ -794,7 +968,7 @@ void UniversalRenderImpl(void *board, int unk) {
                              * hide via fog/distance (7 visible). Render near ones
                              * (dist<500 to pad) at native pose height (surface, flush);
                              * skip far floaters (would crowd the track line). */
-                            char timerBuf[68];
+                            char timerBuf[256];
                             DWORD *tVtbl;
                             void *fnPose;
                             DWORD px, py, pz;
@@ -1049,7 +1223,6 @@ board_additive:
             }
         }
     }
-
     /* Master hammer triggers (E:CALLHAMMER/E:HAMMERCHASE) proximity driver —
      * S6 trigger-volume touches never arrive post-load (only the load-time
      * initial sweep dispatches), so the touch handlers in lf_06 never run:
@@ -1181,10 +1354,18 @@ board_additive:
                                     int h1 = *(int *)((char *)pex + UNI_BBRIDGE1_OBJ);
                                     int h2 = *(int *)((char *)pex + UNI_BBRIDGE2_OBJ);
                                     { char hg[160]; wsprintfA(hg, "HAMMER stage2 break dist=%d h1=0x%08X h2=0x%08X", (int)sqrtf(ddx*ddx + ddy*ddy + ddz*ddz), h1, h2); Gm_LogSkip(hg); }
-                                    if (h1 && !IsBadReadPtr((void *)h1, 0x1100) && *(BYTE *)(h1 + 0x10FC) == 0)
+                                    /* Vtable identity (vtbl A 4D5890 / B 4D58F0): a Bonk obj
+                                     * in these slots has neither -> never break it. */
+                                    if (h1 && !IsBadReadPtr((void *)h1, 0x1100) && *(BYTE *)(h1 + 0x10FC) == 0 &&
+                                        (*(DWORD *)h1 == g_moduleBase + 0xD5890 || *(DWORD *)h1 == g_moduleBase + 0xD58F0)) {
+                                        char hb[160]; wsprintfA(hb, "HAMMER stage2 BREAK h1=0x%08X vt=0x%08X", (DWORD)h1, *(DWORD *)h1); Gm_LogSkip(hb);
                                         ((BreakBridge_Break_t)(g_moduleBase + RVA_BreakBridge_break))((void *)h1, 0);
-                                    if (h2 && !IsBadReadPtr((void *)h2, 0x1100) && *(BYTE *)(h2 + 0x10FC) == 0)
+                                    }
+                                    if (h2 && !IsBadReadPtr((void *)h2, 0x1100) && *(BYTE *)(h2 + 0x10FC) == 0 &&
+                                        (*(DWORD *)h2 == g_moduleBase + 0xD5890 || *(DWORD *)h2 == g_moduleBase + 0xD58F0)) {
+                                        char hb2[160]; wsprintfA(hb2, "HAMMER stage2 BREAK h2=0x%08X vt=0x%08X", (DWORD)h2, *(DWORD *)h2); Gm_LogSkip(hb2);
                                         ((BreakBridge_Break_t)(g_moduleBase + RVA_BreakBridge_break))((void *)h2, 1);
+                                    }
                                 }
                             }
                         }
@@ -1193,7 +1374,6 @@ board_additive:
             }
         }
     }
-
     /* Get level and dispatch features */
     int level = GetCurrentLevel(board);
     if (level == 0) return;
@@ -1256,7 +1436,6 @@ board_additive:
             ImpDiag("GEARPOS end");
         }
     }
-
     DWORD extFeat = GetBoardFeat(board);
     DWORD features = extFeat; // Option B: pure S1-driven, no g_updateFeatures fallback
     if (!features) return;
@@ -1283,20 +1462,17 @@ board_additive:
      * (Feature_BridgeBreak) is retired — it shattered the halves early.
      * Breaks now fire only on the native BONKPOPUP touch (lf_06), which is
      * the exact native timing (Master 0x412f80). */
-
     /* Tipper visuals (presence-routed: runs wherever S1Inventory found
      * TIPPER kinds — mirrors own them on every race now) */
     if (features & FEAT_TIPPER_VIS) {
         Feature_TipperVisual(board, level);
     }
-
     /* Swirl zones (Dizzy + Master) */
     if (features & FEAT_SWIRL) {
         if (featDbg < 3) DebugLog("  [update] Feature_SwirlZones...");
         Feature_SwirlZones(board, level);
         if (featDbg < 3) DebugLog("  [update] Feature_SwirlZones done");
     }
-
     /* Windmill (Tower) */
     if (features & FEAT_WINDMILL) {
         if (featDbg < 3) DebugLog("  [update] Feature_Windmill...");
@@ -1320,7 +1496,6 @@ board_additive:
         if (featDbg < 3) DebugLog("  [update] Feature_BadBallSpawner done");
     }
     if (featDbg < 3) featDbg++;
-
     /* Note: Bumper decay, neon camera, and sky popcylinders are handled in
        UniversalRaceState (slot 19), NOT here. In the original game, these
        are in the RaceState handler, not Board_Update. */
@@ -1400,6 +1575,10 @@ void __fastcall UniversalRaceState(void *board) {
      * presence-only) and Feature_Vacuum drives the same v[0] call shape.
      * Neon/Sky/Tower already owned mod-side. */
     g_BoardUpdateRaceState(board);
+    /* Native base advances the shared waver's wave phase (+0x28 += 5.0,
+     * 0x46A930 via 0x41B158); the dedicated pennant waver needs the same
+     * per-tick advance or PENNANT* renders a frozen pose (gm_09). */
+    Pennant_TickWave(board);
     if (s_rsCount <= 4) DebugLog("  [raceState] base call returned");
 
     DWORD extFeat = GetBoardFeat(board);

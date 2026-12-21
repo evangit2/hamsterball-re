@@ -1,5 +1,10 @@
 # The Global Mod — universal cross-level objects for Hamsterball
 
+> **Frozen (2026-12-21).** This bass.dll proxy version is out of use and
+> no longer maintained. The live build is the HB+ port under
+> `mods/Rodent_Mods/Rodent HB Plus/global_mod/`. Kept here as a reference
+> snapshot only — do not build or ship from this folder.
+
 A `bass.dll` proxy mod. Replaces all 15 per-level board constructors **and**
 4 vtable slots with universal handlers, so any level's objects (bridges,
 tippers, bumpers, windmills, …) work on any other level. Fully S1-driven:
@@ -31,10 +36,6 @@ drawer per family:
   flags relocated to a 64-slot tail block; render/decay/collision all
   iterate the collected count. Verified on Beginner: COUNT=6, real
   bumper1 hit sets lit, decay fades it, 35+ min runtime no crash.
-- Known v1 limits: saw alert chain addresses name slots 1/2 only (a 3rd
-  saw records its drawer but the chain won't call it); 2nd Intermediate
-  tilt-deck visual pose pending; ext carry radii default 500u/clear.
-
 Game version: V3.6c. Load mechanism: `bass.dll` proxy (rename original to
 `bass_real.dll`).
 
@@ -149,10 +150,6 @@ push order) redirect to the slot's folder -- ship the exact stock basename
 tourney.png renders on the Tournament NEXT UP screen.
 Tournament menus (NEXT UP etc., vtable 0x4D83F0) always draw the race name
 stock white -- Name Color never applies there, TT flows keep it.
-Practice.png is wired the same way but unverified: the rig never saw the
-game request a practice-*.png file (TT list thumbnails look like live
-minimaps, not file loads), so if the practice list shows stock art, say
-which screen it is and it gets confirmed.
 
 Folder siblings (no config): Music.mo3 in the folder replaces
 music/music.mo3 while that race is loaded (in-race gated, menu music stays

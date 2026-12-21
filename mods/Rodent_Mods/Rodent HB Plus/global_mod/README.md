@@ -1,9 +1,10 @@
 # global_mod (HB+ — full touch rewire, trial by fire)
 
-HB+ port of the bass-proxy The Global Mod
-(`mods/Rodent_Mods/_WIP The Global Mod`). The original stays as is.
-Chapter copies live in `src/`; originals untouched. Port-only diffs are
-marked `GM_HBPLUS` / `HB+`.
+The Global Mod — universal cross-level objects for Hamsterball.
+The earlier bass.dll proxy version is frozen and out of use; this HB+
+build is the live one. Source chapters live in `src/` (single TU,
+included by `global_mod_shell.c`); HB+-only adaptations are marked
+`GM_HBPLUS` / `HB+`.
 
 ## Policy (2026-12-07)
 - `g_gmFeaturesOn = 1`: all feature flags set, update/create/render
@@ -18,12 +19,14 @@ marked `GM_HBPLUS` / `HB+`.
   — native runs those touches, the port stays out of the way. Creation /
   animation for BRIDGE / WATERWHEEL / WHEELEMBED / SWIRL still lives in
   the port (see Rewired below).
-- E:LIMIT (Odd flavor) is native-only: the gravity-gated global
-  suppression can't be done from a report (can't veto native), so the
-  wrong-gravity kill may still fire on gravity levels. Known gap.
+- E:LIMIT (Odd flavor): native runs the kill; a wrong-gravity touch
+  sets a one-shot revive latch (consumed before the engine eats the
+  death), so gravity levels keep their axis gating.
 - No float logging anywhere (wsprintfA rule); math via x87 (no libm).
-- Logs: `global_mod.log` (INIT + `[cat]`/`[tower]`/`[odd]`/`[toob]`/...
-  per-touch lines), `globalmod_created.txt` (census + creates).
+- Log: one file, `global_mod.log` in the game dir — INIT + `[cat]`/
+  `[tower]`/`[odd]`/`[toob]`/... per-touch lines (shell `wlog`) plus
+  `[created] ...` lines (census, creates, skips) from the chapters.
+  Truncated fresh on every launch, so it never bloats across sessions.
 
 ## Rewired (report-driven)
 Tower: CATAPULTBOTTOM, OPENSESAME, TRAPDOOR, BITE, MACETRIGGER, MACE.
@@ -43,12 +46,11 @@ second; `via=` in log says which). Trapdoor/mace match the object's live
 triples (both layouts) instead of a fixed offset. Sky: pillar mesh fill
 (one-shot), magnifier state log.
 
-## Still dark (needs per-fn RE before a safe proxy exists)
-Mesh-object handlers with no safe stand-in: N:SPEEDCYLINDER push is
-native update-side (only its sound is rewired); N:EXTRATIME jingle rides
-the linked obj when the pair resolves (S1-anchored DYNCREATE fallback
-otherwise), score popup rewired. None gates
-early progression.
+## Mesh-object handlers
+N:SPEEDCYLINDER's push is native update-side; the port rewires its
+sound (SpeedCylinder-kind gated). N:EXTRATIME's jingle rides the linked
+obj when the pair resolves (S1-anchored DYNCREATE fallback otherwise);
+its score popup is rewired.
 
 ## obj=0 in DYNCREATE is expected, not a failure
 WINDMILL/CHOMPER/SMASHER log `obj=0x00000000` by design: the windmill

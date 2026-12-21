@@ -89,6 +89,10 @@ static Ctor3_t g_MaceTowerCtor = NULL; /* Tower MACE S1 -> 0x438750, not 0x437CB
 static void *__thiscall (*g_TowerBoardCtor)(void *mem, int app) = NULL;
 static void *__thiscall (*g_TowerRender)(void *board, int unk) = NULL;
 static Ctor3_t g_GlassLevelCtor = NULL;
+typedef void *__thiscall (*GlassBridgeCtor_t)(void *mem, int board, void *aux);
+static GlassBridgeCtor_t g_GlassBridgeCtor = NULL;
+static void *g_GlassDrawbridgeFn = NULL; /* 0x45DE30 plain-MW load (thiscall) */
+static void *g_MeshDbCtorFn = NULL; /* 0x4706E0 meshdb ctor (thiscall) */
 static Ctor2_t g_TrapdoorCtor = NULL;
 static Stands_ctor_t g_StandsCtor = NULL;
 static Ctor4f_t g_BonkCtor = NULL;

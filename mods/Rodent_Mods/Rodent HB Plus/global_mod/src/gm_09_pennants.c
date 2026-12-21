@@ -61,7 +61,13 @@ static void *Pennant_GetWaver(void) {
 /* Detour for FlagRender: same __thiscall signature, callee cleans 8 bytes.
  * entryPlus2C = S1 entry + 0x2C (render loop pushes esi after +0x2C advance),
  * so the S1 name sits at *(entryPlus2C - 0x2C). Unknown/unreadable -> native. */
-static void __thiscall Hook_FlagRender(void *waver, void *buf, void *entryPlus2C) {
+/* Pick helper (cdecl): returns pennant waver for PENNANT* entries, else
+ * the incoming native waver. Called by the naked detour below so ECX
+ * (native waver) can be restored exactly before tail-jumping to orig —
+ * a plain __thiscall C body lets the compiler clobber ECX across the
+ * Pennant_GetWaver call, and orig FlagRender then reads waver+0xC/+0x10
+ * from garbage (Megamix crash 74C2B via mesh-registry descent). */
+void *HookFlagRenderPick(void *waver, void *entryPlus2C) {
     void *use = waver;
     if (entryPlus2C) {
         char *base = (char*)entryPlus2C - 0x2C;
@@ -73,7 +79,28 @@ static void __thiscall Hook_FlagRender(void *waver, void *buf, void *entryPlus2C
             }
         }
     }
-    if (p_OrigFlagRender) p_OrigFlagRender(use, buf, entryPlus2C);
+    return use;
+}
+__attribute__((naked)) static void Hook_FlagRender(void) {
+    /* Stack at entry: [esp]=ret, [esp+4]=buf, [esp+8]=entryPlus2C.
+     * After push eax + push edx: [esp]=edx, [esp+4]=eax, [esp+8]=ret,
+     * [esp+12]=buf, [esp+16]=entryPlus2C. (v39.38 read [esp+12]=buf,
+     * so Pick always saw the timer buf, never matched PENNANT, and
+     * every pennant rendered through the rectangular shared waver.) */
+    __asm__ volatile (
+        "pushl %%eax\n\t"
+        "pushl %%edx\n\t"
+        "movl %%ecx, %%eax\n\t"          /* waver */
+        "movl 16(%%esp), %%edx\n\t"       /* entryPlus2C (see stack note) */
+        "pushl %%edx\n\t"
+        "pushl %%eax\n\t"
+        "call _HookFlagRenderPick\n\t"
+        "addl $8, %%esp\n\t"
+        "movl %%eax, %%ecx\n\t"
+        "popl %%edx\n\t"
+        "popl %%eax\n\t"
+        "jmp *_p_OrigFlagRender\n\t"
+        ::: "eax", "ecx", "edx", "memory");
 }
 
 static void InstallFlagRenderHook(void) {
@@ -222,21 +249,34 @@ done:
 static void Pennant_BuildWavers(void *board, void *ext, int wantShared, int wantPennant) {
     if (!board || !p_FlagWaverCtor || !g_operatorNew) return;
     Pennant_InitPointers();
-    if (wantShared && !IsBadReadPtr((char*)board + BOARD_FLAG_WAVER, 4) &&
-        *(void**)((char*)board + BOARD_FLAG_WAVER) == NULL) {
-        DWORD app = 0;
-        if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
-            app = *(DWORD*)((char*)board + BOARD_APP_PTR);
-        void *gfx = NULL;
-        if (app && !IsBadReadPtr((void*)app, 0x200))
-            gfx = *(void**)((char*)app + 0x174);
-        if (gfx) {
-            void *mem = g_operatorNew(FLAGWAVER_SIZE);
-            void *w = NULL;
-            if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
-            if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
-                *(void**)((char*)board + BOARD_FLAG_WAVER) = w;
-                DebugLog("Pennant: Setup-time shared waver built");
+    if (wantShared && !IsBadReadPtr((char*)board + BOARD_FLAG_WAVER, 4)) {
+        void *cur = *(void**)((char*)board + BOARD_FLAG_WAVER);
+        int bad = 0;
+        if (cur) {
+            if (IsBadReadPtr(cur, FLAGWAVER_SIZE)) bad = 1;
+            else if (*(DWORD *)cur != (g_moduleBase + 0xD9344)) bad = 1;
+            else if (*(int *)((char *)cur + 8) != 10) bad = 1;
+            else if (*(DWORD *)((char *)cur + 0x10) != 0x42C80000) bad = 1;
+            else if (*(DWORD *)((char *)cur + 0x14) != 0x42960000) bad = 1;
+            else if (*(BYTE *)((char *)cur + 0x80) > 1) bad = 1;
+        }
+        if (bad) *(void**)((char*)board + BOARD_FLAG_WAVER) = NULL;
+        if (*(void**)((char*)board + BOARD_FLAG_WAVER) == NULL) {
+            DWORD app = 0;
+            if (!IsBadReadPtr((char*)board + BOARD_APP_PTR, 4))
+                app = *(DWORD*)((char*)board + BOARD_APP_PTR);
+            void *gfx = NULL;
+            if (app && !IsBadReadPtr((void*)app, 0x200))
+                gfx = *(void**)((char*)app + 0x174);
+            if (gfx) {
+                void *mem = g_operatorNew(0x5000);
+                void *w = NULL;
+                if (mem) { unsigned char *z = (unsigned char *)mem; int zi; for (zi = 0; zi < 0x5000; zi++) z[zi] = 0; }
+                if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
+                if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
+                    *(void**)((char*)board + BOARD_FLAG_WAVER) = w;
+                    DebugLog("Pennant: Setup-time shared waver built");
+                }
             }
         }
     }
@@ -251,8 +291,9 @@ static void Pennant_BuildWavers(void *board, void *ext, int wantShared, int want
         if (app && !IsBadReadPtr((void*)app, 0x200))
             gfx = *(void**)((char*)app + 0x174);
         if (gfx) {
-            void *mem = g_operatorNew(FLAGWAVER_SIZE);
+            void *mem = g_operatorNew(0x5000);
             void *w = NULL;
+            if (mem) { unsigned char *z = (unsigned char *)mem; int zi; for (zi = 0; zi < 0x5000; zi++) z[zi] = 0; }
             if (mem) w = (void*)p_FlagWaverCtor(mem, gfx);
             if (w && !IsBadReadPtr(w, FLAGWAVER_SIZE)) {
                 *(BYTE*)((char*)w + 0x80) = 1;
@@ -288,19 +329,41 @@ void Pennant_PostSetup(void *board, void *ext, int raceIndex) {
  * renders from this same table all race), so entries stay valid. */
 static void *g_lazyBoard = NULL;
 static void *g_lazyExt = NULL;
+static int g_lazyEpoch = -1;
+/* v39.93: unconditional re-arm per board construction (gm02 calls this).
+ * Epoch alone is not reliable: some loaders never fire scene_end /
+ * level_start per race, freezing g_epoch for the whole session. */
+void Pennant_ResetLazy(void) { g_lazyBoard = NULL; g_lazyExt = NULL; g_lazyEpoch = -1; g_pennantBoard = NULL; }
 void Pennant_LazyInit(void *board) {
     void *ext;
     int flagCount = 0, pennCount = 0;
     if (!board) return;
     ext = GetBoardExt(board);
     if (!ext) return;
-    if (board == g_lazyBoard && ext == g_lazyExt) return;  /* one-shot */
+    /* v39.92: key on (board, ext, epoch). Tournament AdvanceRace reuses
+     * the SAME board+ext addresses every race; ptr-only keying skipped
+     * Walk+BuildWavers for races 3+ (Tower pennants never registered).
+     * Epoch bumps on scene_end/level_start (proven firing on user loader). */
+    if (board == g_lazyBoard && ext == g_lazyExt && g_epoch == g_lazyEpoch) return;
     g_lazyBoard = board;
     g_lazyExt = ext;
+    g_lazyEpoch = g_epoch;
     g_pennantBoard = board;  /* hook reads the render board's ext */
     Pennant_Walk(board, 1, &flagCount, &pennCount);
-    { char lg[80]; wsprintfA(lg, "FLAGS ready flag=%d penn=%d", flagCount, pennCount);
+    /* Shared waver build/validate must also run here: PostSetup's transient
+     * walk can miss flags (empty loader table), leaving board+0x3F18 as
+     * reused-heap garbage on boards where native CreateFlags never ran.
+     * First-frame final table is authoritative. */
+    Pennant_BuildWavers(board, ext, (flagCount > 0 || pennCount > 0), (pennCount > 0));
+    { char lg[160]; wsprintfA(lg, "FLAGS ready flag=%d penn=%d b2160cnt=%d b2160arr=0x%X waver3F18=0x%X penWaver=0x%X born=(%d,%d)",
+        flagCount, pennCount,
+        (!IsBadReadPtr((char*)board + BOARD_FLAG_LIST + 4, 4)) ? *(int*)((char*)board + BOARD_FLAG_LIST + 4) : -1,
+        (!IsBadReadPtr((char*)board + BOARD_FLAG_LIST + 0x40C, 4)) ? *(unsigned*)((char*)board + BOARD_FLAG_LIST + 0x40C) : 0,
+        (!IsBadReadPtr((char*)board + BOARD_FLAG_WAVER, 4)) ? *(unsigned*)((char*)board + BOARD_FLAG_WAVER) : 0,
+        (!IsBadReadPtr((char*)ext + UNI_PENNANT_WAVER, 4)) ? *(unsigned*)((char*)ext + UNI_PENNANT_WAVER) : 0,
+        flagCount + pennCount, pennCount); /* born=(total,pennant) for eyeball */
       Gm_LogSkip(lg); }
+    Pennant_TickWave(board); /* pennant waver waves too (see def below) */
     /* Tower-tail neutralize (path-independent): the shared waver is FLAG*
      * territory — always rectangle. If native Tower setup ran (any ctor
      * path) it pennanted board+0x3F18 (+0x80==1); replace with a fresh
@@ -328,3 +391,21 @@ void Pennant_LazyInit(void *board) {
         }
     }
 }
+
+/* Per-tick wave advance for the dedicated pennant waver. Native advances
+ * ONLY the shared waver (board+0x3F18): Board_UpdateRaceState (0x41B130)
+ * calls 0x46A930 (phase+0x28 += 5.0) on it once per tick. The detour-routed
+ * pennant waver never got that call, so its phase stayed frozen and
+ * PENNANT* held a static wavy pose while FLAG* waved. Called from
+ * UniversalRaceState right after g_BoardUpdateRaceState (same gating). */
+void Pennant_TickWave(void *board) {
+    void *pw;
+    if (!board || IsBadReadPtr(board, 0x40)) return;
+    pw = Pennant_GetWaver();
+    if (!pw) return;
+    *(float *)((char *)pw + 0x28) += 5.0f;
+}
+/* --gc-sections keeps only sections reachable from roots; UniversalRaceState
+ * lives in gm_04's vtable-referenced section chain but the linker still
+ * collected TickWave (no reloc root into it). Pin it via a used data ref. */
+static void *g_pennantTickRef __attribute__((used)) = (void *)Pennant_TickWave;

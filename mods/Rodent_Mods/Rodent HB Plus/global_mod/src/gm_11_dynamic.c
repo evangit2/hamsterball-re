@@ -120,10 +120,10 @@ static int Gm_TypeForName(const char *name) {
     if (Gm_HasSub(name, "TRAPDOOR")) return GMD_TRAPDOOR;
     if (Gm_HasSub(name, "CHOMPER")) return GMD_CHOMPER;
     if (Gm_HasSub(name, "TURRET")) return GMD_TURRET;
+    if (Gm_HasSub(name, "POPCYLINDER") || Gm_HasSub(name, "POPDOOR") || Gm_HasSub(name, "BONKCYLINDER") || Gm_HasSub(name, "CLOUDSCAPE")) return GMD_POPCYL; /* v39.94: before BONK (substring) */
     if (Gm_HasSub(name, "BONK") || Gm_HasSub(name, "BRIDGE") || Gm_HasSub(name, "SPINNER")) return GMD_BONK;
     if (Gm_HasSub(name, "FAN") || Gm_HasSub(name, "SAW") || Gm_HasSub(name, "BELL") || Gm_HasSub(name, "JUDGE")) return GMD_FANSAW;
     if (Gm_HasSub(name, "WOBBLY") || Gm_HasSub(name, "WAVY")) return GMD_WOBBLY;
-    if (Gm_HasSub(name, "POPCYLINDER") || Gm_HasSub(name, "POPDOOR") || Gm_HasSub(name, "BONKCYLINDER") || Gm_HasSub(name, "CLOUDSCAPE")) return GMD_POPCYL;
     if (Gm_HasSub(name, "LIFTER") || Gm_HasSub(name, "SPEEDCYL") || Gm_HasSub(name, "TIMEBUTTON") || Gm_HasSub(name, "LOOPER") || Gm_HasSub(name, "GEAR") || Gm_HasSub(name, "PENDULUM") || Gm_HasSub(name, "ROTATOR") || Gm_HasSub(name, "BLOCKDAWG") || Gm_HasSub(name, "FALLOUT") || Gm_HasSub(name, "NEONPLATFORM") || Gm_HasSub(name, "DFLOOR") || Gm_HasSub(name, "TRODE") || Gm_HasSub(name, "MAGNIF")) return GMD_LIFTER;
     return -1;
 }
@@ -343,19 +343,25 @@ static void *g_dynLastBoard[GM_DYN_MAXTYPES] = {0};
 static DWORD g_dynLastObj[GM_DYN_MAXTYPES] = {0};
 static int g_dynLastIdx[GM_DYN_MAXTYPES] = {0};
 
-/* Created-log: game-dir file log (DebugLog is globally off).
- * Header per level load + one line per successful drawer registration. */
+/* Created-log: one shared game-dir log with wlog (DebugLog is globally
+ * off). Header per level load + one line per successful drawer
+ * registration. Lines land in global_mod.log as "[created] ..." so the
+ * channel is obvious in the merged file. The shell truncates the file
+ * once per launch (init_impl, CREATE_ALWAYS); this writer only appends. */
 static void Gm_LogCreated(const char *line) {
     HANDLE hf;
     DWORD bw = 0;
     if (!line || !line[0]) return;
-    hf = CreateFileA("globalmod_created.txt", GENERIC_WRITE,
+    hf = CreateFileA("global_mod.log", GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) return;
     SetFilePointer(hf, 0, NULL, FILE_END);
+    WriteFile(hf, "[created] ", 10, &bw, NULL);
     WriteFile(hf, line, strlen(line), &bw, NULL);
-    WriteFile(hf, "\r\n", 2, &bw, NULL);
+    if (strlen(line) < 2 || line[strlen(line) - 2] != '\r' ||
+        line[strlen(line) - 1] != '\n')
+        WriteFile(hf, "\r\n", 2, &bw, NULL);
     CloseHandle(hf);
 }
 
@@ -376,7 +382,8 @@ static const char *Gm_RaceName(int id) {
     }
 }
 /* Public skip-log line (mesh-missing etc.): gm_05_create.c fwd-declares this.
- * DebugLog is globally off, so skips would otherwise vanish silently. */
+ * DebugLog is globally off, so skips would otherwise vanish silently.
+ * Lands in the same global_mod.log as the shell's wlog lines. */
 void Gm_LogSkip(const char *line) { Gm_LogCreated(line); }
 static int Gm_CreateSlot(void *board, void *ext, int type,
     float x, float y, float z, float rx, float ry, float rz, void *obj,

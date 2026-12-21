@@ -9,14 +9,17 @@
  * LIGHTSOFF/ON dispatch toggles vtable[4](0/1) on board+0x436C[playerIdx].
  * Disasm-verified via objdump 2026-09-10 (see README v13.1).
  *
- * RODENTRACER RULE (2026-11-10, marker 2026-11-19): the glow builds when the
- * level MESHWORLD has NO S3 light of its own (stock Neon/LevelDark, count 0
- * → native yellow default), OR when any type-0 S3 light has pos=(0,0,0) AND
- * target=(0,0,0) — a MARKER, not a real light: the glow builds and the
- * marker's up-triple becomes the glow color (0.0-1.0 each, clamped).
- * Files with real S3 lights and no marker keep native lighting untouched.
- * Custom authors opt in either by shipping zero S3 lights (yellow) or by
- * adding one marker light (any color).
+ * RODENTRACER RULE (2026-11-10, marker 2026-11-19, LIGHTCOLOR 2026-12-20):
+ * the glow builds when the level MESHWORLD has NO S3 light of its own
+ * (stock Neon/LevelDark, count 0), OR when any type-0 S3 light has
+ * pos=(0,0,0) AND target=(0,0,0) — a legacy MARKER. Glow color priority:
+ *   1. LIGHTCOLOR(R,G,B) S1 point in the file (first match wins; values
+ *      0-1 floats, or 0-255 when any component > 1; clamped 0..1).
+ *   2. Marker up-triple (legacy files).
+ *   3. Native yellow (1,1,0).
+ * Files with real S3 lights and no marker keep native lighting untouched
+ * (LIGHTCOLOR alone does not trigger). Recommended authoring: ship zero
+ * S3 lights + one LIGHTCOLOR(...) S1 point.
  * Gate flag lives per-board at ext+UNI_NEON_GLOW_ACTIVE; the S3 verdict is
  * cached at ext+UNI_NEON_HAS_NATIVE.
  */
@@ -207,6 +210,133 @@ static int Neon_ScanMarker(const unsigned char *buf, unsigned int len,
     return 0;
 }
 
+/* LIGHTCOLOR(R,G,B) S1 scan (v39.98): authorable glow color. Walks the
+ * S1 name section of a MESHWORLD image; first name matching LIGHTCOLOR(
+ * (case-insensitive, spaces allowed before '(') with three numbers wins.
+ * Scale: any component > 1.0 => all components are 0..255 (/255); else
+ * 0..1 floats as-is. Outputs clamped 0..1. 1=found, 0=none, -1=malformed
+ * S1 section. Pure buffer walk (same bounds discipline as ScanMarker). */
+static int Neon_LcLower(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+static int Neon_ParseLcFloat(const unsigned char *s, unsigned len,
+                             unsigned *pi, float *out) {
+    unsigned i = *pi;
+    float sign = 1.0f, val = 0.0f;
+    int digits = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    if (i < len && s[i] == '-') { sign = -1.0f; i++; }
+    else if (i < len && s[i] == '+') i++;
+    while (i < len && s[i] >= '0' && s[i] <= '9') {
+        val = val * 10.0f + (float)(s[i] - '0'); i++; digits++;
+    }
+    if (i < len && s[i] == '.') {
+        float place = 0.1f;
+        i++;
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            val += (float)(s[i] - '0') * place; place *= 0.1f; i++; digits++;
+        }
+    }
+    if (!digits) return 0;
+    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+        unsigned j = i + 1;
+        int esign = 1, eval = 0, edigits = 0, k;
+        float f = 1.0f;
+        if (j < len && (s[j] == '-' || s[j] == '+')) { if (s[j] == '-') esign = -1; j++; }
+        while (j < len && s[j] >= '0' && s[j] <= '9') {
+            if (eval < 100) eval = eval * 10 + (s[j] - '0');
+            j++; edigits++;
+        }
+        if (edigits) {
+            if (esign > 0) { for (k = 0; k < eval; k++) f *= 10.0f; }
+            else { for (k = 0; k < eval; k++) f *= 0.1f; }
+            val *= f; i = j;
+        }
+    }
+    *out = sign * val; *pi = i;
+    return 1;
+}
+static int Neon_ScanLightColor(const unsigned char *buf, unsigned int len,
+                               float *pr, float *pg, float *pb) {
+    unsigned int pos = 0, i;
+    unsigned int rpc;
+    static const char want[11] = "lightcolor";
+    if (!buf || len < 4 || !pr || !pg || !pb) return -1;
+    rpc = (unsigned int)buf[0] | ((unsigned int)buf[1] << 8) |
+          ((unsigned int)buf[2] << 16) | ((unsigned int)buf[3] << 24);
+    pos = 4;
+    if (rpc > 65536) return -1;
+    for (i = 0; i < rpc; i++) {
+        unsigned int slen, has_mat, has_tex;
+        const unsigned char *nm;
+        unsigned nlen, k;
+        if (pos + 4 > len) return -1;
+        slen = (unsigned int)buf[pos] | ((unsigned int)buf[pos+1] << 8) |
+               ((unsigned int)buf[pos+2] << 16) | ((unsigned int)buf[pos+3] << 24);
+        if (slen < 1 || slen > 512) return -1;
+        pos += 4;
+        if (pos + slen > len) return -1;
+        nm = buf + pos; nlen = slen;
+        /* Try LIGHTCOLOR( match on this name (bounded to the name). */
+        if (nlen >= 12) {
+            int match = 1;
+            for (k = 0; k < 10; k++)
+                if (Neon_LcLower(nm[k]) != want[k]) { match = 0; break; }
+            if (match) {
+                unsigned p = 10;
+                float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f;
+                while (p < nlen && (nm[p] == ' ' || nm[p] == '\t')) p++;
+                if (p < nlen && nm[p] == '(') {
+                    p++;
+                    if (Neon_ParseLcFloat(nm, nlen, &p, &v0)) {
+                        while (p < nlen && (nm[p] == ' ' || nm[p] == '\t')) p++;
+                        if (p < nlen && nm[p] == ',') {
+                            p++;
+                            if (Neon_ParseLcFloat(nm, nlen, &p, &v1)) {
+                                while (p < nlen && (nm[p] == ' ' || nm[p] == '\t')) p++;
+                                if (p < nlen && nm[p] == ',') {
+                                    p++;
+                                    if (Neon_ParseLcFloat(nm, nlen, &p, &v2)) {
+                                        float scale = 1.0f;
+                                        if (!(v0 != v0 || v1 != v1 || v2 != v2)) {
+                                            if (v0 > 1.0f || v1 > 1.0f || v2 > 1.0f) scale = 1.0f / 255.0f;
+                                            *pr = v0 * scale; if (*pr < 0.0f) *pr = 0.0f; if (*pr > 1.0f) *pr = 1.0f;
+                                            *pg = v1 * scale; if (*pg < 0.0f) *pg = 0.0f; if (*pg > 1.0f) *pg = 1.0f;
+                                            *pb = v2 * scale; if (*pb < 0.0f) *pb = 0.0f; if (*pb > 1.0f) *pb = 1.0f;
+                                            return 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pos += slen;
+        if (pos + 24 + 4 > len) return -1;
+        pos += 24;
+        has_mat = (unsigned int)buf[pos] | ((unsigned int)buf[pos+1] << 8) |
+                  ((unsigned int)buf[pos+2] << 16) | ((unsigned int)buf[pos+3] << 24);
+        pos += 4;
+        if (has_mat & 0xFF) {
+            if (pos + 64 + 4 + 4 + 4 > len) return -1;
+            pos += 64 + 4 + 4;
+            has_tex = (unsigned int)buf[pos] | ((unsigned int)buf[pos+1] << 8) |
+                      ((unsigned int)buf[pos+2] << 16) | ((unsigned int)buf[pos+3] << 24);
+            pos += 4;
+            if (has_tex) {
+                if (pos + 4 > len) return -1;
+                slen = (unsigned int)buf[pos] | ((unsigned int)buf[pos+1] << 8) |
+                       ((unsigned int)buf[pos+2] << 16) | ((unsigned int)buf[pos+3] << 24);
+                if (slen < 1 || slen > 512) return -1;
+                pos += 4;
+                if (pos + slen > len) return -1;
+                pos += slen;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Ball tint (8-ball fix 2026-11-19, channel fix same day): helper 0x4011C0
  * builds the ball color struct via 0x453150 from its three push-imm32s plus
  * the caller's 4th arg (ball+0x2FC/0xC60 alpha). The pushes fill the struct
@@ -305,11 +435,14 @@ static int Neon_FileHasLights(const char *meshPath, int *marker,
         lc = Neon_CountS3Lights((unsigned char *)buf, fsize);
         if (lc >= 0) {
             int mk = Neon_ScanMarker((unsigned char *)buf, fsize, mr, mg, mb);
-            if (marker) *marker = mk;
+            float lr = 0.0f, lg2 = 0.0f, lb2 = 0.0f;
+            int lcf = Neon_ScanLightColor((unsigned char *)buf, fsize, &lr, &lg2, &lb2);
+            if (lcf == 1) { *mr = lr; *mg = lg2; *mb = lb2; if (marker) *marker = 2; }
+            else if (marker) *marker = mk;
             HeapFree(GetProcessHeap(), 0, buf);
-            if (mk == 1) {
+            if (mk == 1 || lcf == 1) {
                 /* int-only: wsprintfA has no float support. */
-                wsprintfA(dbg, "Neon S3 scan: '%s' MARKER glow=(%d,%d,%d)",
+                wsprintfA(dbg, "Neon S3 scan: '%s' MARKER/LIGHTCOLOR glow=(%d,%d,%d)",
                           cand, (int)(*mr * 100.0f), (int)(*mg * 100.0f), (int)(*mb * 100.0f));
                 DebugLog(dbg);
                 return 0;
@@ -387,20 +520,9 @@ static void *Neon_BuildOneLight(void *board, void *ext, void *gfx, DWORD ball,
      * when it holds no live value — never stomp another family. */
     if (ext && ExtHasOffset(ext, (slot == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1, 4))
         *(DWORD *)((char *)ext + ((slot == 1) ? UNI_NEON_LIGHT_P2 : UNI_NEON_LIGHT_P1)) = (DWORD)light;
-    {
-        DWORD old = 0;
-        if (BoardHasOffset(board, boardOff, 4)) old = *(DWORD *)((char *)board + boardOff);
-        if (!old || IsBadReadPtr((void *)old, 8)) {
-            if (BoardHasOffset(board, boardOff, 4))
-                *(DWORD *)((char *)board + boardOff) = (DWORD)light;
-            wsprintfA(dbg, "Neon: board+0x%X <- light (was empty)", boardOff);
-            DebugLog(dbg);
-        } else {
-            wsprintfA(dbg, "Neon: board+0x%X owned by 0x%08X, light lives in ext only",
-                      boardOff, old);
-            DebugLog(dbg);
-        }
-    }
+    /* SEPARATED: no board mirror. board+0x436C is glass territory;
+     * native Neon never runs on universal boards; toggle + follow are
+     * ext-only with vtable validation (shell/gm_06/gm_03). */
     *(int *)((char *)light + 0xD0) = 1;            /* TYPE POINT */
     *(float *)((char *)light + 0x94) = r * 10.0f;  /* emitter = color x10 */
     *(float *)((char *)light + 0x98) = g * 10.0f;
@@ -422,7 +544,35 @@ static void *Neon_BuildOneLight(void *board, void *ext, void *gfx, DWORD ball,
         }
     }
     *(float *)((char *)light + 0xCC) = 400.0f;    /* D3D Range */
+    /* v39.97 marker eviction: if this gfx slot currently holds another
+     * Light (the file S3 marker registered by ResetObjectSlots at
+     * InitScene), disable it FIRST (vtbl[4](0), the native eviction
+     * shape). Plain RegisterObject overwrite leaves the marker attached
+     * in the device light manager: slot array reads back as the follower
+     * (verified live) yet the marker's zero-direction light is what the
+     * device draws -- black level (Neo-Expert: ambient 0 + degenerate
+     * directional = no contribution). Vtable-validated, slot-scoped. */
+    {
+        DWORD cur = *(DWORD *)((char *)gfx + 0x710 + slot * 4);
+        if (cur && cur != (DWORD)light && !IsBadReadPtr((void *)cur, 4)) {
+            DWORD *cvt = *(DWORD **)cur;
+            if (cvt && !IsBadReadPtr(cvt, 0x14) && (DWORD)cvt == g_moduleBase + 0xD934C) {
+                void (__thiscall *disFn)(DWORD, int) = (void (__thiscall *)(DWORD, int))cvt[4];
+                if (disFn) disFn(cur, 0);
+            }
+        }
+    }
     g_SceneRegisterObject(gfx, slot, (int *)light);
+    /* Enable follower explicitly (native ResetObjectSlots enables every
+     * registered light via vtbl[4](1); stock-Neon follower relied on ctor
+     * default, marker-eviction path must not). */
+    {
+        DWORD *vtbl2 = *(DWORD **)light;
+        if (vtbl2 && !IsBadReadPtr(vtbl2, 0x14) && (DWORD)vtbl2 == g_moduleBase + 0xD934C) {
+            void (__thiscall *enFn)(DWORD, int) = (void (__thiscall *)(DWORD, int))vtbl2[4];
+            if (enFn) enFn((DWORD)light, 1);
+        }
+    }
     wsprintfA(dbg, "Neon: built P%d light obj=0x%08X gfxslot=%d",
               slot + 1, (DWORD)light, slot);
     DebugLog(dbg);
@@ -502,6 +652,9 @@ static void Neon_BuildLights(void *board, void *ext,
     /* Arm pre-placed BadBalls (Neon home BadBall): native lights every
      * ball, LFL only did players. Vtable-gated, players untouched. */
     Neon_BadBallGlow(board, r, g, b);
+    { char nd[256]; void Gm_LogSkip(const char *);
+      wsprintfA(nd, "Neon: build P1=%s ball1=0x%08X app677=%d\r\n", l1 ? "OK" : "FAIL", (unsigned)ball1, *(char *)(app + 0x677));
+      Gm_LogSkip(nd); }
     if (l1) {
         if (ExtHasOffset(ext, UNI_NEON_GLOW_ACTIVE, 1))
             *(BYTE *)((char *)ext + UNI_NEON_GLOW_ACTIVE) = 1;
@@ -523,11 +676,22 @@ static void Neon_PostSetup(void *board, void *ext, int raceIndex, const char *me
      * would aim per-frame code at garbage board slots. Build sets it below. */
     if (ExtHasOffset(ext, UNI_NEON_GLOW_ACTIVE, 1))
         *(BYTE *)((char *)ext + UNI_NEON_GLOW_ACTIVE) = 0;
+    /* Also clear stale light pointers: a reused ext (same board addr, retry
+     * or replay) would otherwise aim the per-frame follower and the
+     * LIGHTSOFF toggle at the PREVIOUS race's Light object. Build rewrites
+     * them on every successful Neon load. */
+    if (ExtHasOffset(ext, UNI_NEON_LIGHT_P1, 4)) *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P1) = 0;
+    if (ExtHasOffset(ext, UNI_NEON_LIGHT_P2, 4)) *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P2) = 0;
+    if (ExtHasOffset(ext, UNI_NEON_LIGHT_COUNT, 4)) *(int *)((char *)ext + UNI_NEON_LIGHT_COUNT) = 0;
     has = Neon_FileHasLights(meshPath, &marker, &mr, &mg, &mb);
+    { char nd[384]; void Gm_LogSkip(const char *);
+      wsprintfA(nd, "Neon: '%s' has=%d marker=%d glow=(%d,%d,%d)\r\n", meshPath, has, marker, (int)(mr*100.0f), (int)(mg*100.0f), (int)(mb*100.0f));
+      Gm_LogSkip(nd); }
     if (ExtHasOffset(ext, UNI_NEON_HAS_NATIVE, 1))
         *(BYTE *)((char *)ext + UNI_NEON_HAS_NATIVE) = has ? 1 : 0;
-    if (marker == 1) {
-        /* S3 marker light: glow with the marker's up-triple as color. */
+    if (marker == 1 || marker == 2) {
+        /* S3 marker / LIGHTCOLOR: glow color already resolved by
+         * Neon_FileHasLights (LIGHTCOLOR > marker up-triple > yellow). */
         /* int-only: wsprintfA has no float support. */
         wsprintfA(dbg, "Neon: '%s' MARKER glow=(%d,%d,%d), building followers",
                   meshPath, (int)(mr * 100.0f), (int)(mg * 100.0f), (int)(mb * 100.0f));

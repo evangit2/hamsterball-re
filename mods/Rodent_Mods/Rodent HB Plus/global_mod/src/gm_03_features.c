@@ -186,16 +186,16 @@ static void Feature_BridgeAnimation(void *board, int level) {
         if (gfx) {
         char timerBuf[256];
         { int zi; for (zi = 0; zi < 256; zi++) timerBuf[zi] = 0; }
-        if (g_TimerInit) g_TimerInit(timerBuf);
-        /* Axis flag (binary-verified, Intermediate deck update): the dword
+                if (g_TimerInit) g_TimerInit(timerBuf);
+                /* Axis flag (binary-verified, Intermediate deck update): the dword
          * at timer+0xC0 selects the rotation axis for 0x457CC0. Native sets
          * 0 for the rider-carry call (0x41CF20, -0.5 deg) and 1 for the deck
          * pose (0x41CFCA, -angle). TimerInit zeroes it, so without this the
          * deck posed with the carry axis — spinning like a windmill
          * instead of pitching on its hinge. */
         *(int *)(timerBuf + 0xC0) = 1;
-        if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, -*anglePtr);
-        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, *pivotX, *pivotY, *pivotZ);
+        if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -*anglePtr, 0);
+        if (g_GfxSetPosition) SetPos_Native(timerBuf, *pivotX, *pivotY, *pivotZ);
         DWORD *renderVtbl = *(DWORD **)renderObj;
         if (renderVtbl) {
             void (__fastcall *fn58)(DWORD, DWORD) = (void (__fastcall *)(DWORD, DWORD))renderVtbl[0x16];
@@ -210,7 +210,7 @@ static void Feature_BridgeAnimation(void *board, int level) {
      * (the TipperVisual + game lists read BOARD fields). Mirror every frame
      * so the posed mesh never reads stale values — except where native
      * objects own those fields (Master: never clobber live slots). */
-    if (BoardHasOffset(board, 0x4380, 12) && !NativeOwnsBoardFields(board)) {
+    if (BoardHasOffset(board, 0x4380, 12) && !NativeOwnsBoardFields(board) && !(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
         *(float *)((char *)board + 0x4380) = *anglePtr;
         *(int *)((char *)board + 0x4384) = *statePtr;
         *(int *)((char *)board + 0x4388) = *counterPtr;
@@ -370,9 +370,9 @@ static void Feature_TipperVisual(void *board, int level) {
         char timerBuf[256];
         { int zi; for (zi = 0; zi < 256; zi++) timerBuf[zi] = 0; }
         if (g_TimerInit) g_TimerInit(timerBuf);
-        if (g_GfxScaleZ) g_GfxScaleZ(timerBuf, 0.0f);
-        if (g_GfxScaleX) g_GfxScaleX(timerBuf, 360.0f - yaw);
-        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, px, py, pz);
+        if (g_GfxScaleZ) ScaleZ_Native(timerBuf, 0.0f, 0);
+        if (g_GfxScaleX) ScaleX_Native(timerBuf, 360.0f - yaw);
+        if (g_GfxSetPosition) SetPos_Native(timerBuf, px, py, pz);
         {
             DWORD *ovt = *(DWORD **)obj;
             if (ovt && !IsBadReadPtr((void *)ovt, 0x160)) {
@@ -702,14 +702,13 @@ static void Feature_SwirlZones(void *board, int level) {
         *(int *)((char *)board + UNI_BALL_ITER + ballIter * 4) = nextBall + 1;
     }
     if (swirlDbg < 3) DebugLog("  [swirl] step2 done");
-
     /* Swirl mesh rotation — shared path, runs wherever swirl data exists */
     if (swirlDbg < 3) DebugLog("  [swirl] step3: mesh rotation");
     if (g_TimerInit && g_TimerCleanup && g_GfxScaleY &&
         g_GfxSetPosition && g_Matrix44Zero && app) {
         void *gfx = *(void **)(app + 0x174);
         if (gfx) {
-        char timerBuf[68];
+        char timerBuf[256];
         if (g_TimerInit) g_TimerInit(timerBuf);
 
         /* Primary swirl mesh rotation — compose into timerBuf (drawn below),
@@ -722,19 +721,20 @@ static void Feature_SwirlZones(void *board, int level) {
         *(float*)((char*)ext + OFF_SWIRL_SPEED)=0.5f; *pAngW=angle1;
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling Matrix44Zero");
         if (g_Matrix44Zero) g_Matrix44Zero((int *)timerBuf);
+
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxScaleY");
         {
             float rx = *(float*)((char*)ext + OFF_WATER_ROT_X);
             float ry = *(float*)((char*)ext + OFF_WATER_ROT_Y);
             float rz = *(float*)((char*)ext + OFF_WATER_ROT_Z);
             if (rx!=0 || ry!=0 || rz!=0) {
-                if (ry!=0) g_GfxScaleY(timerBuf, angle1 * ry); else g_GfxScaleY(timerBuf, angle1);
-                if (rx!=0) g_GfxScaleX(timerBuf, angle1 * rx);
-                if (rz!=0) g_GfxScaleZ(timerBuf, angle1 * rz);
-            } else g_GfxScaleY(timerBuf, angle1);
+                if (ry!=0) ScaleY_Native(timerBuf, angle1 * ry); else ScaleY_Native(timerBuf, angle1);
+                if (rx!=0) ScaleX_Native(timerBuf, angle1 * rx);
+                if (rz!=0) ScaleZ_Native(timerBuf, angle1 * rz, 0);
+            } else ScaleY_Native(timerBuf, angle1);
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxSetPosition");
-        if (g_GfxSetPosition) g_GfxSetPosition(timerBuf, *(float*)((char*)ext + OFF_WHEEL_EMBED_X), *(float*)((char*)ext + OFF_WHEEL_EMBED_Y), *(float*)((char*)ext + OFF_WHEEL_EMBED_Z));
+        if (g_GfxSetPosition) SetPos_Native(timerBuf, *(float*)((char*)ext + OFF_WHEEL_EMBED_X), *(float*)((char*)ext + OFF_WHEEL_EMBED_Y), *(float*)((char*)ext + OFF_WHEEL_EMBED_Z));
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: Gfx calls done, calling render");
         // Re-enabled after ext-heap fix — heap overflow was corrupting spatial tree at +0x18
         {
@@ -753,7 +753,22 @@ static void Feature_SwirlZones(void *board, int level) {
             if (g_SoundCalcDistAtten && g_SoundPlay3DAtPos) {
                 float atten = g_SoundCalcDistAtten(*(int *)(app + 0x178), wcx, wcy, wcz);
                 int wch = BoardHasOffset(board, 0x4BDC, 4) ? *(int *)((char *)board + 0x4BDC) : 0;
-                if (wch) g_SoundPlay3DAtPos(wch, atten);
+                /* Channel-identity guard: native 458EE0 derefs chan+8
+                 * (device, must be app+0x490) and chan+4 (sound obj whose
+                 * vtbl+0x3C it calls) unguarded. Stale/reused board slots
+                 * hold float-bit garbage here (Megamix crash: chan+4 was
+                 * 0x42BC0C8E float bits). Require the exact device pointer
+                 * and an exe-range sound vtable slot before calling. */
+                if (wch && !IsBadReadPtr((void *)wch, 0xC) &&
+                    *(int *)((char *)wch + 8) == *(int *)(app + 0x490) &&
+                    *(int *)((char *)wch + 4) && !IsBadReadPtr((void *)*(int *)((char *)wch + 4), 4)) {
+                    int svt = *(int *)*(int *)((char *)wch + 4);
+                    if (svt >= 0x400000 && svt < 0x500000 && !IsBadReadPtr((void *)(svt + 0x3C), 4)) {
+                        int fn = *(int *)(svt + 0x3C);
+                        if (fn >= 0x401000 && fn < 0x4D0000)
+                            g_SoundPlay3DAtPos(wch, atten);
+                    }
+                }
             }
             DWORD waterRender = drawObj;
             if (waterRender && !IsBadReadPtr((void*)waterRender, 4)) {
@@ -785,7 +800,7 @@ static void Feature_SwirlZones(void *board, int level) {
                     DWORD sharedMesh = *(DWORD*)((char*)ext + UNI_MESH_1);
                     for (wi = 1; wi < nw; wi++) /* v39: no 64 clamp */ {
                         void *slot = Gm_DynSlotPtr(ext, 1, wi);
-                        char mtimer[68];
+                        char mtimer[256];
                         float ang;
                         float px, py, pz, brx, bry, brz;
                         if (!slot) continue;
@@ -801,11 +816,11 @@ static void Feature_SwirlZones(void *board, int level) {
                         if (g_TimerInit) g_TimerInit(mtimer);
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)mtimer);
                         if (brx!=0 || bry!=0 || brz!=0) {
-                            if (bry!=0) g_GfxScaleY(mtimer, ang * bry); else g_GfxScaleY(mtimer, ang);
-                            if (brx!=0) g_GfxScaleX(mtimer, ang * brx);
-                            if (brz!=0) g_GfxScaleZ(mtimer, ang * brz);
-                        } else g_GfxScaleY(mtimer, ang);
-                        if (g_GfxSetPosition) g_GfxSetPosition(mtimer, px, py, pz);
+                            if (bry!=0) ScaleY_Native(mtimer, ang * bry); else ScaleY_Native(mtimer, ang);
+                            if (brx!=0) ScaleX_Native(mtimer, ang * brx);
+                            if (brz!=0) ScaleZ_Native(mtimer, ang * brz, 0);
+                        } else ScaleY_Native(mtimer, ang);
+                        if (g_GfxSetPosition) SetPos_Native(mtimer, px, py, pz);
                         if (sharedMesh && !IsBadReadPtr((void*)sharedMesh, 4)) {
                             DWORD *vt = *(DWORD**)sharedMesh;
                             if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -829,7 +844,7 @@ static void Feature_SwirlZones(void *board, int level) {
         void *gfx = *(void **)(app + 0x174);
         if (gfx) {
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: secondary mesh rotation");
-        char timerBuf[68];
+        char timerBuf[256];
         if (g_TimerInit) g_TimerInit(timerBuf);
 
         float swirlSpeed = (*(int *)(app + APP_DIFFICULTY) == 0) ? 0.25f : 0.5f;
@@ -839,13 +854,15 @@ static void Feature_SwirlZones(void *board, int level) {
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling Matrix44Zero");
         if (g_Matrix44Zero) g_Matrix44Zero((int *)timerBuf);
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxScaleX");
-        if (g_GfxScaleX) g_GfxScaleX(timerBuf, *pAngS);
+        if (g_GfxScaleX) ScaleX_Native(timerBuf, *pAngS);
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxSetPosition");
-        g_GfxSetPosition(timerBuf,
+        SetPos_Native(timerBuf,
             *(float *)((char *)ext + OFF_SWIRL_POS_X),
             *(float *)((char *)ext + OFF_SWIRL_POS_Y),
             *(float *)((char *)ext + OFF_SWIRL_POS_Z));
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: Gfx calls done, calling render");
+        /* (glass-board fn15 skip removed: it also killed rider carry
+         * below via early return — draw skip only, fall through.) */
         {
             /* Draw the ext-seeded swirl mesh (see step3a). */
             DWORD drawS = *(DWORD*)((char*)ext + UNI_MESH_7);
@@ -876,15 +893,15 @@ static void Feature_SwirlZones(void *board, int level) {
                     DWORD sDraw = *(DWORD*)((char*)ext + UNI_MESH_7);
                     for (wi = 1; wi < ns; wi++) /* v39: no 64 clamp */ {
                         void *slot = Gm_DynSlotPtr(ext, 2, wi);
-                        char st[68];
+                        char st[256];
                         float *w;
                         if (!slot) continue;
                         w = (float *)slot;
                         w[10] += sspd;
                         if (g_TimerInit) g_TimerInit(st);
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)st);
-                        if (g_GfxScaleX) g_GfxScaleX(st, w[10]);
-                        if (g_GfxSetPosition) g_GfxSetPosition(st, w[3], w[4], w[5]);
+                        if (g_GfxScaleX) ScaleX_Native(st, w[10]);
+                        if (g_GfxSetPosition) SetPos_Native(st, w[3], w[4], w[5]);
                         if (sDraw && !IsBadReadPtr((void*)sDraw, 4)) {
                             DWORD *vt = *(DWORD**)sDraw;
                             if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -1074,10 +1091,10 @@ static void Gm_WindmillDrawer(void *board, void *ext, DWORD app, void *slot, DWO
     if (g_TimerInit && g_TimerCleanup && g_GfxScaleY && g_GfxSetPosition) {
         void *gfx = *(void **)(app + 0x174);
         if (gfx && !IsBadReadPtr(gfx, 4)) {
-            char tb[68];
+            char tb[256];
             if (g_TimerInit) g_TimerInit(tb);
-            if (g_GfxScaleY) g_GfxScaleY(tb, w[10]);
-            if (g_GfxSetPosition) g_GfxSetPosition(tb, w[3], w[4], w[5]);
+            if (g_GfxScaleY) ScaleY_Native(tb, w[10]);
+            if (g_GfxSetPosition) SetPos_Native(tb, w[3], w[4], w[5]);
             if (renderObj && !IsBadReadPtr((void*)renderObj, 4)) {
                 DWORD *vt = *(DWORD **)renderObj;
                 if (vt && !IsBadReadPtr(vt, 0x60)) {
@@ -1305,10 +1322,10 @@ static void Feature_Windmill(void *board, int level) {
              * content-5 early-return freezes it at sin(0)*10. */
             { void *ext5 = GetBoardExt(board);
               if (ext5) *(float *)((char *)ext5 + UNI_CHOMP_TIMER) += 3.0f; }
-            char timerBuf[68];
+            char timerBuf[256];
             if (g_TimerInit) g_TimerInit(timerBuf);
-            if (g_GfxScaleY) g_GfxScaleY(timerBuf, *extAng);
-            g_GfxSetPosition(timerBuf,
+            if (g_GfxScaleY) ScaleY_Native(timerBuf, *extAng);
+            SetPos_Native(timerBuf,
                 *(float *)((char *)ext5 + UNI_WINDMILL_X),
                 *(float *)((char *)ext5 + UNI_WINDMILL_Y),
                 *(float *)((char *)ext5 + UNI_WINDMILL_Z));
@@ -1423,11 +1440,12 @@ static void Feature_BadBallSpawner(void *board, int level) {
           if (bbInit) bbInit((DWORD)badball);
       } }
 
-    /* Set trajectory — native Scene_SpawnBadBall (0x41EE86, Ghidra-verified
-     * 2026-11-26): args are (0x41EF8A, spawnX, spawnY, ~0, ~0). The 0x401040
-     * Vec3_Init temp is dead (overwritten, never feeds the call), so mesh
-     * floats must NOT be passed as args 4/5. */
-    g_BallSetTrajectory(badball, 0x41EF8A, spawnX, spawnY, 0.0f, 0.0f);
+    /* Set trajectory — native Scene_SpawnBadBall (0x41EE86): caller builds a
+     * 20-byte Vec4 temp (sub $0x14; 0x401040 copies board+0x3AC0) and calls
+     * 0x403850(ECX=ball) with the temp BY VALUE = 5 stack dwords, ret $0x14.
+     * Callee reads x,y,z,w (args 2..5) -> ball+0x2AC/B0/B4/B8. Match that
+     * frame exactly; w=1.0f neutral (native temp w = board+0x3AC0+0x10). */
+    g_BallSetTrajectory(badball, g_moduleBase + 0xCF300, spawnX, spawnY + 24.0f, spawnZ, 1.0f);
 
     /* Set badball fields — store IEEE 754 bits, NOT int casts */
     int *bb = (int *)badball;
@@ -1454,25 +1472,38 @@ static void Feature_BadBallSpawner(void *board, int level) {
     dirX = (dirX / len) * 2.5f;
     dirZ = (dirZ / len) * 2.5f;
 
-    /* Set velocity via Ball_SetVec3AtOffset.
-     * CRITICAL: check bb[0x69] (physics pointer) for NULL BEFORE calling
-     * g_BallSetVec3AtOffset — __thiscall dereferences `this` (ECX) to read
-     * the vtable, so a NULL pointer crashes immediately. */
-    DWORD physObj = bb[0x69];
-    if (physObj && g_BallSetVec3AtOffset) {
-        float velVec[3] = { dirX, 12.0f, dirZ };
-        if (g_BallSetVec3AtOffset) g_BallSetVec3AtOffset((void *)physObj, velVec);
-        /* Call vtable[0x4] on the physics object */
-        DWORD *vtbl = *(DWORD **)physObj;
-        if (vtbl) {
-            void (__fastcall *fn10)(DWORD) = (void (__fastcall *)(DWORD))vtbl[0x4];
-            if (fn10) fn10((DWORD)physObj);
+    /* Set velocity — native spawner tail (0x41F0A6..0x41F0E4): builds a
+     * Vec3 temp {dirX, 12.0f(0x41400000), dirZ} via 0x401AA0, copies it into
+     * phys+0xCA4 via 0x402A20 (thiscall ECX=phys, arg=vec ptr), then calls
+     * phys vtbl[4] (0x456110, __thiscall ECX=phys). Match exactly. */
+    {
+        DWORD physObj = bb[0x69];
+        if (physObj && g_BallSetVec3AtOffset) {
+            float velVec[3] = { dirX, 12.0f, dirZ };
+            g_BallSetVec3AtOffset((void *)physObj, velVec);
+            if (!IsBadReadPtr((void *)physObj, 4)) {
+                DWORD *vtbl = *(DWORD **)physObj;
+                if (vtbl && !IsBadReadPtr(vtbl, 0x14)) {
+                    void (__thiscall *fn10)(DWORD) = (void (__thiscall *)(DWORD))vtbl[4];
+                    if (fn10) fn10((DWORD)physObj);
+                }
+            }
         }
     }
 
-    /* Restore list membership (NOAPPEND bisect reverted 2026-11-26): native
-     * spawner appends ONLY to 0x29D4. Without this the balls never render
-     * and BadBall_Update starves — "still 8-balls" is expected. */
+    /* Append to the ball list (native 0x41F0E7: ECX=board+0x29D4). Pre-call
+     * diag: list vtbl/count/items so a stale-list fault is obvious in logs. */
+    {
+        void *bl = (char *)board + UNI_BALL_LIST;
+        char bd[160];
+        wsprintfA(bd, "ODDSPAWN pre board=0x%08X list=0x%08X vt=0x%08X cnt=%d items=0x%08X bad=0x%08X",
+            (DWORD)board, (DWORD)bl,
+            IsBadReadPtr(bl, 4) ? 0 : *(DWORD *)bl,
+            IsBadReadPtr((char *)bl + 4, 4) ? -1 : *(int *)((char *)bl + 4),
+            IsBadReadPtr((char *)bl + 0x40C, 4) ? 0 : *(DWORD *)((char *)bl + 0x40C),
+            (DWORD)badball);
+        Gm_LogSkip(bd);
+    }
     g_AthenaListAppend((void *)((char *)board + UNI_BALL_LIST), (int)badball);
     *(int *)((char *)ext + BRD_BB_TOTAL) = totalSpawned + 1;
     /* Build tag 5D90 in the log line proves the new ctor shipped. */
@@ -1538,6 +1569,53 @@ static void Feature_Vacuum(void *board, int level) {
     for (i = 0; i < n; i++) {
         DWORD face = *(DWORD *)((char *)ext + UNI_VAC_FACES + i * 4);
         if (!face || IsBadReadPtr((void *)face, 4)) continue;
+        /* TEMP DIAG: first 180 ticks + every state/capture transition +
+         * periodic (600) thereafter (state + player ball vs IN, dy x10). */
+        {
+            static int vacTick[8] = {0};
+            static int vacLastSt[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+            static DWORD vacLastCap[8] = {0,0,0,0,0,0,0,0};
+            static char vacBoard[8] = {0};
+            static int vacPopTick[8] = {-10000,-10000,-10000,-10000,-10000,-10000,-10000,-10000};
+            int curSt = *(int *)((char *)face + 0x30);
+            DWORD curCap = *(DWORD *)((char *)face + 0x2C);
+            int show = 0;
+            if (i < 8) {
+                if ((char)board != vacBoard[i]) { vacBoard[i] = (char)board; vacTick[i] = 0; vacLastSt[i] = -1; vacLastCap[i] = 0; vacPopTick[i] = -10000; }
+                if (vacTick[i] < 180) show = 1;
+                else if (curSt != vacLastSt[i] || curCap != vacLastCap[i]) show = 1;
+                else if ((vacTick[i] % 600) == 0) show = 1;
+                /* Post-pop velocity watch: 60 ticks after st->2 transition. */
+                if (curSt == 2 && vacLastSt[i] != 2) vacPopTick[i] = vacTick[i];
+                if (vacTick[i] - vacPopTick[i] >= 0 && vacTick[i] - vacPopTick[i] < 60) show = 1;
+            }
+            if (show) {
+                DWORD app2 = *(DWORD *)((char *)board + BOARD_APP_PTR);
+                DWORD ball2 = (app2 && !IsBadReadPtr((void *)app2, 0x600)) ? *(DWORD *)(app2 + APP_BALL_PTR) : 0;
+                char vd[320];
+                if (ball2 && !IsBadReadPtr((void *)ball2, 0x170)) {
+                    float bx = *(float *)((char *)ball2 + 0x164), by = *(float *)((char *)ball2 + 0x168), bz = *(float *)((char *)ball2 + 0x16C);
+                    float ix = *(float *)((char *)face + 8), iy = *(float *)((char *)face + 0xC), iz = *(float *)((char *)face + 0x10);
+                    float dx = bx-ix, dz = bz-iz;
+                    DWORD phys2 = *(DWORD *)((char *)ball2 + 0x1A4);
+                    float vx = 0, vy = 0, vz = 0;
+                    if (phys2 && !IsBadReadPtr((void *)phys2, 0xCB0)) {
+                        vx = *(float *)((char *)phys2 + 0xCA4); vy = *(float *)((char *)phys2 + 0xCA8); vz = *(float *)((char *)phys2 + 0xCAC);
+                    }
+                    wsprintfA(vd, "VACTICK f=%d t=%d st=%d cap=0x%08X ball=(%d,%d,%d) IN=(%d,%d,%d) dxz=%d dy10=%d vel=(%d,%d,%d) b284=%d DIR=(%d,%d,%d)",
+                        i, vacTick[i], curSt, curCap,
+                        (int)bx,(int)by,(int)bz, (int)ix,(int)iy,(int)iz,
+                        (int)sqrtf(dx*dx+dz*dz), (int)((by-iy)*10.0f),
+                        (int)vx,(int)vy,(int)vz, (int)*(float *)((char *)ball2 + 0x284),
+                        (int)*(float *)((char *)face + 0x20), (int)*(float *)((char *)face + 0x24), (int)*(float *)((char *)face + 0x28));
+                } else {
+                    wsprintfA(vd, "VACTICK f=%d t=%d st=%d cap=0x%08X ball=NONE",
+                        i, vacTick[i], curSt, curCap);
+                }
+                Gm_LogSkip(vd);
+            }
+            if (i < 8) { vacLastSt[i] = curSt; vacLastCap[i] = curCap; vacTick[i]++; }
+        }
         {
             DWORD vt = *(DWORD *)face;
             if (!vt || IsBadReadPtr((void *)vt, 4)) continue;
@@ -1570,11 +1648,41 @@ static void Feature_NeonCamera(void *board, int level) {
 
     /* Position P1 follower light (board+0x436C, built by Neon_PostSetup) */
     DWORD render1 = *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P1);
-    if ((!render1 || IsBadReadPtr((void *)render1, 4)) && BoardHasOffset(board, 0x436C, 4))
-        render1 = *(DWORD *)((char *)board + 0x436C);
-    if (render1) {
+    /* v39.96 slot guard: if gfx slot 0 no longer holds our follower
+     * (evicted by Scene_ResetObjectSlots re-applying the file S3 list
+     * after build -- marker-light files), re-register + re-enable.
+     * First-frame diag names the evictor state either way. */
+    {
+        void *gfx = *(void **)((char *)app + 0x174);
+        DWORD slot0 = (gfx && render1 && !IsBadReadPtr((void *)gfx, 0x714))
+            ? *(DWORD *)((char *)gfx + 0x710) : 0xDEAD;
+        static int s_slotB = 0, s_slotLogged = 0;
+        if (gfx && render1 && !IsBadReadPtr((void *)render1, 4) && slot0 != render1) {
+            /* Resolve directly (gm06's g_SceneRegisterObject is static in TU;
+             * gm03 precedes gm06, so mirror gm10's own resolve). */
+            typedef void (__thiscall *RegObj_t)(void *, int, int *);
+            RegObj_t regFn = (RegObj_t)(g_moduleBase + 0x53BD0);
+            if (regFn) regFn(gfx, 0, (int *)render1);
+            { DWORD *vt2 = *(DWORD **)render1;
+              if (vt2 && !IsBadReadPtr(vt2, 0x14) && (DWORD)vt2 == g_moduleBase + 0xD934C) {
+                  void (__thiscall *enFn)(DWORD, int) = (void (__thiscall *)(DWORD, int))vt2[4];
+                  if (enFn) enFn(render1, 1);
+              } }
+        }
+        if ((int)board != s_slotB) { s_slotB = (int)board; s_slotLogged = 0; }
+        if (!s_slotLogged && gfx && render1) {
+            char lg[256]; void Gm_LogSkip(const char *);
+            wsprintfA(lg, "Neon: follow P1 slot0=%s gfx710=0x%08X want=0x%08X en88=%d typeD0=%d\r\n",
+                slot0 == render1 ? "OK" : "EVICTED", (unsigned)slot0, (unsigned)render1,
+                !IsBadReadPtr((void *)render1, 0xD4) ? *(int *)((char *)render1 + 0x88) : -1,
+                !IsBadReadPtr((void *)render1, 0xD4) ? *(int *)((char *)render1 + 0xD0) : -1);
+            Gm_LogSkip(lg);
+            s_slotLogged = 1;
+        }
+    }
+    if (render1 && !IsBadReadPtr((void *)render1, 4)) {
         DWORD *vtbl = *(DWORD **)render1;
-        if (vtbl) {
+        if (vtbl && !IsBadReadPtr(vtbl, 8) && (DWORD)vtbl == g_moduleBase + 0xD934C) {
             void (__thiscall *setPos)(DWORD, float, float, float) =
                 (void (__thiscall *)(DWORD, float, float, float))vtbl[0x1]; /* vtable[+4] */
             if (setPos) setPos((DWORD)render1, ballX + 20.0f, ballY + 30.0f, ballZ - 20.0f);
@@ -1589,11 +1697,9 @@ static void Feature_NeonCamera(void *board, int level) {
             float b2Y = *(float *)(ball2 + BALL_POS_Y_OFS);
             float b2Z = *(float *)(ball2 + BALL_POS_Z_OFS);
             DWORD render2 = *(DWORD *)((char *)ext + UNI_NEON_LIGHT_P2);
-            if ((!render2 || IsBadReadPtr((void *)render2, 4)) && BoardHasOffset(board, 0x4370, 4))
-                render2 = *(DWORD *)((char *)board + 0x4370);
-            if (render2) {
+            if (render2 && !IsBadReadPtr((void *)render2, 4)) {
                 DWORD *vtbl2 = *(DWORD **)render2;
-                if (vtbl2) {
+                if (vtbl2 && !IsBadReadPtr(vtbl2, 8) && (DWORD)vtbl2 == g_moduleBase + 0xD934C) {
                     void (__thiscall *setPos)(DWORD, float, float, float) =
                         (void (__thiscall *)(DWORD, float, float, float))vtbl2[0x1];
                     if (setPos) setPos((DWORD)render2, b2X + 20.0f, b2Y + 30.0f, b2Z - 20.0f);

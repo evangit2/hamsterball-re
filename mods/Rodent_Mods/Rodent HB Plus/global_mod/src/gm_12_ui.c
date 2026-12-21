@@ -9,6 +9,13 @@
  *   Timer Color: #00FF00
  *   Banner Color: #00FF00
  *   Bonus Time: 10.0
+ *   Par Time: 30.0
+ *   Cam: 0.5
+ *   CamDist: 1100.0
+ *   CamAngle: 135.0
+ *   CamOffX: 0.0
+ *   CamOffY: -150.0
+ *   CamOffZ: 0.0
  *   Bronze Time: 100.0
  *   Silver Time: 75.0
  *   Gold Time: 50.0
@@ -52,6 +59,20 @@ typedef struct {
     float uiText[3];
     int hasBonus;
     float bonus;
+    int hasPar;
+    float par;
+    int hasCam;
+    float cam;
+    int hasCamDist;
+    float camDist;
+    int hasCamAngle;
+    float camAngle;
+    int hasCamOffX;
+    float camOffX;
+    int hasCamOffY;
+    float camOffY;
+    int hasCamOffZ;
+    float camOffZ;
     int hasBronze;
     float bronze;
     int hasSilver;
@@ -67,10 +88,10 @@ typedef struct {
 static UiData g_uiCache[16];
 static int g_uiValid[16] = {0};
 /* TT-list row colors per slot (non-static: MinGW asm refs need the symbol). */
-float g_rowRGB[16][3];
+float g_rowRGB[28][3];
 static float g_nameSlotRGB[16][3];
 static int g_hasNameSlot[16];
-int g_hasRow[16];
+int g_hasRow[28];
 /* Menu detail text colors (defined at file end, used by Ui_RefreshAll). */
 static float g_uiTextRGB[16][3];
 static int g_hasUIText[16];
@@ -98,25 +119,29 @@ static const char *g_stockTourneyPng[16] = {
     "tourney-Impossible.png"
 };
 
-/* Stock practice-menu icon basenames per slot (1..15), in AddTexture push
- * order 0x42EAC1..0x42EE5D (verified static on test_env exe). */
+/* Stock practice-menu icon basenames per USAGE slot (1..15): the png each
+ * row's AddItem actually draws (sprite offsets 0xCDC..0xD14 in
+ * PracticeMenu_ctor). Sprite CREATION order differs (neon created 13th,
+ * used 7th; sky/toob/wobbly/master permuted) — indexing by creation
+ * order scrambled slots 7-9,11,13 (v39.70 bug, caught via user log).
+ * Verified: row->offset->png from disasm AddItem sites. */
 static const char *g_stockPracticePng[16] = {
     "",
-    "practice-level1.png",
-    "practice-cascade.png",
-    "practice-level2.png",
-    "practice-level3.png",
-    "practice-level4.png",
-    "practice-up.png",
-    "practice-level5.png",
-    "practice-level6.png",
-    "practice-level7.png",
-    "practice-level8.png",
-    "practice-level9.png",
-    "practice-level10.png",
-    "practice-neon.png",
-    "practice-glass.png",
-    "practice-impossible.png"
+    "practice-level1.png",   /* 1 Warm-Up */
+    "practice-cascade.png",  /* 2 Beginner */
+    "practice-level2.png",   /* 3 Intermediate */
+    "practice-level3.png",   /* 4 Dizzy */
+    "practice-level4.png",   /* 5 Tower */
+    "practice-up.png",       /* 6 Up */
+    "practice-neon.png",     /* 7 Neon (created 13th) */
+    "practice-level5.png",   /* 8 Expert */
+    "practice-level6.png",   /* 9 Odd */
+    "practice-level8.png",   /* 10 Toob */
+    "practice-level7.png",   /* 11 Wobbly */
+    "practice-glass.png",    /* 12 Glass */
+    "practice-level9.png",   /* 13 Sky */
+    "practice-level10.png",  /* 14 Master */
+    "practice-impossible.png" /* 15 Impossible */
 };
 
 static float Ui_Atof(const char *s) {
@@ -189,6 +214,20 @@ static void Ui_ParseBuffer(UiData *u, char *buf) {
                     if (Ui_ParseColor(val, u->bannerColor)) u->hasBannerColor = 1;
                 } else if (my_stricmp(key, "UI Text Color") == 0) {
                     if (Ui_ParseColor(val, u->uiText)) u->hasUIText = 1;
+                } else if (my_stricmp(key, "Par Time") == 0) {
+                    u->par = Ui_Atof(val); u->hasPar = 1;
+                } else if (my_stricmp(key, "Cam") == 0) {
+                    u->cam = Ui_Atof(val); u->hasCam = 1;
+                } else if (my_stricmp(key, "CamDist") == 0) {
+                    u->camDist = Ui_Atof(val); u->hasCamDist = 1;
+                } else if (my_stricmp(key, "CamAngle") == 0) {
+                    u->camAngle = Ui_Atof(val); u->hasCamAngle = 1;
+                } else if (my_stricmp(key, "CamOffX") == 0) {
+                    u->camOffX = Ui_Atof(val); u->hasCamOffX = 1;
+                } else if (my_stricmp(key, "CamOffY") == 0) {
+                    u->camOffY = Ui_Atof(val); u->hasCamOffY = 1;
+                } else if (my_stricmp(key, "CamOffZ") == 0) {
+                    u->camOffZ = Ui_Atof(val); u->hasCamOffZ = 1;
                 } else if (my_stricmp(key, "Bonus Time") == 0) {
                     u->bonus = Ui_Atof(val); u->hasBonus = 1;
                 } else if (my_stricmp(key, "Bronze Time") == 0) {
@@ -223,6 +262,19 @@ static void Ui_DirFromPath(const char *resolved, char *dirOut) {
         if (len >= MAX_PATH) len = MAX_PATH - 1;
         { int i; for (i = 0; i < len; i++) dirOut[i] = resolved[i]; dirOut[len] = '\0'; }
     } else dirOut[0] = '\0';
+}
+
+/* Slot's canonical race folder (mirrors gm_08 g_raceFolders). Used when
+ * RaceFiles resolves flat (levels\level4) so per-folder UI/icons still
+ * find Levels\Tower\... like the meshpath folder-fallback does. */
+static const char *Ui_SlotFolder(int slot) {
+    static const char *const folders[16] = {
+        "", "Warm-Up", "Beginner", "Intermediate", "Dizzy", "Tower", "Up",
+        "Neon", "Expert", "Odd", "Toob", "Wobbly", "Glass", "Sky", "Master",
+        "Impossible"
+    };
+    if (slot < 1 || slot > 15) return "";
+    return folders[slot];
 }
 
 static int Ui_FileExists(const char *path) {
@@ -272,10 +324,17 @@ static const char *Ui_Basename(const char *p) {
  * slot's live Display Name buffer (g_uiNameBuf, shared with board+0x29B4 and
  * the name table). Stock VA restored when the slot has no display name.
  * Shape verified per site (E8->builder, 68, 68); unknown layouts skipped. */
-static DWORD g_rowSites[15] = {
-    0x42EE9D, 0x42EED7, 0x42EF11, 0x42EF94, 0x42F00E,
-    0x42F088, 0x42F108, 0x42F182, 0x42F1F9, 0x42F27C,
-    0x42F2F6, 0x42F370, 0x42F3F3, 0x42F46D, 0x42F4E1
+/* v39.68: rows 4-15 have locked+unlocked color calls sharing ONE name
+ * push. Patch the shared push per slot (offsets verified on test_env exe):
+ * slots 1-3 imm at call+11; locked calls imm at call+13; unlocked calls
+ * imm at call+61 (same physical push, jmp-joined). One entry per physical
+ * push, keyed by slot (1..15). */
+typedef struct { DWORD site; int immOff; } RowTextSite;
+static RowTextSite g_rowSites[15] = {
+    {0x42EE9D, 11}, {0x42EED7, 11}, {0x42EF11, 11},
+    {0x42EF94, 13}, {0x42F00E, 13}, {0x42F088, 13}, {0x42F108, 13},
+    {0x42F182, 13}, {0x42F1F9, 13}, {0x42F27C, 13}, {0x42F2F6, 13},
+    {0x42F370, 13}, {0x42F3F3, 13}, {0x42F46D, 13}, {0x42F4E1, 13}
 };
 static DWORD g_rowStockStr[15] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
 static int g_rowStrSaved = 0;
@@ -285,16 +344,18 @@ static void Ui_RefreshRowText(void) {
     DWORD expectBuilder = g_moduleBase ? g_moduleBase + 0x53150 : 0x453150;
     if (!g_rowStrSaved) {
         for (i = 0; i < 15; i++) {
-            unsigned char *q = (unsigned char *)g_rowSites[i];
+            unsigned char *q = (unsigned char *)g_rowSites[i].site;
+            unsigned char *ip = q + g_rowSites[i].immOff;
             MEMORY_BASIC_INFORMATION mbi;
             g_rowStockStr[i] = 0;
             if (!VirtualQuery(q, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) continue;
-            if (IsBadReadPtr(q, 15)) continue;
+            if (IsBadReadPtr(q, 5)) continue;
             if (q[0] != 0xE8) continue;
             if ((DWORD)q + 5 + *(DWORD*)(q + 1) != expectBuilder) continue;
-            if (q[5] != 0x68 || q[10] != 0x68) continue;
+            if (IsBadReadPtr(ip - 1, 5)) continue;
+            if (ip[-1] != 0x68) continue; /* push imm32 must precede name VA */
             {
-                DWORD va = *(DWORD*)(q + 11);
+                DWORD va = *(DWORD*)ip;
                 if (IsBadReadPtr((void*)va, 4)) continue;
                 g_rowStockStr[i] = va;
             }
@@ -302,17 +363,17 @@ static void Ui_RefreshRowText(void) {
         g_rowStrSaved = 1;
     }
     for (i = 0; i < 15; i++) {
-        unsigned char *q = (unsigned char *)g_rowSites[i];
+        unsigned char *ip = (unsigned char *)g_rowSites[i].site + g_rowSites[i].immOff;
         DWORD want;
         DWORD oldP;
         if (!g_rowStockStr[i]) continue;
         want = (g_uiValid[i + 1] && g_uiCache[i + 1].hasDisplay)
              ? (DWORD)g_uiNameBuf[i + 1] : g_rowStockStr[i];
-        if (*(DWORD*)(q + 11) == want) continue;
-        if (!VirtualProtect(q + 11, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
-        *(DWORD*)(q + 11) = want;
-        VirtualProtect(q + 11, 4, oldP, &oldP);
-        FlushInstructionCache(GetCurrentProcess(), q + 11, 4);
+        if (*(DWORD*)ip == want) continue;
+        if (!VirtualProtect(ip, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
+        *(DWORD*)ip = want;
+        VirtualProtect(ip, 4, oldP, &oldP);
+        FlushInstructionCache(GetCurrentProcess(), ip, 4);
     }
 }
 
@@ -320,14 +381,14 @@ static void Ui_RestoreRowText(void) {
     int i;
     if (!g_rowStrSaved) return;
     for (i = 0; i < 15; i++) {
-        unsigned char *q = (unsigned char *)g_rowSites[i];
+        unsigned char *ip = (unsigned char *)g_rowSites[i].site + g_rowSites[i].immOff;
         DWORD oldP;
         if (!g_rowStockStr[i]) continue;
-        if (*(DWORD*)(q + 11) == g_rowStockStr[i]) continue;
-        if (!VirtualProtect(q + 11, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
-        *(DWORD*)(q + 11) = g_rowStockStr[i];
-        VirtualProtect(q + 11, 4, oldP, &oldP);
-        FlushInstructionCache(GetCurrentProcess(), q + 11, 4);
+        if (*(DWORD*)ip == g_rowStockStr[i]) continue;
+        if (!VirtualProtect(ip, 4, PAGE_EXECUTE_READWRITE, &oldP)) continue;
+        *(DWORD*)ip = g_rowStockStr[i];
+        VirtualProtect(ip, 4, oldP, &oldP);
+        FlushInstructionCache(GetCurrentProcess(), ip, 4);
     }
 }
 
@@ -337,14 +398,56 @@ void Ui_RefreshAll(void) {
     for (slot = 1; slot <= 15; slot++) {
         const char *rp = (slot >= 1 && slot <= 15 && g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
         char resolved[MAX_PATH]; char dir[MAX_PATH];
+        char ovrRes[MAX_PATH]; ovrRes[0] = '\0';
         UiData u;
         int k;
-        if (!rp || !*rp) { g_uiValid[slot] = 0; continue; }
-        ResolveRacePath(resolved, rp);
+        /* v39.93 order-table menus: hash-MATCHED override for THIS slot
+         * wins (was path-inequality vs RaceFiles, which silently fell
+         * back whenever the probe transiently missed, leaving menus on
+         * RaceFiles order while races played the randomizer order).
+         * Fallback folder keys off the effective CONTENT, not the slot. */
+        { extern int Gm_OverrideMatchedPath(int, char *, int);
+          char ovrCanon[MAX_PATH];
+          if (Gm_OverrideMatchedPath(slot, ovrCanon, sizeof(ovrCanon))) {
+              ResolveRacePath(ovrRes, ovrCanon);
+              Gm_FallbackVanilla(slot, ovrRes);
+          }
+          /* Change-only probe diag (one line per slot per state flip). */
+          { static int s_lastMatch[16]; static int s_init = 0;
+            int now1 = ovrRes[0] ? 1 : 0;
+            if (!s_init) { int q; for (q = 0; q < 16; q++) s_lastMatch[q] = -1; s_init = 1; }
+            if (s_lastMatch[slot] != now1) {
+                char lg[400];
+                wsprintfA(lg, "[uimenu] slot %d override matched=%d eff='%s'\r\n", slot, now1, ovrRes);
+                Gm_LogSkip(lg);
+                s_lastMatch[slot] = now1;
+            } } }
+        if (!rp || !*rp) { if (!ovrRes[0]) { g_uiValid[slot] = 0; continue; } }
+        if (ovrRes[0]) my_strncpy(resolved, ovrRes, MAX_PATH);
+        else {
+            if (!rp || !*rp) { g_uiValid[slot] = 0; continue; }
+            ResolveRacePath(resolved, rp);
+        }
         Ui_DirFromPath(resolved, dir);
         for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
-        if (!Ui_LoadFile(dir, &u)) { g_uiValid[slot] = 0; g_hasUIText[slot] = 0; continue; }
+        if (!Ui_LoadFile(dir, &u)) {
+            /* v39.69: flat RaceFiles (levels\level4) -> dir is levels\, but
+             * per-folder UI lives in Levels\<SlotFolder>\. Retry there
+             * (best-effort both casings) before declaring the slot unloaded. */
+            const char *sf = Ui_SlotFolder(ovrRes[0] ? ContentIdFromPath(ovrRes) : slot);
+            if (!sf || !sf[0]) sf = Ui_SlotFolder(slot);
+            int loaded = 0;
+            if (sf && sf[0]) {
+                char dir2[MAX_PATH];
+                wsprintfA(dir2, "Levels\\%s\\", sf);
+                loaded = Ui_LoadFile(dir2, &u);
+                if (!loaded) { wsprintfA(dir2, "levels\\%s\\", sf); loaded = Ui_LoadFile(dir2, &u); }
+                if (loaded) my_strncpy(dir, dir2, MAX_PATH);
+            }
+            if (!loaded) { g_uiValid[slot] = 0; g_hasUIText[slot] = 0; continue; }
+        }
         g_uiCache[slot] = u; g_uiValid[slot] = 1;
+        if (u.hasCam) { char lg[200]; wsprintfA(lg, "UiRefresh slot %d camMilli=%d parsed\r\n", slot, (int)(u.cam*10000.0f)); Gm_LogSkip(lg); }
         if (u.hasDisplay) {
             int i; for (i = 0; i < UI_MAX_NAME - 1 && u.display[i]; i++) g_uiNameBuf[slot][i] = u.display[i];
             g_uiNameBuf[slot][i] = '\0';
@@ -364,11 +467,19 @@ void Ui_RefreshAll(void) {
             g_rowRGB[slot][1] = u.nameColor[1];
             g_rowRGB[slot][2] = u.nameColor[2];
             g_hasRow[slot] = 1;
+            if (slot >= 4 && slot <= 15) { /* v39.66: unlocked-branch twins */
+                int un = slot + 12;
+                g_rowRGB[un][0] = u.nameColor[0];
+                g_rowRGB[un][1] = u.nameColor[1];
+                g_rowRGB[un][2] = u.nameColor[2];
+                g_hasRow[un] = 1;
+            }
             g_nameSlotRGB[slot][0] = u.nameColor[0];
             g_nameSlotRGB[slot][1] = u.nameColor[1];
             g_nameSlotRGB[slot][2] = u.nameColor[2];
             g_hasNameSlot[slot] = 1;
-        } else { g_hasRow[slot] = 0; g_hasNameSlot[slot] = 0; }
+        } else { g_hasRow[slot] = 0; g_hasNameSlot[slot] = 0;
+            if (slot >= 4 && slot <= 15) g_hasRow[slot + 12] = 0; }
     }
 /* Patch menu tables to cached strings (verify-before-write). */
     {
@@ -419,29 +530,188 @@ void Ui_RefreshAll(void) {
     }
 }
 
-/* Set/clear the music.mo3 override from the current level dir. */
-void Ui_OnLevelDir(const char *levelDir) {
-    g_musicOverride[0] = '\0';
-    if (levelDir && levelDir[0]) {
-        const char *cands[3] = { "Music.mo3", "music.mo3", "MUSIC.MO3" };
-        int i;
-        for (i = 0; i < 3; i++) {
-            char trial[MAX_PATH];
-            my_strncpy(trial, levelDir, MAX_PATH);
-            { int L = strlen(trial); const char *c = cands[i]; int j;
-              for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
-              trial[L] = '\0'; }
-            if (Ui_FileExists(trial)) {
-                my_strncpy(g_musicOverride, trial, MAX_PATH);
-                { char lg[320]; wsprintfA(lg, "Ui music override: '%s'", trial); DebugLog(lg); Gm_LogSkip(lg); }
-                break;
+/* Per-race folder music: <levelDir>Music.mo3 loaded as its own native
+ * MusicChannel; Audio_PlayMusic detour (below) routes the race track
+ * name to it (subsong 0). No folder file / load failure -> stock
+ * jukebox channel untouched (fallback). */
+static void *g_musicChannel = NULL;
+static int g_musicPlaying = 0;
+static char g_musicTrack[MAX_STR_LEN];
+static unsigned char *g_musicTramp = NULL;
+typedef void *(__thiscall *MusicLoadAppend_t)(void *owner, char *path);
+typedef void (__thiscall *MusicAppendEntry_t)(void *chan, char *name, int hexv);
+static void Ui_StopMusicChannel(void *ch) {
+    /* Native channel stop (0x46A0D0): BASS_ChannelStop([chan+8]) via
+     * thunk. No fade: the callers that stop-before-play use this too. */
+    if (!ch || IsBadReadPtr(ch, 12)) return;
+    { typedef void (__thiscall *Stop_t)(void *o);
+      Stop_t stopFn = (Stop_t)(g_moduleBase + 0x6A0D0);
+      if (!IsBadReadPtr((void *)stopFn, 5)) stopFn(ch); }
+}
+static char g_musicChanPath[MAX_PATH];
+static void Ui_FreeMusicChannel(void) {
+    /* v39.78 crash fix: NEVER delete the MusicChannel object while the App
+     * lives. MusicChannel_LoadAndAppend leaves it in the owner AthenaList;
+     * the deleting dtor frees it but cannot unlink it, so the owner's
+     * per-frame FadeUpdate walk dereferences freed memory (crash on
+     * second Wobbly open during FinishLoad/Remove Object). Instead:
+     * stop playback, keep the loaded channel cached for reuse by path. */
+    if (!g_musicChannel) return;
+    { void *ch = g_musicChannel;
+      unsigned handle = 0;
+      if (!IsBadReadPtr(ch, 12)) handle = *(unsigned *)((char *)ch + 8);
+      { char lg[300]; wsprintfA(lg, "UiFreeMusicChannel chan=%p handle=%u - stopping (kept cached)\r\n", ch, handle); Gm_LogSkip(lg); }
+      Ui_StopMusicChannel(ch);
+    }
+    g_musicTrack[0] = '\0';
+    g_musicPlaying = 0;
+}
+void *Ui_MusicAltSelf(void *self, const char *name) { /* non-static: asm ref */
+    char lg[500];
+    if (!name) name = "(null)";
+    wsprintfA(lg, "UiMusicAlt self=%p name='%s' armedTrack='%s' chan=%p playing=%d\r\n", self, name, g_musicTrack[0]?g_musicTrack:"(none)", g_musicChannel, g_musicPlaying);
+    Gm_LogSkip(lg);
+    if (!g_musicChannel || !g_musicTrack[0] || !name[0] || name[0]=='(') return 0;
+    if (my_stricmp(name, g_musicTrack) != 0) {
+        /* v39.77: any other track (Goal!, menu, next race) supersedes the
+         * override: stop + free it so it cannot play underneath. */
+        if (g_musicPlaying) {
+            wsprintfA(lg, "UiMusicAlt STOP override for '%s' (superseded by '%s')\r\n", g_musicTrack, name);
+            Gm_LogSkip(lg);
+            g_musicPlaying = 0;
+            Ui_FreeMusicChannel();
+        }
+        return 0;
+    }
+    wsprintfA(lg, "UiMusicAlt HIT name='%s' -> override channel\r\n", name);
+    Gm_LogSkip(lg);
+    g_musicPlaying = 1;
+    return g_musicChannel;
+}
+__attribute__((naked)) static void Hook_AudioPlayMusic(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
+        "pushl %%edi\n\t"
+        "movl 24(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "pushl 16(%%esp)\n\t"
+        "call _Ui_MusicAltSelf\n\t"
+        "addl $8, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl %%eax, 12(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%edi\n\t"
+        "popl %%esi\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_musicTramp\n\t"
+        :: : "eax", "ecx", "edx", "esi", "edi", "memory");
+}
+static int Ui_InstallMusicHook(void) {
+    DWORD targetAddr;
+    unsigned char *orig;
+    if (!g_moduleBase || g_musicTramp) return 0;
+    targetAddr = g_moduleBase + 0x6A310; /* Audio_PlayMusic */
+    orig = (unsigned char *)targetAddr;
+    if (IsBadReadPtr(orig, 5)) return 0;
+    if (!(orig[0]==0x53 && orig[1]==0x55 && orig[2]==0x8B && orig[3]==0xE9 && orig[4]==0x56)) {
+        Gm_LogSkip("UiMusicHook: entry bytes mismatch, skipped");
+        return 0;
+    }
+    g_musicTramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_musicTramp) return 0;
+    memcpy(g_musicTramp, orig, 5);
+    g_musicTramp[5] = 0xE9;
+    *(DWORD *)(g_musicTramp + 6) = (targetAddr + 5) - ((DWORD)g_musicTramp + 10);
+    {
+        DWORD oldProtect;
+        VirtualProtect(orig, 5, PAGE_EXECUTE_READWRITE, &oldProtect);
+        orig[0] = 0xE9;
+        *(DWORD *)(orig + 1) = (DWORD)Hook_AudioPlayMusic - (targetAddr + 5);
+        VirtualProtect(orig, 5, oldProtect, &oldProtect);
+        FlushInstructionCache(GetCurrentProcess(), orig, 5);
+    }
+    Gm_LogSkip("UiMusicHook installed (0x46A310)");
+    return 1;
+}
+static void Ui_RestoreMusicHook(void) {
+    unsigned char *orig;
+    if (!g_moduleBase || !g_musicTramp) return;
+    orig = (unsigned char *)(g_moduleBase + 0x6A310);
+    if (!IsBadReadPtr(orig, 5) && orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)Hook_AudioPlayMusic) {
+            static const unsigned char prologue[5] = {0x53,0x55,0x8B,0xE9,0x56};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, prologue, 5);
+                VirtualProtect(orig, 5, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 5);
             }
+        }
+    }
+    VirtualFree(g_musicTramp, 0, MEM_RELEASE);
+    g_musicTramp = NULL;
+}
+
+/* Set/clear the per-race music override from the current level dir.
+ * trackName = race's jukebox name (board+0x4344 / g_levelData). */
+void Ui_OnLevelDir(const char *levelDir, const char *trackName) {
+    const char *cands[3] = { "Music.mo3", "music.mo3", "MUSIC.MO3" };
+    int i;
+    Ui_FreeMusicChannel();
+    g_musicOverride[0] = '\0';
+    g_musicTrack[0] = '\0';
+    if (!levelDir || !levelDir[0] || !trackName || !trackName[0]) return;
+    for (i = 0; i < 3; i++) {
+        char trial[MAX_PATH];
+        my_strncpy(trial, levelDir, MAX_PATH);
+        { int L = strlen(trial); const char *c = cands[i]; int j;
+          for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
+          trial[L] = '\0'; }
+        if (Ui_FileExists(trial)) {
+            DWORD appPtrAddr = g_moduleBase ? g_moduleBase + 0x1341E0 : 0x005341E0;
+            DWORD app = 0;
+            void *owner = NULL;
+            MusicLoadAppend_t loadFn;
+            MusicAppendEntry_t appendFn;
+            void *chan = NULL;
+            if (!VirtualQuery((void *)appPtrAddr, NULL, NULL) && IsBadReadPtr((void *)appPtrAddr, 4)) return;
+            app = *(DWORD *)appPtrAddr;
+            if (!app || IsBadReadPtr((void *)app, 0x180)) return;
+            owner = *(void **)((char *)app + 0x17C);
+            if (!owner) return;
+            loadFn = (MusicLoadAppend_t)(g_moduleBase + 0x743F0); /* MusicChannel_LoadAndAppend */
+            appendFn = (MusicAppendEntry_t)(g_moduleBase + 0x6A0E0); /* entry append (name,hex) */
+            if (g_musicChannel && my_stricmp(g_musicChanPath, trial) == 0) {
+                chan = g_musicChannel;
+                { char lg[400]; wsprintfA(lg, "Ui music override: reusing cached channel for '%s'\r\n", trial); Gm_LogSkip(lg); }
+            } else {
+                chan = loadFn(owner, trial);
+                if (chan) my_strncpy(g_musicChanPath, trial, MAX_PATH);
+            }
+            if (!chan) {
+                char lg[400]; wsprintfA(lg, "Ui music override FAILED to load '%s' (stock fallback)\r\n", trial); Gm_LogSkip(lg);
+                return;
+            }
+            appendFn(chan, (char *)trackName, 0);
+            g_musicChannel = chan;
+            my_strncpy(g_musicTrack, trackName, MAX_STR_LEN);
+            my_strncpy(g_musicOverride, trial, MAX_PATH);
+            { char lg[500]; wsprintfA(lg, "Ui music override: track '%s' -> '%s' (subsong 0)\r\n", trackName, trial); Gm_LogSkip(lg); }
+            return;
         }
     }
 }
 
 void Ui_ClearMusic(void) {
     g_musicOverride[0] = '\0';
+    Ui_FreeMusicChannel();
     Ui_ClearRaceColors();
 }
 
@@ -469,28 +739,89 @@ int Ui_TryMusic(const char *req, char *out) {
     return 1;
 }
 
-/* If req is a tourney-<slot>.png and that slot's folder has it, redirect. */
+/* Resolve slot dir for menu-icon probes: RaceFiles-resolved dir first,
+ * then Levels\<SlotFolder>\ (flat RaceFiles case, v39.69). Writes chosen
+ * dir (trailing slash) to dirOut; probes file `leaf` existence is caller's
+ * job via Ui_FileExists — here we only pick the dir by probing LevelFeatures
+ * presence in the slot folder vs resolved dir. Returns 1 if dirOut set. */
+static int Ui_SlotDir(int slot, char *dirOut) {
+    const char *rp = (slot >= 1 && slot <= 15 && g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
+    char resolved[MAX_PATH];
+    /* v39.93: hash-MATCHED override dir wins (menu icons follow the
+     * permuted race). Computed identically to Ui_RefreshAll. */
+    { extern int Gm_OverrideMatchedPath(int, char *, int);
+      char ovrCanon[MAX_PATH];
+      resolved[0] = '\0';
+      if (Gm_OverrideMatchedPath(slot, ovrCanon, sizeof(ovrCanon))) {
+          ResolveRacePath(resolved, ovrCanon);
+          Gm_FallbackVanilla(slot, resolved);
+      }
+      if (!resolved[0]) {
+          if (!rp || !*rp) { char lg[200]; wsprintfA(lg, "UiSlotDir slot %d: NO RaceFiles entry\r\n", slot); Gm_LogSkip(lg); return 0; }
+          ResolveRacePath(resolved, rp);
+      }
+    }
+    Ui_DirFromPath(resolved, dirOut);
+    { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d rp='%s' resolved='%s' dir='%s'\r\n", slot, rp, resolved, dirOut); Gm_LogSkip(lg); }
+    if (!dirOut[0]) return 0;
+    /* If resolved dir is flat levels\ (or bare), prefer slot folder when it
+     * exists (mirrors Gm_TryRaceFolder). Probe with a level-file sentinel:
+     * LevelFeatures.txt is the per-folder marker; fall back to dir itself. */
+    {
+        const char *sf = Ui_SlotFolder(slot);
+        { int cid2 = ContentIdFromPath(resolved);
+          /* resolved here is the EFFECTIVE path; when it differs from the
+           * slot RaceFiles path its folder is the content folder. The
+           * flat-probe below only fires for flat dirs, where cid2 names
+           * the content race -- prefer it over the slot folder. */
+          const char *cf = Ui_SlotFolder(cid2);
+          if (cf && cf[0]) sf = cf; }
+        if (sf && sf[0]) {
+            char probe[MAX_PATH];
+            int L = strlen(dirOut);
+            int flat = (L <= 8); /* "levels\" / "Levels\" / "" */
+            if (flat) {
+                char dir2[MAX_PATH];
+                wsprintfA(dir2, "Levels\\%s\\", sf);
+                my_strncpy(probe, dir2, MAX_PATH);
+                { int Lp = strlen(probe); const char *fn = "LevelFeatures.txt"; int j;
+                  for (j = 0; fn[j] && Lp + 1 < MAX_PATH; j++, Lp++) probe[Lp] = fn[j]; probe[Lp] = 0; }
+                if (Ui_FileExists(probe)) { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, fallback hit '%s'\r\n", slot, dir2); Gm_LogSkip(lg); my_strncpy(dirOut, dir2, MAX_PATH); return 1; }
+                wsprintfA(dir2, "levels\\%s\\", sf);
+                my_strncpy(probe, dir2, MAX_PATH);
+                { int Lp = strlen(probe); const char *fn = "LevelFeatures.txt"; int j;
+                  for (j = 0; fn[j] && Lp + 1 < MAX_PATH; j++, Lp++) probe[Lp] = fn[j]; probe[Lp] = 0; }
+                if (Ui_FileExists(probe)) { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, fallback hit '%s'\r\n", slot, dir2); Gm_LogSkip(lg); my_strncpy(dirOut, dir2, MAX_PATH); return 1; }
+                { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, slot-folder fallback MISS (sf='%s')\r\n", slot, sf); Gm_LogSkip(lg); }
+            }
+        }
+    }
+    return 1;
+}
+
+/* If req is a tourney-/practice- <slot>.png and that slot's folder has
+ * tourney-<slot>.png / tourney.png / Practice.png, redirect. */
 int Ui_TryMenuPng(const char *req, char *out) {
     const char *b;
     int slot;
     Ui_EnsureFresh();
     if (!req || !req[0]) return 0;
     b = Ui_Basename(req);
-    if (my_strnicmp(b, "tourney-", 8) != 0) return 0;
+    /* v39.65: tourney- gate was an early return, making the practice-
+     * branch below dead code (practice-*.png never reached it). */
+    if (my_strnicmp(b, "tourney-", 8) != 0 && my_strnicmp(b, "practice-", 9) != 0) return 0;
+    { char lg[500]; wsprintfA(lg, "UiTryMenuPng req='%s' base='%s'\r\n", req, b); Gm_LogSkip(lg); }
     for (slot = 1; slot <= 15; slot++) {
         if (my_stricmp(b, g_stockTourneyPng[slot]) != 0) continue;
         {
-            const char *rp = (g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
-            char resolved[MAX_PATH]; char dir[MAX_PATH]; char trial[MAX_PATH];
-            if (!rp || !*rp) return 0;
-            ResolveRacePath(resolved, rp);
-            Ui_DirFromPath(resolved, dir);
-            if (!dir[0]) return 0;
+            char dir[MAX_PATH]; char trial[MAX_PATH];
+            if (!Ui_SlotDir(slot, dir)) return 0;
             my_strncpy(trial, dir, MAX_PATH);
             { int L = strlen(trial); int j;
               for (j = 0; b[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = b[j];
               trial[L] = '\0'; }
-            if (Ui_FileExists(trial)) { my_strncpy(out, trial, MAX_PATH); return 1; }
+            { char lg[500]; wsprintfA(lg, "UiTryMenuPng tourney slot %d dir='%s' probe1='%s' exists=%d\r\n", slot, dir, trial, Ui_FileExists(trial)); Gm_LogSkip(lg); }
+            if (Ui_FileExists(trial)) { char lg[500]; wsprintfA(lg, "Ui tourney png: slot %d '%s' -> '%s' via exact basename\r\n", slot, b, trial); Gm_LogSkip(lg); my_strncpy(out, trial, MAX_PATH); return 1; }
             /* generic fallback: folder ships plain tourney.png for its slot */
             {
                 char trialG[MAX_PATH]; int L2 = strlen(dir); int j2;
@@ -498,9 +829,10 @@ int Ui_TryMenuPng(const char *req, char *out) {
                 my_strncpy(trialG, dir, MAX_PATH);
                 for (j2 = 0; g[j2] && L2 + 1 < MAX_PATH; j2++, L2++) trialG[L2] = g[j2];
                 trialG[L2] = '\0';
+                { char lg[500]; wsprintfA(lg, "UiTryMenuPng tourney slot %d probeG='%s' exists=%d\r\n", slot, trialG, Ui_FileExists(trialG)); Gm_LogSkip(lg); }
                 if (Ui_FileExists(trialG)) {
                     my_strncpy(out, trialG, MAX_PATH);
-                    { char lg[320]; wsprintfA(lg, "Ui tourney png: slot %d -> '%s'", slot, trialG); DebugLog(lg); Gm_LogSkip(lg); }
+                    { char lg[500]; wsprintfA(lg, "Ui tourney png: slot %d '%s' -> '%s' via generic tourney.png\r\n", slot, b, trialG); Gm_LogSkip(lg); }
                     return 1;
                 }
             }
@@ -514,10 +846,14 @@ int Ui_TryMenuPng(const char *req, char *out) {
                     trial2[L] = c;
                 }
                 trial2[L] = '\0';
+                { char lg[500]; wsprintfA(lg, "UiTryMenuPng tourney slot %d probeLower='%s' exists=%d\r\n", slot, trial2, Ui_FileExists(trial2)); Gm_LogSkip(lg); }
                 if (my_stricmp(trial2, trial) != 0 && Ui_FileExists(trial2)) {
-                    my_strncpy(out, trial2, MAX_PATH); return 1;
+                    my_strncpy(out, trial2, MAX_PATH);
+                    { char lg[500]; wsprintfA(lg, "Ui tourney png: slot %d '%s' -> '%s' via lowercase\r\n", slot, b, trial2); Gm_LogSkip(lg); }
+                    return 1;
                 }
             }
+            { char lg[500]; wsprintfA(lg, "UiTryMenuPng tourney slot %d '%s': ALL probes missed, stock fallback\r\n", slot, b); Gm_LogSkip(lg); }
             return 0;
         }
     }
@@ -526,26 +862,24 @@ int Ui_TryMenuPng(const char *req, char *out) {
         for (slot = 1; slot <= 15; slot++) {
             if (my_stricmp(b, g_stockPracticePng[slot]) != 0) continue;
             {
-                const char *rp = (g_raceFiles[slot][0]) ? g_raceFiles[slot] : 0;
-                char resolved[MAX_PATH]; char dir[MAX_PATH];
+                char dir[MAX_PATH];
                 const char *cands[3] = { "Practice.png", "practice.png", "PRACTICE.PNG" };
                 int i;
-                if (!rp || !*rp) return 0;
-                ResolveRacePath(resolved, rp);
-                Ui_DirFromPath(resolved, dir);
-                if (!dir[0]) return 0;
+                if (!Ui_SlotDir(slot, dir)) return 0;
                 for (i = 0; i < 3; i++) {
                     char trial[MAX_PATH]; int L = strlen(dir); int j;
                     const char *c = cands[i];
                     my_strncpy(trial, dir, MAX_PATH);
                     for (j = 0; c[j] && L + 1 < MAX_PATH; j++, L++) trial[L] = c[j];
                     trial[L] = '\0';
+                    { char lg[500]; wsprintfA(lg, "UiTryMenuPng practice slot %d dir='%s' probe='%s' exists=%d\r\n", slot, dir, trial, Ui_FileExists(trial)); Gm_LogSkip(lg); }
                     if (Ui_FileExists(trial)) {
                         my_strncpy(out, trial, MAX_PATH);
-                        { char lg[320]; wsprintfA(lg, "Ui practice png: slot %d -> '%s'", slot, trial); DebugLog(lg); Gm_LogSkip(lg); }
+                        { char lg[500]; wsprintfA(lg, "Ui practice png: slot %d '%s' -> '%s'\r\n", slot, b, trial); Gm_LogSkip(lg); }
                         return 1;
                     }
                 }
+                { char lg[500]; wsprintfA(lg, "UiTryMenuPng practice slot %d '%s': ALL probes missed, stock fallback\r\n", slot, b); Gm_LogSkip(lg); }
                 return 0;
             }
         }
@@ -556,20 +890,114 @@ int Ui_TryMenuPng(const char *req, char *out) {
 /* Apply cached UI to a freshly built board (call after LoadRaceData). */
 void Ui_ApplyRace(void *board, int raceIndex) {
     UiData *u;
+    static UiData effUi; /* effective-file UI (override loads, no cache slot) — file-scope lifetime */
+    int uiSlot = raceIndex; /* cache slot whose UiData is applied (==raceIndex normally) */
     if (!board || raceIndex < 1 || raceIndex > 15) return;
+    /* v39.90 content-aware: when a race_override remaps this load to a
+     * different file, board UI follows the FILE (UI cache keyed by
+     * content id), not the slot. Fallback chain: EffectiveUiData ->
+     * resolved effective dir file -> slot cache. */
+    {
+        extern int Gm_ResolveEffectiveRacePath(int, char *, int);
+        char effPath[MAX_PATH];
+        if (Gm_ResolveEffectiveRacePath(raceIndex, effPath, sizeof(effPath))) {
+            /* Override detected when effective path != RaceFiles path for
+             * this slot (covers permuted RaceFiles: UI cache is slot-keyed,
+             * so a cid-keyed cache hit would still be the wrong folder). */
+            char slotRes[MAX_PATH]; const char *srp = 0;
+            LoadRaceFiles();
+            if (g_raceFiles[raceIndex][0]) srp = g_raceFiles[raceIndex];
+            if (!srp || !*srp) srp = g_levelData[raceIndex].meshPath;
+            slotRes[0] = '\0';
+            if (srp && *srp) { ResolveRacePath(slotRes, srp); Gm_FallbackVanilla(raceIndex, slotRes); }
+            if (!slotRes[0] || my_stricmp(effPath, slotRes) != 0) {
+                char dir0[MAX_PATH];
+                Ui_DirFromPath(effPath, dir0);
+                if (dir0[0]) {
+                    for (int k2 = 0; k2 < (int)sizeof(UiData); k2++) ((char*)&effUi)[k2] = 0;
+                    if (Ui_LoadFile(dir0, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
+                }
+                { int cid = ContentIdFromPath(effPath);
+                  /* v39.91: slot-keyed cache no longer trusted for content
+                   * (menus are permuted too). Parse content folder file
+                   * directly; cid cache only as last resort when the
+                   * slot cache holds THIS content (no remap elsewhere). */
+                  if (cid >= 1 && cid <= 15 && cid != raceIndex) {
+                      const char *cf = Ui_SlotFolder(cid);
+                      if (cf && cf[0]) {
+                          char dirC[MAX_PATH];
+                          wsprintfA(dirC, "Levels\\%s\\", cf);
+                          for (int k3 = 0; k3 < (int)sizeof(UiData); k3++) ((char*)&effUi)[k3] = 0;
+                          if (Ui_LoadFile(dirC, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
+                          wsprintfA(dirC, "levels\\%s\\", cf);
+                          for (int k3 = 0; k3 < (int)sizeof(UiData); k3++) ((char*)&effUi)[k3] = 0;
+                          if (Ui_LoadFile(dirC, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
+                      }
+                  }
+                  if (cid >= 1 && cid <= 15 && cid != raceIndex && g_uiValid[cid]) {
+                      u = &g_uiCache[cid]; uiSlot = cid; goto ui_apply; } }
+            }
+        }
+    }
     if (!g_uiValid[raceIndex]) return;
     u = &g_uiCache[raceIndex];
-    /* Display Name -> board+0x29B4 (in-race HUD/intro/results string). */
+ui_apply:
+    /* Display Name -> board+0x29B4 (in-race HUD/intro/results string).
+     * Pointer follows applied UiData (uiSlot) so override-remapped loads
+     * show the FILE's name, not the slot's (v39.90). effUi path (uiSlot 0)
+     * uses a static copy in effUi.display? static buffer below. */
     if (u->hasDisplay) {
         if (BoardHasOffset(board, 0x29B4, 4)) {
-            *(char **)((char *)board + 0x29B4) = g_uiNameBuf[raceIndex];
-            { char lg[192]; wsprintfA(lg, "Ui slot %d display='%s'", raceIndex, g_uiNameBuf[raceIndex]); DebugLog(lg); Gm_LogSkip(lg); }
+            const char *nm = (uiSlot >= 1 && uiSlot <= 15) ? (const char *)g_uiNameBuf[uiSlot]
+                                                           : (const char *)effUi.display;
+            *(char **)((char *)board + 0x29B4) = (char *)nm;
+            { char lg[192]; wsprintfA(lg, "Ui slot %d display='%s' (uiSlot=%d)", raceIndex, nm, uiSlot); DebugLog(lg); Gm_LogSkip(lg); }
         }
     }
     /* Times: TIME raw centiseconds; medals 9 + centiseconds (native formula). */
     if (u->hasBonus) {
         int v = (int)(u->bonus * 100.0f + 0.5f);
         if (BoardHasOffset(board, 0x2998, 4)) *(int *)((char *)board + 0x2998) = v;
+    }
+    if (u->hasPar) {
+        int v = 9 + (int)(u->par * 100.0f + 0.5f);
+        if (BoardHasOffset(board, 0x2990, 4)) *(int *)((char *)board + 0x2990) = v;
+    }
+    if (u->hasCam) {
+        if (BoardHasOffset(board, 0x299C, 4)) {
+            *(float *)((char *)board + 0x299C) = u->cam;
+            { char lg[200]; wsprintfA(lg, "Ui slot %d camMilli=%d applied to board+0x299C\r\n", raceIndex, (int)(u->cam*10000.0f)); Gm_LogSkip(lg); }
+        } else {
+            char lg[200]; wsprintfA(lg, "Ui slot %d camMilli=%d NOT applied (BoardHasOffset 0x299C failed)\r\n", raceIndex, (int)(u->cam*10000.0f)); Gm_LogSkip(lg);
+        }
+    }
+    if (u->hasCamDist) {
+        if (BoardHasOffset(board, 0x29C0, 4)) {
+            *(float *)((char *)board + 0x29C0) = u->camDist;
+            if (BoardHasOffset(board, 0x4384, 4)) *(float *)((char *)board + 0x4384) = u->camDist;
+            { char lg[200]; wsprintfA(lg, "Ui slot %d camDist=%d applied to board+0x29C0 (+zoom target 0x4384)\r\n", raceIndex, (int)u->camDist); Gm_LogSkip(lg); }
+        } else {
+            char lg[200]; wsprintfA(lg, "Ui slot %d camDist=%d NOT applied (BoardHasOffset 0x29C0 failed)\r\n", raceIndex, (int)u->camDist); Gm_LogSkip(lg);
+        }
+    }
+    if (u->hasCamAngle) {
+        if (BoardHasOffset(board, 0x29BC, 4)) {
+            *(float *)((char *)board + 0x29BC) = u->camAngle;
+            { char lg[200]; wsprintfA(lg, "Ui slot %d camAngleMilli=%d applied to board+0x29BC\r\n", raceIndex, (int)(u->camAngle*1000.0f)); Gm_LogSkip(lg); }
+        } else {
+            char lg[200]; wsprintfA(lg, "Ui slot %d camAngle NOT applied (BoardHasOffset 0x29BC failed)\r\n", raceIndex); Gm_LogSkip(lg);
+        }
+    }
+    if (u->hasCamOffX || u->hasCamOffY || u->hasCamOffZ) {
+        int okx = BoardHasOffset(board, 0x434C, 4);
+        int oky = BoardHasOffset(board, 0x4350, 4);
+        int okz = BoardHasOffset(board, 0x4354, 4);
+        if (u->hasCamOffX && okx) *(float *)((char *)board + 0x434C) = u->camOffX;
+        if (u->hasCamOffY && oky) *(float *)((char *)board + 0x4350) = u->camOffY;
+        if (u->hasCamOffZ && okz) *(float *)((char *)board + 0x4354) = u->camOffZ;
+        { char lg[300]; wsprintfA(lg, "Ui slot %d camOff (%d,%d,%d) applied flags(x=%d y=%d z=%d ok=%d/%d/%d)\r\n", raceIndex,
+            (int)u->camOffX, (int)u->camOffY, (int)u->camOffZ,
+            u->hasCamOffX?1:0, u->hasCamOffY?1:0, u->hasCamOffZ?1:0, okx, oky, okz); Gm_LogSkip(lg); }
     }
     if (u->hasWeasel) {
         int v = 9 + (int)(u->weasel * 100.0f + 0.5f);
@@ -608,13 +1036,13 @@ void Ui_ApplyRace(void *board, int raceIndex) {
                 (int)(c[0]*255.0f), (int)(c[1]*255.0f), (int)(c[2]*255.0f)); DebugLog(lg); }
         }
     }
-    /* Banner-line + title-text globals for the ready/set/go banner hooks. */
+    /* Banner-line global for the ready/set/go banner hook (title text
+     * follows UI Text Color via Ui_SetHudText below, v39.73). */
     Ui_SetRaceColors(u->hasBannerColor ? u->bannerColor : 0, u->hasBannerColor,
-                     u->hasNameColor ? u->nameColor : 0, u->hasNameColor);
-    /* Timer digits + TARGET label/number follow UI Text Color.
-     * Names (banner title, TT rows, detail name) follow Name Color, so
-     * blot (Timer), banner line (Banner), HUD text (UI Text) and names
-     * (Name) are four independent knobs. */
+                     0, 0);
+    /* HUD text (timer digits + TARGET + banner title) follows UI Text
+     * Color; TT rows/detail name follow Name Color. Banner line stays
+     * Banner Color. */
     Ui_SetHudText(u->hasUIText ? u->uiText : 0, u->hasUIText);
 }
 
@@ -781,8 +1209,11 @@ static DWORD g_whiteSites[] = {
  * each preceded by float pushes (rows 2-15: 4x push-imm; row 1 has an extra
  * movb between pushes and call but identical stack args). Stock RGB:
  * row1 (1,0.75,1) pink, row2 (1,0.75,0.25) orange, row3 (0.75,0.75,1) pale,
- * rows 4-15 (0.65,0.65,0.65) locked gray. Each wrapper overwrites a1-a3
- * with that slot's Timer Color when present, else stock passthrough. */
+ * rows 4-15 LOCKED-branch (0.65,0.65,0.65) gray. Each wrapper overwrites
+ * a1-a3 with that slot's Name Color when present, else stock passthrough.
+ * v39.64: rows 4-15 also hook their UNLOCKED-branch calls (Hook_Row16..27,
+ * sites 0x42EF64..0x42F4B1) — without them unlocked rows kept native
+ * colors. Locked sites stay hooked so locked custom rows still tint. */
 #define DEF_ROW_HOOK(n) \
 __attribute__((naked)) static void Hook_Row##n(void) { \
     __asm__ __volatile__( \
@@ -816,6 +1247,25 @@ DEF_ROW_HOOK(12)
 DEF_ROW_HOOK(13)
 DEF_ROW_HOOK(14)
 DEF_ROW_HOOK(15)
+
+/* v39.64 TT-row unlocked-branch hooks. Rows 4-15 have TWO 0x453150 calls:
+ * unlocked-branch (colored) + locked-branch (0.65 gray). Rows 1-3 above are
+ * unconditional. The v39.63 rows 4-15 hooks mistakenly patched the LOCKED
+ * calls (uniform gray) so unlocked rows kept native colors and only the
+ * 254-truncation differed. These patch the unlocked calls; wrappers are
+ * identical, just distinct symbols for restore bookkeeping. */
+DEF_ROW_HOOK(16)
+DEF_ROW_HOOK(17)
+DEF_ROW_HOOK(18)
+DEF_ROW_HOOK(19)
+DEF_ROW_HOOK(20)
+DEF_ROW_HOOK(21)
+DEF_ROW_HOOK(22)
+DEF_ROW_HOOK(23)
+DEF_ROW_HOOK(24)
+DEF_ROW_HOOK(25)
+DEF_ROW_HOOK(26)
+DEF_ROW_HOOK(27)
 
 static void Ui_PatchJmp7(DWORD site, void *wrapper, const char *tag,
                           const unsigned char *want, unsigned char *save, int *saved,
@@ -877,16 +1327,17 @@ __attribute__((naked)) static void Hook_BannerLine(void) {
 }
 
 __attribute__((naked)) static void Hook_BannerTitle(void) {
+    /* v39.73: banner title text follows UI Text Color (was Name Color). */
     __asm__ __volatile__(
         "pushl %%eax\n\t"
-        "movl _g_hasNameRGB, %%eax\n\t"
+        "movl _g_hasHudText, %%eax\n\t"
         "testl %%eax, %%eax\n\t"
         "jz 1f\n\t"
-        "movl _g_nameRGB, %%eax\n\t"
+        "movl _g_hudTextRGB, %%eax\n\t"
         "movl %%eax, 8(%%esp)\n\t"
-        "movl _g_nameRGB+4, %%eax\n\t"
+        "movl _g_hudTextRGB+4, %%eax\n\t"
         "movl %%eax, 12(%%esp)\n\t"
-        "movl _g_nameRGB+8, %%eax\n\t"
+        "movl _g_hudTextRGB+8, %%eax\n\t"
         "movl %%eax, 16(%%esp)\n\t"
         "1:\n\t"
         "popl %%eax\n\t"
@@ -946,12 +1397,254 @@ static void Ui_RestoreCall(DWORD site, const char *tag) {
             && cur != (DWORD)Hook_Row11 && cur != (DWORD)Hook_Row12
             && cur != (DWORD)Hook_Row13 && cur != (DWORD)Hook_Row14
             && cur != (DWORD)Hook_Row15
+            && cur != (DWORD)Hook_Row16 && cur != (DWORD)Hook_Row17
+            && cur != (DWORD)Hook_Row18 && cur != (DWORD)Hook_Row19
+            && cur != (DWORD)Hook_Row20 && cur != (DWORD)Hook_Row21
+            && cur != (DWORD)Hook_Row22 && cur != (DWORD)Hook_Row23
+            && cur != (DWORD)Hook_Row24 && cur != (DWORD)Hook_Row25
+            && cur != (DWORD)Hook_Row26 && cur != (DWORD)Hook_Row27
             && cur != (DWORD)Hook_WhiteStruct) return;
     }
     if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldP)) return;
     *(DWORD *)(p + 1) = want - ((DWORD)p + 5);
     VirtualProtect(p, 5, oldP, &oldP);
     FlushInstructionCache(GetCurrentProcess(), p, 5);
+}
+
+/* -- Texture-file hook (D3DX wrapper 0x489217) --
+ * Menu icons (practice / tourney) are loaded by the exe-local D3DX
+ * wrapper, which opens files INSIDE d3dx9 (its own IAT) --- the exe IAT
+ * CreateFileA hook in gm_08 never sees those opens, so Ui_TryMenuPng
+ * redirects via CreateFileA were dead for sprites. This detour rewrites
+ * the wrapper's path arg (arg2, stdcall ret $0x38) to the slot-folder
+ * trial path when Ui_TryMenuPng hits; everything else passes through.
+ * Entry bytes push-ebp/mov/sub copied to trampoline. */
+unsigned char *g_d3dxTramp = NULL;
+char g_texPathBuf[MAX_PATH];
+__attribute__((naked)) static void Hook_D3dxTex(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
+        "pushl %%edi\n\t"
+        "movl 28(%%esp), %%eax\n\t"
+        "movl $_g_texPathBuf, %%ecx\n\t"
+        "pushl $260\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%eax\n\t"
+        "call _Ui_TryMenuPng\n\t"
+        "addl $12, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl $_g_texPathBuf, %%eax\n\t"
+        "movl %%eax, 28(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%edi\n\t"
+        "popl %%esi\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_d3dxTramp\n\t"
+        :: : "eax", "ecx", "edx", "esi", "edi", "memory");
+}
+static void Ui_InstallTexHook(void) {
+    DWORD targetAddr;
+    unsigned char *orig;
+    if (!g_moduleBase || g_d3dxTramp) return;
+    targetAddr = g_moduleBase + 0x89217; /* 0x489217 */
+    orig = (unsigned char *)targetAddr;
+    if (IsBadReadPtr(orig, 6)) return;
+    if (!(orig[0]==0x55 && orig[1]==0x8B && orig[2]==0xEC && orig[3]==0x83 && orig[4]==0xEC && orig[5]==0x10)) {
+        Gm_LogSkip("UiTexHook: entry bytes mismatch, skipped");
+        return;
+    }
+    g_d3dxTramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_d3dxTramp) return;
+    memcpy(g_d3dxTramp, orig, 6);
+    g_d3dxTramp[6] = 0xE9;
+    *(DWORD *)(g_d3dxTramp + 7) = (targetAddr + 6) - ((DWORD)g_d3dxTramp + 11);
+    {
+        DWORD oldProtect;
+        VirtualProtect(orig, 6, PAGE_EXECUTE_READWRITE, &oldProtect);
+        orig[0] = 0xE9;
+        *(DWORD *)(orig + 1) = (DWORD)Hook_D3dxTex - (targetAddr + 5);
+        orig[5] = 0x90;
+        VirtualProtect(orig, 6, oldProtect, &oldProtect);
+        FlushInstructionCache(GetCurrentProcess(), orig, 6);
+    }
+    Gm_LogSkip("UiTexHook installed (0x489217)");
+}
+static void Ui_RestoreTexHook(void) {
+    unsigned char *orig;
+    if (!g_moduleBase || !g_d3dxTramp) return;
+    orig = (unsigned char *)(g_moduleBase + 0x89217);
+    if (!IsBadReadPtr(orig, 6) && orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)Hook_D3dxTex) {
+            static const unsigned char prologue[6] = {0x55,0x8B,0xEC,0x83,0xEC,0x10};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 6, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, prologue, 6);
+                VirtualProtect(orig, 6, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 6);
+            }
+        }
+    }
+    VirtualFree(g_d3dxTramp, 0, MEM_RELEASE);
+    g_d3dxTramp = NULL;
+}
+
+/* ── Start-point rule (v39.79): if START1-1 exists, spawn P1 there;
+ * if it does not exist, choose randomly between START2-1/START2-2.
+ * Native flip (Scene_SpawnBallsAndObjects 0x41C5B0) already does
+ * RNG->START2-1/2 lookup for 1P when profile race in {5,11,12,14}.
+ * Changes: (a) byte-patch the race-set gate jne (0x41C71E: 75 6D) to NOPs
+ * so the flip block runs for every race; (b) detour AthenaHashTable_Lookup
+ * (0x4605E0): flip-block lookups (return addr 0x41C771) of START2-1/2 are
+ * suppressed (return out=not-found) when START1-1 exists (probe via
+ * trampoline). All other lookups pass through untouched. */
+unsigned char *g_startTramp = NULL;
+static int g_startGatePatched = 0;
+int Ui_StartGate(void *hashTable, float *out, const char *key, char *found, unsigned retAddr) {
+    /* returns 1 to suppress the flip lookup (wrapper then returns the
+     * spawn-vec address so native skips its copy), 0 to pass through.
+     * NOTE: Lookup returns `out` on BOTH found and not-found (not-found
+     * zeroes `out`); found-ness is only in the *found byte. */
+    if (!hashTable || !out || !key) return 0;
+    if (retAddr != (g_moduleBase + 0x1C771)) return 0;
+    if (my_stricmp(key, "START2-1") != 0 && my_stricmp(key, "START2-2") != 0) return 0;
+    {
+        float scratch[3];
+        char foundFlag = 0;
+        typedef float *(__thiscall *Lookup_t)(void *, float *, const char *, char *);
+        Lookup_t orig = (Lookup_t)g_startTramp;
+        if (!orig) return 0;
+        orig(hashTable, scratch, "START1-1", &foundFlag);
+        if (foundFlag) {
+            char lg[300];
+            wsprintfA(lg, "UiStartGate: '%s' suppressed (START1-1 exists), keeping P1 spawn\r\n", key);
+            Gm_LogSkip(lg);
+            return 1;
+        }
+        { char lg[300]; wsprintfA(lg, "UiStartGate: '%s' allowed (no START1-1, random flip)\r\n", key); Gm_LogSkip(lg); }
+    }
+    return 0;
+}
+__attribute__((naked)) static void Hook_StartLookup(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
+        "pushl %%edi\n\t"
+        "movl 20(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "movl 36(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "movl 36(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "movl 36(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "movl 28(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "call _Ui_StartGate\n\t"
+        "addl $20, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jnz 2f\n\t"
+        "popl %%edi\n\t"
+        "popl %%esi\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_startTramp\n\t"
+        "2:\n\t"
+        "leal 68(%%esp), %%eax\n\t"
+        "movl %%eax, 16(%%esp)\n\t"
+        "popl %%edi\n\t"
+        "popl %%esi\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "popl %%eax\n\t"
+        "ret $12\n\t"
+        :: : "eax", "ecx", "edx", "esi", "edi", "memory");
+}
+static void Ui_InstallStartHook(void) {
+    DWORD targetAddr;
+    unsigned char *orig;
+    if (!g_moduleBase || g_startTramp) return;
+    targetAddr = g_moduleBase + 0x605E0; /* AthenaHashTable_Lookup */
+    orig = (unsigned char *)targetAddr;
+    if (IsBadReadPtr(orig, 9)) return;
+    if (!(orig[0]==0x55 && orig[1]==0x8B && orig[2]==0xE9 && orig[3]==0x8B && orig[4]==0x8D && orig[5]==0x80 && orig[6]==0x04 && orig[7]==0x00 && orig[8]==0x00)) {
+        Gm_LogSkip("UiStartHook: entry bytes mismatch, skipped");
+        return;
+    }
+    g_startTramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_startTramp) return;
+    memcpy(g_startTramp, orig, 9);
+    g_startTramp[9] = 0xE9;
+    *(DWORD *)(g_startTramp + 10) = (targetAddr + 9) - ((DWORD)g_startTramp + 14);
+    {
+        DWORD oldProtect;
+        VirtualProtect(orig, 9, PAGE_EXECUTE_READWRITE, &oldProtect);
+        orig[0] = 0xE9;
+        *(DWORD *)(orig + 1) = (DWORD)Hook_StartLookup - (targetAddr + 5);
+        orig[5] = 0x90; orig[6] = 0x90; orig[7] = 0x90; orig[8] = 0x90;
+        VirtualProtect(orig, 9, oldProtect, &oldProtect);
+        FlushInstructionCache(GetCurrentProcess(), orig, 9);
+    }
+    /* Gate patch: race-set jne (0x41C71E: 75 6D) -> NOP NOP (fall through to flip for all races) */
+    {
+        unsigned char *gate = (unsigned char *)(g_moduleBase + 0x1C71E);
+        if (!IsBadReadPtr(gate, 2) && gate[0]==0x75 && gate[1]==0x6D && !g_startGatePatched) {
+            DWORD oldProtect;
+            if (VirtualProtect(gate, 2, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                gate[0]=0x90; gate[1]=0x90;
+                VirtualProtect(gate, 2, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), gate, 2);
+                g_startGatePatched = 1;
+                Gm_LogSkip("UiStartHook: race-set gate NOPed (flip for all races, gated by START1-1 probe)");
+            }
+        } else {
+            char lg[200]; wsprintfA(lg, "UiStartHook: gate bytes %02X %02X (expected 75 6D), skipped patch\r\n",
+                IsBadReadPtr(gate,2)?0:gate[0], IsBadReadPtr(gate,2)?0:gate[1]);
+            Gm_LogSkip(lg);
+        }
+    }
+    Gm_LogSkip("UiStartHook installed (lookup detour + gate patch)");
+}
+static void Ui_RestoreStartHook(void) {
+    unsigned char *orig;
+    if (!g_moduleBase) return;
+    if (g_startGatePatched) {
+        unsigned char *gate = (unsigned char *)(g_moduleBase + 0x1C71E);
+        if (!IsBadReadPtr(gate, 2) && gate[0]==0x90 && gate[1]==0x90) {
+            DWORD oldProtect;
+            if (VirtualProtect(gate, 2, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                gate[0]=0x75; gate[1]=0x6D;
+                VirtualProtect(gate, 2, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), gate, 2);
+            }
+        }
+        g_startGatePatched = 0;
+    }
+    if (!g_startTramp) return;
+    orig = (unsigned char *)(g_moduleBase + 0x605E0);
+    if (!IsBadReadPtr(orig, 9) && orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)Hook_StartLookup) {
+            static const unsigned char prologue[9] = {0x55,0x8B,0xE9,0x8B,0x8D,0x80,0x04,0x00,0x00};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 9, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, prologue, 9);
+                VirtualProtect(orig, 9, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 9);
+            }
+        }
+    }
+    VirtualFree(g_startTramp, 0, MEM_RELEASE);
+    g_startTramp = NULL;
 }
 
 void Ui_InstallBannerHooks(void) {
@@ -978,6 +1671,23 @@ void Ui_InstallBannerHooks(void) {
     Ui_PatchCall(0x42F3F3, Hook_Row13, "ttrow13");
     Ui_PatchCall(0x42F46D, Hook_Row14, "ttrow14");
     Ui_PatchCall(0x42F4E1, Hook_Row15, "ttrow15");
+    /* Unlocked-branch sites (slot order 4..15): Dizzy,Tower,Up,Neon,
+     * Expert,Odd,Toob,Wobbly,Glass,Sky,Master,Impossible. */
+    Ui_PatchCall(0x42EF64, Hook_Row16, "ttun04");
+    Ui_PatchCall(0x42EFDE, Hook_Row17, "ttun05");
+    Ui_PatchCall(0x42F058, Hook_Row18, "ttun06");
+    Ui_PatchCall(0x42F0D8, Hook_Row19, "ttun07");
+    Ui_PatchCall(0x42F152, Hook_Row20, "ttun08");
+    Ui_PatchCall(0x42F1C9, Hook_Row21, "ttun09");
+    Ui_PatchCall(0x42F24C, Hook_Row22, "ttun10");
+    Ui_PatchCall(0x42F2C6, Hook_Row23, "ttun11");
+    Ui_PatchCall(0x42F340, Hook_Row24, "ttun12");
+    Ui_PatchCall(0x42F3C3, Hook_Row25, "ttun13");
+    Ui_PatchCall(0x42F43D, Hook_Row26, "ttun14");
+    Ui_PatchCall(0x42F4B1, Hook_Row27, "ttun15");
+    Ui_InstallTexHook();
+    Ui_InstallMusicHook();
+    Ui_InstallStartHook();
 }
 
 static void Ui_InstallWhiteHooks(void) {
@@ -1014,6 +1724,21 @@ void Ui_RestoreBannerHooks(void) {
     Ui_RestoreCall(0x42F3F3, "ttrow13");
     Ui_RestoreCall(0x42F46D, "ttrow14");
     Ui_RestoreCall(0x42F4E1, "ttrow15");
+    Ui_RestoreCall(0x42EF64, "ttun04");
+    Ui_RestoreCall(0x42EFDE, "ttun05");
+    Ui_RestoreCall(0x42F058, "ttun06");
+    Ui_RestoreCall(0x42F0D8, "ttun07");
+    Ui_RestoreCall(0x42F152, "ttun08");
+    Ui_RestoreCall(0x42F1C9, "ttun09");
+    Ui_RestoreCall(0x42F24C, "ttun10");
+    Ui_RestoreCall(0x42F2C6, "ttun11");
+    Ui_RestoreCall(0x42F340, "ttun12");
+    Ui_RestoreCall(0x42F3C3, "ttun13");
+    Ui_RestoreCall(0x42F43D, "ttun14");
+    Ui_RestoreCall(0x42F4B1, "ttun15");
+    Ui_RestoreTexHook();
+    Ui_RestoreMusicHook();
+    Ui_RestoreStartHook();
     Ui_RestoreRowText();
 }
 

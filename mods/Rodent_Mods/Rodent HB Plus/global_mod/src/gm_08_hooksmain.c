@@ -3,6 +3,7 @@
 void Pennant_PostSetup(void *board, void *ext, int raceIndex);
 static void InstallFlagRenderHook(void);
 static void S1Inventory(void *board, void *ext);
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
 /* Cross-chapter DETACH restores (defined in their own chapters). */
 void RestoreBoardCtorHooks(void);
 void RestoreAllocSizes(void);
@@ -25,16 +26,46 @@ static void UniversalConstructor(void *board, int raceIndex) {
         return;
     }
 
+    LoadRaceFiles();
+    /* Dynamic override (Option 2): decider publishes "race.<n>.pathhash"
+     * (FNV-1a of canonical path) on HamsterBus + matching entry in
+     * race_override.txt. Hash-gated, so stale notes are ignored. */
+    char ovrPathBuf[MAX_PATH];
+    const char *ovrPath = NULL;
+    {
+        extern hbus_t *g_bus;
+        if (g_bus) {
+            char lname[48]; float fv = 0.0f;
+            wsprintfA(lname, "race.%d.pathhash", raceIndex);
+            if (hbus_get(g_bus, lname, &fv)) {
+                unsigned pub;
+                memcpy(&pub, &fv, 4);
+                if (pub && Gm_LoadRaceOverride(raceIndex, pub, ovrPathBuf, sizeof(ovrPathBuf))) {
+                    char ol[700];
+                    wsprintfA(ol, "[raceovr] race=%d override -> '%s' (hash match)", raceIndex, ovrPathBuf);
+                    Gm_LogSkip(ol);
+                    ovrPath = ovrPathBuf;
+                } else {
+                    char ol[700];
+                    wsprintfA(ol, "[raceovr] race=%d hash published, no matching note (ignored)", raceIndex);
+                    Gm_LogSkip(ol);
+                }
+            }
+        }
+    }
     /* RaceFiles.txt overrides everything: Race 1..15 -> file. Then LevelData, then g_meshPaths.
      * Bare names like "LoopyRace" resolve to "levels\\LoopyRace\\LoopyRace" if that
      * subfolder file exists, otherwise fallback to "levels\\LoopyRace". */
-    LoadRaceFiles();
     const char *rawPath = NULL;
-    if (raceIndex>=1 && raceIndex<=15 && g_raceFiles[raceIndex][0]) rawPath = g_raceFiles[raceIndex];
-    if (!rawPath || !*rawPath) rawPath = g_levelData[raceIndex].meshPath;
-    if (!rawPath || !*rawPath) rawPath = g_meshPaths[raceIndex];
+    if (ovrPath) rawPath = ovrPath;
+    else {
+        if (raceIndex>=1 && raceIndex<=15 && g_raceFiles[raceIndex][0]) rawPath = g_raceFiles[raceIndex];
+        if (!rawPath || !*rawPath) rawPath = g_levelData[raceIndex].meshPath;
+        if (!rawPath || !*rawPath) rawPath = g_meshPaths[raceIndex];
+    }
     if (!rawPath) return;
     char resolved[MAX_PATH]; ResolveRacePath(resolved, rawPath);
+    Gm_FallbackVanilla(raceIndex, resolved);
     const char *meshPath = resolved;
     {
         char dbg2[600]; wsprintfA(dbg2, "UniversalConstructor meshPath race=%d raw='%s' resolved='%s'", raceIndex, rawPath, meshPath);
@@ -63,7 +94,10 @@ static void UniversalConstructor(void *board, int raceIndex) {
         DebugLog(dbg3);
         /* Chapter 12 master UI: arm music override + refresh all slots
          * (menu tables + per-folder LevelFeatures.txt, picks up edits live). */
-        Ui_OnLevelDir(g_levelDir);
+        { const char *tn = (board && !IsBadReadPtr((char *)board + 0x4344, 4))
+              ? *(const char **)((char *)board + 0x4344) : NULL;
+          if (!tn || IsBadReadPtr((void *)tn, 1)) tn = g_levelData[raceIndex].musicName;
+          Ui_OnLevelDir(g_levelDir, tn); }
         Ui_RefreshAll();
     }
 
@@ -205,6 +239,67 @@ static void UniversalConstructor(void *board, int raceIndex) {
             /* Global Mod: true drawer totals (creates ran inside Setup). */
             { void *sumExt = GetBoardExt(board);
               if (sumExt) { Gm_WriteSummary(board, sumExt); Gm_CabDiag(sumExt); } }
+            /* Spinner lists repair (crash 0001:00038A4B): board+4380/+4798
+             * are live AthenaLists whenever spinners exist (native driver
+             * reads them via 40A020). Mashup creates (SAW/SAW2/WINDMILL
+             * board mirrors) can stomp the headers after the lazy init.
+             * Validate here post-Setup; if stomped, re-init + reseed from
+             * the ext spinner lists (every spinner appends there too). */
+            if (board && ext && (GetBoardFeat(board) & FEAT_EXPERT_LISTS) && !IsBadReadPtr(board, 0x4C00)) {
+                static const DWORD spOffs[2] = {0x4380, 0x4798};
+                static const DWORD spExt[2] = {UNI_LIST_1, UNI_LIST_2};
+                int spi;
+                for (spi = 0; spi < 2; spi++) {
+                    BYTE *lst = (BYTE *)board + spOffs[spi];
+                    DWORD lvt = *(DWORD *)lst;
+                    int lcnt = *(int *)(lst + 4);
+                    DWORD litems = *(DWORD *)(lst + 0x40C);
+                    int valid = (lvt == g_moduleBase + 0xD875C) && lcnt >= 0 && lcnt <= 64 &&
+                        (lcnt == 0 || (litems && !IsBadReadPtr((void *)litems, (unsigned)lcnt * 4)));
+                    char sd1[256];
+                    wsprintfA(sd1, "SPINLIST off=0x%X vt=0x%08X cnt=%d items=0x%08X valid=%d", spOffs[spi], lvt, lcnt, litems, valid);
+                    Gm_LogSkip(sd1);
+                    if (!valid && g_AthenaListInit && g_AthenaListAppend) {
+                        BYTE *src = (BYTE *)ext + spExt[spi];
+                        int scnt = *(int *)(src + 4);
+                        DWORD sitems = *(DWORD *)(src + 0x40C);
+                        int si, sadded = 0;
+                        g_AthenaListInit(lst, 0);
+                        if (sitems && scnt > 0 && scnt <= 64 && !IsBadReadPtr((void *)sitems, (unsigned)scnt * 4)) {
+                            for (si = 0; si < scnt; si++) {
+                                DWORD so = *(DWORD *)(sitems + si * 4);
+                                if (so && !IsBadReadPtr((void *)so, 4)) { g_AthenaListAppend(lst, (int)so); sadded++; }
+                            }
+                        }
+                        { char sd2[192]; wsprintfA(sd2, "SPINLIST REPAIRED off=0x%X reseeded=%d (srcCnt=%d)", spOffs[spi], sadded, scnt); Gm_LogSkip(sd2); }
+                    }
+                }
+            }
+            if (board && !IsBadReadPtr(board, 0x4C00)) {
+                {
+                    BYTE *ol = (BYTE *)board + UNI_OBJ_LIST;
+                    int ocnt = *(int *)(ol + 4);
+                    DWORD oarr = *(DWORD *)(ol + 0x40C);
+                    int oi;
+                    if (oarr && ocnt > 0 && ocnt <= 512 && !IsBadReadPtr((void *)oarr, (unsigned)ocnt * 4)) {
+                        for (oi = 0; oi < ocnt; oi++) {
+                            DWORD om = *(DWORD *)(oarr + oi * 4);
+                            if (om && !IsBadReadPtr((void *)om, 4) && *(DWORD *)om == g_moduleBase + 0xD51E0) {
+                                char sm[256];
+                                wsprintfA(sm, "SPINHUNT member obj=0x%08X board10D0=0x%08X f8=0x%08X fc=%d b1114=%d b110D=%d b110C=%d",
+                                    om,
+                                    IsBadReadPtr((char *)om + 0x10D0, 4) ? 0xDEAD : *(DWORD *)((char *)om + 0x10D0),
+                                    IsBadReadPtr((char *)om + 0x10F8, 4) ? 0xDEAD : *(DWORD *)((char *)om + 0x10F8),
+                                    IsBadReadPtr((char *)om + 0x10FC, 4) ? -9999 : *(int *)((char *)om + 0x10FC),
+                                    IsBadReadPtr((char *)om + 0x1114, 1) ? -1 : *(BYTE *)((char *)om + 0x1114),
+                                    IsBadReadPtr((char *)om + 0x110D, 1) ? -1 : *(BYTE *)((char *)om + 0x110D),
+                                    IsBadReadPtr((char *)om + 0x110C, 1) ? -1 : *(BYTE *)((char *)om + 0x110C));
+                                Gm_LogSkip(sm);
+                            }
+                        }
+                    }
+                }
+            }
             /* Step 6d: Sky tails (PILLAR hooks + CLOUDSCAPE pos). Runs on
              * every board: SkySceneTails walks the S1 list and only acts
              * on PILLAR-prefixed refs, so files without pillars are a
@@ -223,6 +318,10 @@ static void UniversalConstructor(void *board, int raceIndex) {
              * only, no flag/score). Re-fill here, post-Setup, exactly
              * like Step 6e's master-UI re-apply. */
             if (ext && meshWorld) FillGlassSmasherDat(board, ext, meshWorld);
+            /* Step 6e-glass2: ball-reflect arm (native Glass slot18 tail
+             * 0x417721 replica). Balls exist by now (spawned in Setup);
+             * arm every ball on board+0x29D4 under the N:GLASS gate. */
+            if (ext) GlassBallReflectArm(board, ext);
             /* Step 6e: master-UI re-apply. Proven live (rig mem-read):
              * Setup heap-duplicates the title/boardname and rewrites 0x1508
              * from the slot stock, wiping the ctor-time Ui_ApplyRace writes
@@ -552,6 +651,9 @@ static void InstallExtFreeHook(void) {
  * release block). Both native profiles converge here; the stub swaps the
  * native dir for the per-instance CATAPULT(up,fwd) vector (default
  * Tower (12,-12)). Verify-or-skip: 50 E8 A2 A8 FC FF.
+ * Stub stack math (after pushfl+pushal): 4(%esp)=saved ESI (the catapult,
+ * thiscall this at 0x438179), 36(%esp)= pushed dir ptr. Was 24(%esp) =
+ * saved ECX (ball physics body) -> vec-table miss, native Tower vector ran.
  * ═══════════════════════════════════════════════════════════════════════════ */
 static unsigned char *g_catFlingTramp __attribute__((used)) = NULL;
 void CatapultFlingOverride(void *obj, float *dir); /* gm_00_core.c */
@@ -559,7 +661,7 @@ __attribute__((naked)) static void Hook_CatapultFling(void) {
     __asm__ volatile (
         "pushfl\n\t"
         "pushal\n\t"
-        "movl 24(%esp), %eax\n\t"
+        "movl 4(%esp), %eax\n\t"
         "movl 36(%esp), %edx\n\t"
         "pushl %edx\n\t"
         "pushl %eax\n\t"
@@ -631,6 +733,90 @@ static HANDLE (WINAPI *g_origCreateFileA)(LPCSTR,DWORD,DWORD,LPSECURITY_ATTRIBUT
 static HANDLE (WINAPI *g_origCreateFileW)(LPCWSTR,DWORD,DWORD,LPSECURITY_ATTRIBUTES,DWORD,DWORD,HANDLE) = NULL;
 static volatile LONG g_inFileHookFallback = 0;
 
+
+/* Startup-preload fallback: Levels\<RaceFolder>\<file> when the flat
+ * Levels\<file> open misses. The App ctor preloads meshworlds by flat
+ * path (Levels\Level4-Trapdoor1 -> Level4-Trapdoor1.meshworld) BEFORE
+ * any board exists (g_levelDir still empty), so the flat miss is final
+ * and pops COULD NOT LOAD. Race-folder names are user-visible titles,
+ * matched case-insensitively; file must exist in that folder. */
+static const char *const g_raceFolders[] = {
+    "Warm-Up", "Beginner", "Intermediate", "Dizzy", "Tower", "Up", "Neon",
+    "Expert", "Odd", "Toob", "Wobbly", "Glass", "Sky", "Master", "Impossible"
+};
+static HANDLE (WINAPI *g_origCreateFileA_early)(LPCSTR,DWORD,DWORD,LPSECURITY_ATTRIBUTES,DWORD,DWORD,HANDLE);
+/* NOTE: defined before Hook_CreateFileA; g_origCreateFileA is set at
+ * install. Exists-check goes through the ORIGINAL (recursion through the
+ * hook would re-enter with guard=1 and work, but orig is direct). */
+static int Gm_FileExistsA(const char *path) {
+    HANDLE h;
+    if (g_origCreateFileA_early)
+        h = g_origCreateFileA_early(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    else
+        h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+/* Try Levels\<folder>\<base>[.MESHWORLD] for each race folder. Returns
+ * 1 and fills trial on hit. base = file name incl. extension as opened
+ * (caller appends .MESHWORLD variant separately). */
+static int Gm_TryRaceFolder(LPCSTR lpFileName, char *trial, int trialSize) {
+    const char *ext = strrchr(lpFileName, '.');
+    const char *slash = strrchr(lpFileName, '\\');
+    const char *slash2 = strrchr(lpFileName, '/');
+    if (slash2 && (!slash || slash2 > slash)) slash = slash2;
+    const char *base = slash ? slash + 1 : lpFileName;
+    if (!base || !*base) return 0;
+    /* Only meshworld-shaped opens: Levels\... with/without extension.
+     * (Textures/sounds keep their existing g_levelDir fallback.) */
+    if (my_strnicmp(lpFileName, "Levels\\", 7) != 0 &&
+        my_strnicmp(lpFileName, "Levels/", 7) != 0 &&
+        my_strnicmp(lpFileName, "levels\\", 7) != 0 &&
+        my_strnicmp(lpFileName, "levels/", 7) != 0) return 0;
+    if (my_strnicmp(base, "lfdebug", 7)==0 || my_strnicmp(base, "LevelFeatures", 13)==0 ||
+        my_strnicmp(base, "RaceFiles", 9)==0) return 0;
+    Gm_LogSkip("RaceFolderFallback: searching (miss logged next if none hit)"); 
+    {
+        int fi;
+        for (fi = 0; fi < 15; fi++) {
+            const char *folder = g_raceFolders[fi];
+            int need = 7 + (int)strlen(folder) + 1 + (int)strlen(base) + 1;
+            if (need >= trialSize) continue;
+            wsprintfA(trial, "Levels\\%s\\%s", folder, base);
+            if (!Gm_FileExistsA(trial)) { wsprintfA(trial, "levels\\%s\\%s", folder, base); }
+            if (Gm_FileExistsA(trial)) return 1;
+            if (!ext) {
+                /* loader appends .meshworld itself; also try explicit */
+                if (need + 10 < trialSize) {
+                    char trial2[MAX_PATH];
+                    wsprintfA(trial2, "Levels\\%s\\%s.MESHWORLD", folder, base);
+                    if (!Gm_FileExistsA(trial2)) { wsprintfA(trial2, "levels\\%s\\%s.MESHWORLD", folder, base); }
+                    if (Gm_FileExistsA(trial2)) { strcpy(trial, trial2); return 1; }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+
+/* Resolve a Levels\ path for MOD-side opens (ScanFileForCollisions etc.
+ * use CreateFileA directly, bypassing the loader hook). Order matches
+ * the loader hook: current race folder, flat, all folders. Returns 1
+ * and fills outPath (without forcing extension; caller appends). */
+int Gm_ResolveMeshworldPath(const char *inPath, char *outPath, int outSize);
+int Gm_ResolveModPath(const char *inPath, char *outPath, int outSize) {
+    char buf[MAX_PATH];
+    if (!inPath || !Gm_ResolveMeshworldPath(inPath, buf, sizeof(buf))) {
+        if (inPath && (int)strlen(inPath) < outSize) strcpy(outPath, inPath);
+        return 0;
+    }
+    if ((int)strlen(buf) >= outSize) return 0;
+    strcpy(outPath, buf);
+    return 1;
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile) {
     if (InterlockedExchange(&g_inFileHookFallback, 1) != 0) {
         return g_origCreateFileA(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
@@ -654,8 +840,23 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
     HANDLE h = g_origCreateFileA(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
     if (h != INVALID_HANDLE_VALUE) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     DWORD err = GetLastError();
+    if (!lpFileName) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
+    /* Startup-preload fallback (before any board/g_levelDir): retry under
+     * Levels\<RaceFolder>\. Covers COULD NOT LOAD at App ctor. */
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        char rfTrial[MAX_PATH];
+        if (Gm_TryRaceFolder(lpFileName, rfTrial, sizeof(rfTrial))) {
+            HANDLE hr = g_origCreateFileA(rfTrial, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+            if (hr != INVALID_HANDLE_VALUE) {
+                char dbgR[1024]; wsprintfA(dbgR, "RaceFolderFallback: '%s' -> '%s' (OK)", lpFileName, rfTrial);
+                Gm_LogSkip(dbgR);
+                InterlockedExchange(&g_inFileHookFallback, 0);
+                return hr;
+            }
+        }
+    }
     if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
-    if (!lpFileName || !g_levelDir[0]) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
+    if (!g_levelDir[0]) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     const char *ext = strrchr(lpFileName, '.');
     const char *slash = strrchr(lpFileName, '\\');
     const char *slash2 = strrchr(lpFileName, '/');
@@ -724,8 +925,26 @@ static HANDLE WINAPI Hook_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess,
     HANDLE h = g_origCreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
     if (h != INVALID_HANDLE_VALUE) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     DWORD err = GetLastError();
+    if (!lpFileName) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        /* Race-folder fallback (wide variant): ANSI match, then reopen wide. */
+        char ansiR[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, ansiR, MAX_PATH, NULL, NULL);
+        ansiR[MAX_PATH-1] = 0;
+        char rfTrial[MAX_PATH];
+        if (Gm_TryRaceFolder(ansiR, rfTrial, sizeof(rfTrial))) {
+            WCHAR rfTrialW[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, rfTrial, -1, rfTrialW, MAX_PATH);
+            rfTrialW[MAX_PATH-1] = 0;
+            HANDLE hr = g_origCreateFileW(rfTrialW, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+            if (hr != INVALID_HANDLE_VALUE) {
+                char dbgR[640]; wsprintfA(dbgR, "RaceFolderFallbackW: '%s' -> '%s' (OK)", ansiR, rfTrial);
+                Gm_LogSkip(dbgR);
+                InterlockedExchange(&g_inFileHookFallback, 0);
+                return hr;
+            }
+        }
+    }
     if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
-    if (!lpFileName || !g_levelDir[0]) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
+    if (!g_levelDir[0]) { InterlockedExchange(&g_inFileHookFallback, 0); return h; }
     char ansi[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, ansi, MAX_PATH, NULL, NULL);
     ansi[MAX_PATH-1] = 0; /* truncation never leaves unterminated (menu-stage file storm) */
     const char *slash = strrchr(ansi, '\\');
@@ -784,18 +1003,19 @@ static void InstallFileFallbackHook(void) {
             DWORD oldProtect;
             if (strcmp(funcName, "CreateFileA")==0) {
                 g_origCreateFileA = (void*)thunk->u1.Function;
+                if (!g_origCreateFileA_early) g_origCreateFileA_early = g_origCreateFileA;
                 VirtualProtect(&thunk->u1.Function, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
                 thunk->u1.Function = (DWORD)Hook_CreateFileA;
                 VirtualProtect(&thunk->u1.Function, 4, oldProtect, &oldProtect);
                 FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, 4);
-                DebugLog("InstallFileFallbackHook: CreateFileA hooked");
+                Gm_LogSkip("InstallFileFallbackHook: CreateFileA hooked");
             } else if (strcmp(funcName, "CreateFileW")==0) {
                 g_origCreateFileW = (void*)thunk->u1.Function;
                 VirtualProtect(&thunk->u1.Function, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
                 thunk->u1.Function = (DWORD)Hook_CreateFileW;
                 VirtualProtect(&thunk->u1.Function, 4, oldProtect, &oldProtect);
                 FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, 4);
-                DebugLog("InstallFileFallbackHook: CreateFileW hooked");
+                Gm_LogSkip("InstallFileFallbackHook: CreateFileW hooked");
             }
         }
     }
@@ -947,6 +1167,211 @@ __attribute__((naked)) static void SkyDtorWrapper(void) {
     );
 }
 
+/* Slot-20 (ball-update walk 0x41B540) no-op stub for bisect. */
+__attribute__((naked)) static void Slot20Stub(void) { __asm__ volatile ("ret\n\t"); }
+
+/* ── Meshworld stream-open path hook (0x45DE30 / 0x46A020) ──────────────
+ * The game opens meshworlds via BASS_MusicLoad (thunk 0x4794B6 ->
+ * IAT 0x4CF040), called from 0x46A020 with the %s.meshworld-formatted
+ * path. CreateFileA hooks never see it (BASS opens internally; bass_real
+ * imports no CreateFile at all). Hook the CALL SITE inside 0x46A020:
+ *   46A03C push 0; 46A03E push 4; 46A040 push 0; 46A042 push 0;
+ *   46A044 push edi(path); 46A045 push 0; 46A047 call 4794B6(BASS_MusicLoad)
+ * We detour the call instruction itself: wrapper pushes the folder-
+ * resolved path (edi -> stack slot) then calls the original thunk.
+ * Resolution order (user spec 2026-12-19):
+ *   1. Levels\<CurrentRaceFolder>\<file>   (primary, when a race is active)
+ *   2. flat Levels\<file>                  (fallback / startup preloads)
+ * Race folder = g_levelDir's last component (set per race in
+ * UniversalConstructor); at startup (none) only flat is tried, then all
+ * 15 folders as last resort for App-ctor preloads (Trapdoor etc.). */
+typedef HANDLE (__stdcall *BassMusicLoad_t)(LPCSTR, DWORD, DWORD, DWORD, DWORD, DWORD);
+BassMusicLoad_t g_origBassMusicLoad = NULL;
+unsigned char *g_bassLoadTramp = NULL; /* jmp-back trampoline */
+static int Gm_LevelFilename(const char *path, char *base, int baseSize) {
+    const char *slash = strrchr(path, '\\');
+    const char *slash2 = strrchr(path, '/');
+    if (slash2 && (!slash || slash2 > slash)) slash = slash2;
+    const char *b = slash ? slash + 1 : path;
+    if (!b || !*b) return 0;
+    if ((int)strlen(b) + 1 > baseSize) return 0;
+    strcpy(base, b);
+    return 1;
+}
+static int Gm_PathExistsOrig(const char *path) {
+    /* via original CreateFileA captured at IAT install (no hook recursion) */
+    HANDLE h;
+    if (g_origCreateFileA)
+        h = g_origCreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    else
+        h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+/* Resolve meshworld path -> buffer (in/out). Returns 1 if changed. */
+int Gm_ResolveMeshworldPath(const char *inPath, char *outPath, int outSize) {
+    char base[MAX_PATH];
+    { char el[1024]; wsprintfA(el, "MeshPath enter in='%s' levelDir='%s'", inPath ? inPath : "(null)", g_levelDir); Gm_LogSkip(el); }
+    if (!inPath || !Gm_LevelFilename(inPath, base, sizeof(base))) return 0;
+    if (my_strnicmp(base, "lfdebug", 7)==0 || my_strnicmp(base, "LevelFeatures", 13)==0 ||
+        my_strnicmp(base, "RaceFiles", 9)==0) return 0;
+    /* Only Levels\ opens (meshworld streams). Textures/sounds untouched. */
+    if (my_strnicmp(inPath, "Levels\\", 7) != 0 && my_strnicmp(inPath, "Levels/", 7) != 0 &&
+        my_strnicmp(inPath, "levels\\", 7) != 0 && my_strnicmp(inPath, "levels/", 7) != 0) return 0;
+    /* 1) current race folder (g_levelDir = "levels\<Folder>\" when set) */
+    if (g_levelDir[0]) {
+        const char *ls = strrchr(g_levelDir, '\\');
+        const char *ls2 = strrchr(g_levelDir, '/');
+        if (ls2 && (!ls || ls2 > ls)) ls = ls2;
+        /* g_levelDir ends with slash; folder = component before last slash.
+         * levels\Tower\ -> Tower ; levels\ -> (none) */
+        if (ls && ls > g_levelDir + 1) {
+            char folder[MAX_PATH]; int fl = (int)(ls - g_levelDir);
+            /* find start of last component */
+            const char *prev = g_levelDir + fl - 1;
+            while (prev > g_levelDir && prev[-1] != '\\' && prev[-1] != '/') prev--;
+            int fstart = (int)(prev - g_levelDir);
+            int flen = fl - fstart;
+            if (flen > 0 && flen < (int)sizeof(folder)) {
+                memcpy(folder, g_levelDir + fstart, flen); folder[flen] = 0;
+                if (my_stricmp(folder, "levels") != 0) {
+                    wsprintfA(outPath, "Levels\\%s\\%s", folder, base);
+                    if ((int)strlen(outPath) < outSize && Gm_PathExistsOrig(outPath)) {
+                        Gm_LogSkip("MeshPath: race-folder hit");
+                        return 1;
+                    }
+                    if ((int)strlen(outPath) + 10 < outSize && !strrchr(base, '.')) {
+                        char t2[MAX_PATH]; wsprintfA(t2, "Levels\\%s\\%s.MESHWORLD", folder, base);
+                        if (Gm_PathExistsOrig(t2)) { Gm_LogSkip("MeshPath: race-folder hit (+ext)"); return 1; }
+                    }
+                }
+            }
+        }
+    }
+    /* 2) flat (as requested). NOTE: bare paths have no extension here --
+     * the loader appends .meshworld AFTER us (wsprintf "%s.meshworld"),
+     * so existence must be probed WITH the extension. */
+    strcpy(outPath, inPath);
+    if (Gm_PathExistsOrig(outPath)) return 0;
+    if (!strrchr(base, '.')) {
+        char t2[MAX_PATH]; wsprintfA(t2, "%s.MESHWORLD", inPath);
+        if (Gm_PathExistsOrig(t2)) return 0; /* leave bare path; loader adds ext */
+    }
+    { char miss2[1024]; wsprintfA(miss2, "MeshPath flat miss '%s'", inPath); Gm_LogSkip(miss2); }
+    /* 3) all race folders (startup preloads: Trapdoor1 etc.) */
+    {
+        int fi;
+        for (fi = 0; fi < 15; fi++) {
+            wsprintfA(outPath, "Levels\\%s\\%s", g_raceFolders[fi], base);
+            if ((int)strlen(outPath) < outSize && Gm_PathExistsOrig(outPath)) {
+                { char rl[1024]; wsprintfA(rl, "MeshPathFallback: '%s' -> '%s' (OK)", inPath, outPath); Gm_LogSkip(rl); }
+                return 1;
+            }
+            if (!strrchr(base, '.')) {
+                char t2[MAX_PATH]; wsprintfA(t2, "Levels\\%s\\%s.MESHWORLD", g_raceFolders[fi], base);
+                if (Gm_PathExistsOrig(t2)) { { char rl[1024]; wsprintfA(rl, "MeshPathFallback: '%s' -> '%s' (OK)", inPath, outPath); Gm_LogSkip(rl); } return 1; }
+            }
+            wsprintfA(outPath, "levels\\%s\\%s", g_raceFolders[fi], base);
+            if ((int)strlen(outPath) < outSize && Gm_PathExistsOrig(outPath)) {
+                { char rl[1024]; wsprintfA(rl, "MeshPathFallback: '%s' -> '%s' (OK)", inPath, outPath); Gm_LogSkip(rl); }
+                return 1;
+            }
+        }
+        { char miss[1024]; wsprintfA(miss, "MeshPathFallback MISS: '%s'", inPath); Gm_LogSkip(miss); }
+    }
+    strcpy(outPath, inPath);
+    return 0;
+}
+/* Naked detour at 0x46A047 (call BASS_MusicLoad thunk). Stack on entry
+ * (from 46A020): retaddr, then args pushed: 0,4,0,0,edi(path),0 -- edi is
+ * the 2nd-from-last push. Wrapper: resolve path, rebuild args with new
+ * path, call original thunk via trampoline jmp-back trick is awkward for
+ * a CALL site; instead: call resolver (ecx=edi path), swap edi, then jmp
+ * to trampoline which executes the original CALL + returns to 46A04C. */
+/* Detour at 0x45DE30 entry: ECX=this, stack arg = path (thiscall, ret 4).
+ * Entry stack: [esp]=ret, [esp+4]=path. Wrapper saves regs, resolves,
+ * writes resolved path into a stack buffer, replaces the arg slot with
+ * the buffer pointer, restores regs, jumps to trampoline (copied
+ * prologue + jmp back to 0x45DE30+8). The buffer stays alive because the
+ * trampoline+original run before wrapper stack teardown... NO: trampoline
+ * jumps INTO original which returns to our caller, not to us. Buffer on
+ * wrapper stack would be dead after jmp. So: copy resolved path into a
+ * static thread-local-ish buffer (single-threaded loader) instead. */
+char g_meshPathBuf[MAX_PATH];
+__attribute__((naked)) static void Hook_BassMusicLoadCall(void) {
+    __asm__ __volatile__(
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
+        "pushl %%edi\n\t"
+        /* inPath = original arg at [esp+4+20] (5 saves=20) */
+        "movl 24(%%esp), %%eax\n\t"
+        "movl $_g_meshPathBuf, %%ecx\n\t"
+        "pushl $260\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%eax\n\t"
+        "call _Gm_ResolveMeshworldPath\n\t"
+        "addl $12, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        /* replace arg slot with buffer pointer */
+        "movl $_g_meshPathBuf, %%eax\n\t"
+        "movl %%eax, 24(%%esp)\n\t"
+        "1:\n\t"
+        "popl %%edi\n\t"
+        "popl %%esi\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "popl %%eax\n\t"
+        "jmpl *_g_bassLoadTramp\n\t"
+        :: : "eax", "ecx", "edx", "esi", "edi", "memory"
+    );
+}
+static void InstallMeshworldPathHook(void) {
+    DWORD targetAddr = g_moduleBase + 0x0005DE30; /* 0x45DE30 entry */
+    unsigned char *orig = (unsigned char *)targetAddr;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(orig, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (IsBadReadPtr(orig, 8)) return;
+    /* Verify: 64 A1 00 00 00 00 (mov eax,fs:[0]) prologue. */
+    if (orig[0] != 0x64 || orig[1] != 0xA1) { Gm_LogSkip("MeshPathHook: entry bytes mismatch, skipped"); return; }
+    g_bassLoadTramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_bassLoadTramp) return;
+    memcpy(g_bassLoadTramp, orig, 8);
+    g_bassLoadTramp[8] = 0xE9;
+    *(DWORD *)(g_bassLoadTramp + 9) = (targetAddr + 8) - ((DWORD)g_bassLoadTramp + 13);
+    DWORD oldProtect;
+    VirtualProtect(orig, 8, PAGE_EXECUTE_READWRITE, &oldProtect);
+    orig[0] = 0xE9;
+    *(DWORD *)(orig + 1) = (DWORD)Hook_BassMusicLoadCall - (targetAddr + 5);
+    orig[5] = 0x90; orig[6] = 0x90; orig[7] = 0x90;
+    VirtualProtect(orig, 8, oldProtect, &oldProtect);
+    FlushInstructionCache(GetCurrentProcess(), orig, 8);
+    Gm_LogSkip("MeshPathHook installed (0x45DE30 entry)");
+}
+static void RestoreMeshworldPathHook(void) {
+    if (!g_moduleBase) return;
+    unsigned char *orig = (unsigned char *)(g_moduleBase + 0x0005DE30);
+    if (!IsBadReadPtr(orig, 8) && orig[0] == 0xE9) {
+        DWORD cur = (DWORD)orig + 5 + *(DWORD *)(orig + 1);
+        if (cur == (DWORD)Hook_BassMusicLoadCall) {
+            static const unsigned char prologue[8] = {0x64,0xA1,0x00,0x00,0x00,0x00,0x6A,0xFF};
+            DWORD oldProtect;
+            if (VirtualProtect(orig, 8, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                memcpy(orig, prologue, 8);
+                VirtualProtect(orig, 8, oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), orig, 8);
+            }
+        }
+    }
+    if (g_bassLoadTramp) { VirtualFree(g_bassLoadTramp, 0, MEM_RELEASE); g_bassLoadTramp = NULL; }
+    g_origBassMusicLoad = NULL;
+}
+
+static DWORD g_origSlot20 = 0;
+
 static void InstallVtablePatches(void) {
     int i;
     for (i = 1; i <= 15; i++) {
@@ -977,6 +1402,16 @@ static void InstallVtablePatches(void) {
             }
             VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
             *slot = (DWORD)&UniversalRaceState;
+            VirtualProtect(slot, 4, oldProtect, &oldProtect);
+            FlushInstructionCache(GetCurrentProcess(), slot, 4);
+        }
+
+        /* Slot 20 (offset +0x50): ball-update walk (0x41B540) — BISECT stub. */
+        {
+            DWORD *slot = (DWORD *)(vtableAddr + 0x50);
+            if (i >= 1 && i <= 15 && !g_origSlot20) g_origSlot20 = *slot;
+            VirtualProtect(slot, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
+            if (0) *slot = (DWORD)&Slot20Stub; /* BISECT reverted */
             VirtualProtect(slot, 4, oldProtect, &oldProtect);
             FlushInstructionCache(GetCurrentProcess(), slot, 4);
         }
@@ -1090,6 +1525,9 @@ static DWORD WINAPI PatchThread(LPVOID param) {
 
     g_operatorNew = (operator_new_t)(g_moduleBase + RVA_operator_new);
     g_LevelMeshWorldCtor = (Level_MeshWorldCtor_t)(g_moduleBase + RVA_Level_MeshWorldCtor);
+    g_GlassDrawbridgeFn = (void *)(g_moduleBase + 0x0005DE30);
+    g_GlassBridgeCtor = (GlassBridgeCtor_t)(g_moduleBase + 0x000384A0); /* 0x4384A0 */
+    g_MeshDbCtorFn = (void *)(g_moduleBase + 0x000706E0);
     g_LevelRenderCtor = (Level_RenderCtor_t)(g_moduleBase + RVA_Level_RenderCtor);
     g_LevelInitScene = (Level_InitScene_t)(g_moduleBase + RVA_Level_InitScene);
     g_SoundPlay3D = (Sound_Play3D_t)(g_moduleBase + RVA_Sound_Play3D);
@@ -1198,9 +1636,8 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     g_SceneSetRaceActive = (Scene_SetRaceActive_t)(g_moduleBase + RVA_Scene_SetRaceActive);
     g_SceneAddObject = (Scene_AddObject_t)(g_moduleBase + RVA_Scene_AddObject);
 
-    /* Option B: Feature flags now per-board via ScanS1AndAutoEnable/OrBoardFeat.
-     * g_updateFeatures/g_collisionEvents no longer used — S1-driven. */
-    // memcpy(g_updateFeatures, ...) deprecated
+    /* Option B: Feature flags now per-board via ScanS1AndAutoEnable/OrBoardFeat
+     * (legacy root LevelFeatures.txt tables removed — S1-driven only). */
 
     /* Resolve collision handler function pointers */
     g_SoundPlayChannel = (Sound_PlayChannel_t)(g_moduleBase + RVA_Sound_PlayChannel);
@@ -1283,8 +1720,7 @@ static DWORD WINAPI PatchThread(LPVOID param) {
      * menu name/description tables so TT/tourney lists show customs pre-race. */
     Ui_RefreshAll();
     DebugLog("Ui_RefreshAll done");
-    // Option B: LevelFeatures.txt deprecated — no LoadConfig
-    DebugLog("LevelFeatures.txt deprecated (Option B, S1 collisions)");
+    // Option B: legacy root LevelFeatures.txt removed — S1-driven only.
 
     /* LevelData.txt — DEPRECATED Phase1: removed. g_levelData[] stays as
      * in-memory defaults only; spawns are S1-driven via ScanS1AndAutoEnable + S1Ensure*. */
@@ -1295,7 +1731,8 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     PatchAllocSizes();
     DebugLog("PatchAllocSizes done");
     InstallFileFallbackHook();
-    DebugLog("InstallFileFallbackHook done");
+    Gm_LogSkip("InstallFileFallbackHook done");
+    InstallMeshworldPathHook();
     InstallBoardCtorHooks();
     DebugLog("InstallBoardCtorHooks done");
     InstallUniversalConstructorHook();
@@ -1533,6 +1970,7 @@ static void RestoreAllHooks(void) {
     RestoreAdvanceRaceHook();
     RestoreCtorHook();
     RestoreFileFallbackHook();
+    RestoreMeshworldPathHook();
     RestoreFlagRenderHook();
     RestoreBoardCtorHooks();
     RestoreAllocSizes();

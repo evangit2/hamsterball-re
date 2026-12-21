@@ -82,21 +82,36 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
         return;
     }
 
+    { void Pennant_ResetLazy(void); Pennant_ResetLazy(); } /* v39.93 */
     LevelData *ld = &g_levelData[raceIndex];
+    /* v39.91 order-table: when a hash-matched override remaps this slot
+     * to another stock FILE, identity fields (board name / race title /
+     * ctor color / RaceData tag / music track) follow the FILE's row --
+     * the "shuffled RaceData entries" semantics. Structural tables
+     * (lists/eh/zero/tex/sound/bridge/special/unlock) stay on the SLOT
+     * row: universal builds key structure off S1 presence, and the
+     * slot-row behavior is census-proven for file swaps. */
+    LevelData *ild = ld; /* identity row (== ld unless remapped) */
+    {
+        extern int Gm_EffectiveContentRace(int, char *, int);
+        char effDbg[MAX_PATH]; effDbg[0] = '\0';
+        int cid = Gm_EffectiveContentRace(raceIndex, effDbg, sizeof(effDbg));
+        { char pl[300]; void Gm_LogSkip(const char *); wsprintfA(pl, "[probe] slot %d cid=%d eff='%s'\r\n", raceIndex, cid, effDbg); Gm_LogSkip(pl); }
+        if (cid >= 1 && cid <= 15 && cid != raceIndex) {
+            ild = &g_levelData[cid];
+            { char il[220]; void Gm_LogSkip(const char *); wsprintfA(il, "[order] slot %d -> content %d (%s / %s / %s) identity row\r\n", raceIndex, cid, ild->boardName, ild->raceTitle, ild->musicName); Gm_LogSkip(il); }
+        }
+    }
 
     /* Step 0: Content identity (file, never slot). MUST precede Step 1 —
-     * the ctor delegation below reads g_loadingContentId. */
+     * the ctor delegation below reads g_loadingContentId. v39.90: uses the
+     * EFFECTIVE path (race_override when hash-matched, else RaceFiles) so
+     * randomizer-overridden loads stamp the picked file's identity. */
     {
-        const char *rp0 = NULL;
         char rsl0[MAX_PATH]; rsl0[0] = '\0';
-        LoadRaceFiles();
-        if (raceIndex>=1 && raceIndex<=15 && g_raceFiles[raceIndex][0]) rp0 = g_raceFiles[raceIndex];
-        if (!rp0 || !*rp0) rp0 = g_levelData[raceIndex].meshPath;
-        if (!rp0 || !*rp0) rp0 = g_meshPaths[raceIndex];
-        if (rp0 && *rp0) {
-            ResolveRacePath(rsl0, rp0);
+        if (Gm_ResolveEffectiveRacePath(raceIndex, rsl0, sizeof(rsl0)))
             g_loadingContentId = ContentIdFromPath(rsl0);
-        } else g_loadingContentId = 0;
+        else g_loadingContentId = 0;
     }
 
     /* Step 1: base setup. Single generic Board_ctor for every content in
@@ -131,18 +146,13 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
         if (known) { int bi; for (bi = 0; bi < MAX_EXT_MAP; bi++) if (g_extMap[bi].board == mem) { g_extMap[bi].boardSize = known; break; } }
     }
 
-    /* Step 0 (cont.): stamp per-board content id (ext exists from here). */
+    /* Step 0 (cont.): stamp per-board content id (ext exists from here).
+     * v39.90: effective path (override-aware), same as Step 0 above. */
     {
-        const char *rp = NULL;
         char rsl[MAX_PATH]; rsl[0] = '\0';
-        LoadRaceFiles();
-        if (raceIndex>=1 && raceIndex<=15 && g_raceFiles[raceIndex][0]) rp = g_raceFiles[raceIndex];
-        if (!rp || !*rp) rp = g_levelData[raceIndex].meshPath;
-        if (!rp || !*rp) rp = g_meshPaths[raceIndex];
-        if (rp && *rp) {
-            ResolveRacePath(rsl, rp);
+        if (Gm_ResolveEffectiveRacePath(raceIndex, rsl, sizeof(rsl)))
             g_loadingContentId = ContentIdFromPath(rsl);
-        } else g_loadingContentId = 0;
+        else g_loadingContentId = 0;
         *(int *)((char *)ext + UNI_CONTENT_FILE) = g_loadingContentId;
         { char cd[160]; wsprintfA(cd, "ContentId=%d path='%s' mem=0x%08X slot=%d", g_loadingContentId, rsl, (DWORD)mem, raceIndex); DebugLog(cd); }
         /* Native-ctor fast path flag: native-built boards exist (objects/slots).
@@ -203,8 +213,8 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     DebugLog("Vtable set");
 
     /* Step 3: Set board name and race title (slot table, all contents). */
-    *(char **)((char *)mem + UNI_BOARD_NAME) = ld->boardName;
-    *(char **)((char *)mem + UNI_RACE_TITLE) = ld->raceTitle;
+    *(char **)((char *)mem + UNI_BOARD_NAME) = ild->boardName;
+    *(char **)((char *)mem + UNI_RACE_TITLE) = ild->raceTitle;
     DebugLog("Names set");
 
     /* Step 4: Set +0x870 from app+0x1DC (proven source; all working runs). */
@@ -214,19 +224,19 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     /* Step 5: Write per-level color directly to board+0x1508 */
     /* Original game uses Vec3_Init+Matrix_Identity, but we write directly
        to avoid calling convention issues. Board+0x1508 is a 4-float RGBA. */
-    *(float *)((char *)mem + UNI_COLOR_R) = ld->color[0];
-    *(float *)((char *)mem + UNI_COLOR_G) = ld->color[1];
-    *(float *)((char *)mem + UNI_COLOR_B) = ld->color[2];
+    *(float *)((char *)mem + UNI_COLOR_R) = ild->color[0];
+    *(float *)((char *)mem + UNI_COLOR_G) = ild->color[1];
+    *(float *)((char *)mem + UNI_COLOR_B) = ild->color[2];
     *(float *)((char *)mem + UNI_COLOR_A) = 1.0f;  /* alpha */
     DebugLog("Color set");
 
     /* Step 6: LoadRaceData(mem, raceName) */
     DebugLog("Calling LoadRaceData...");
-    if (g_LoadRaceData) g_LoadRaceData(mem, ld->raceData);
+    if (g_LoadRaceData) g_LoadRaceData(mem, ild->raceData);
     DebugLog("LoadRaceData done");
 
     /* Step 7: Set music name */
-    *(char **)((char *)mem + UNI_MUSIC_NAME) = ld->musicName;
+    *(char **)((char *)mem + UNI_MUSIC_NAME) = ild->musicName;
     DebugLog("Music set");
 
     /* Step 7b: Per-level master UI (LevelFeatures.txt in level folder).
@@ -279,6 +289,77 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
      * went into the void and every 0x2578 scan (tippers, native pump) found
      * nothing. Same class as the 0x5C64/0x436C/0x4378 missing inits. */
     if (g_AthenaListInit) g_AthenaListInit((void *)((char *)mem + 0x2578), 0);
+
+    /* Particle list board+0x3B00: native Board_ctor (0x419030) inits the
+     * wrapper at +0x3AFC via 0x46B840, whose inner list is exactly +0x3B00
+     * (AthenaList_Init zeroes count/items and stamps vtable 0x4D875C).
+     * Universal boards skip that ctor, so +0x3B00 held malloc garbage;
+     * the E:LAUNCH particle burst (0x412B30+) appended into it and the
+     * next particle walk dereferenced garbage -> ntdll AV on cannon entry.
+     * Init unconditionally, same class as +0x2578 above. */
+    if (g_AthenaListInit) g_AthenaListInit((void *)((char *)mem + 0x3B00), 0);
+
+    /* Flag list board+0x2160: native Board_ctor inits it (0x41911B, same
+     * sequence as +0x2578). Universal boards skip that ctor, so the list
+     * held realloc garbage: Pennant_LazyInit appends went to a garbage
+     * sublist (+0x414 != 0 took the 4532E0 merge path with a wild array),
+     * corrupting the heap; the first base render then walked freed/garbage
+     * PREALLOC entries into FlagRender -> mesh registry descent -> crash
+     * 74C2B on first frame (Megamix). Init unconditionally, same class. */
+    if (g_AthenaListInit) g_AthenaListInit((void *)((char *)mem + 0x2160), 0);
+
+    /* Ball list board+0x29D4: Board_ctor inits it (0x419143, same
+     * sequence as +0x2578/+0x2160), and g_BoardCtor DID run above -- but
+     * NOTE: so did the re-inits for +0x2578/+0x3B00/+0x2160, i.e. the ctor
+     * list was clobbered later (Setup/load path) and had to be re-inited.
+     * +0x29D4 was the one long list never re-inited: it stayed garbage,
+     * so the spawn-append (453780, fault at +3: mov 0x414(%esi)) faulted
+     * the first time the spawner fired (Megamix [odd] ODDARM -> PIPE -> crash
+     * 0001:00052783, Update). Re-init unconditionally, same class. */
+    if (g_AthenaListInit) g_AthenaListInit((void *)((char *)mem + UNI_BALL_LIST), 0);
+    { char bl2[128]; void Gm_LogSkip(const char *l2); wsprintfA(bl2, "BALLLIST init board=0x%08X vt=0x%08X cnt=%d", (DWORD)mem, *(DWORD*)((char*)mem + UNI_BALL_LIST), *(int*)((char*)mem + UNI_BALL_LIST + 4)); Gm_LogSkip(bl2); }
+
+    /* Master pop list board+0x5428: native Master create inits it
+     * (BONKCYLINDER path). Universal boards without BONKCYLINDER S1s
+     * (Dizzy mashup: POPCYLINDER sky-path only) never init it, so the
+     * slot34 delegate's BONKBASH walk (0x412F80) iterated malloc
+     * garbage and faulted on the first pop entry (crash 0001:0001203D
+     * on hammer death). Init unconditionally, same class as above;
+     * the BONKCYLINDER create re-inits is harmless (empty at create). */
+    if (g_AthenaListInit && BoardHasOffset(mem, 0x5428, 4)) g_AthenaListInit((void *)((char *)mem + 0x5428), 0);
+
+    /* BBRIDGE halves board+0x5418/0x541C: Master create stores the half
+     * objects there (0x412451), and the Master slot-34 delegate (0x412F80)
+     * derefs both UNGUARDED on BONKPOPUP. Universal boards never zero
+     * them (the Step 1b memset is a no-op and Board_ctor doesn't touch
+     * them), so on bonk-only boards they hold realloc garbage — runs
+     * 1-2 read 0 by luck, run 3 read 0xC3363931/0xBF0B6BE2 and faulted in
+     * the lifter loop's near-ball distance check (crash 0001:00039355,
+     * Draw, on level restart). Zero them here; the BBRIDGE create
+     * re-fills them via its native mirrors (gm_05). Same class as the
+     * list inits above. */
+    if (BoardHasOffset(mem, 0x5418, 8)) {
+        *(DWORD *)((char *)mem + 0x5418) = 0;
+        *(DWORD *)((char *)mem + 0x541C) = 0;
+    }
+
+    /* Chrome-ball refusal-gate statics board+0x87C/+0x880/+0x884: the
+     * native OddBoard_update (0x451DF0) reads them; Board_ctor zeroes
+     * +0x87C/+0x880 and inits +0x884 (0x458E60). Re-assert the same
+     * values here (defensive; the 52783 fault was the +0x29D4 append
+     * above, not these). Do NOT AthenaListInit +0x884: it is a 16-byte
+     * timer object, and AthenaListInit stomps 0x418 bytes over it. */
+    *(int *)((char *)mem + 0x87C) = 0;
+    *(float *)((char *)mem + 0x880) = 0.0f;
+    /* +0x884 timer object (ctor 0x458E60: vtbl 0x4D8E74, flag byte
+     * +4 = 0, limit +8 = 0x64, count +0xC = 0). Match native exactly. */
+    {
+        void *t = (char *)mem + 0x884;
+        *(DWORD *)t = g_moduleBase + 0xD8E74;
+        *(BYTE *)((char *)t + 4) = 0;
+        *(DWORD *)((char *)t + 8) = 0x64;
+        *(DWORD *)((char *)t + 0xC) = 0;
+    }
 
     /* 9a-extra REMOVED (generic path): the board+0x436C Up list fed only the
      * native Up RaceState, which never runs (universal handlers own the
@@ -339,6 +420,11 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
                 int channel = g_SoundGetNextChannel((void *)soundDevice);
                 if (ld->soundChannelOffset >= 0x6500) *(int *)((char *)ext + ld->soundChannelOffset) = channel;
                 else *(int *)((char *)mem + ld->soundChannelOffset) = channel;
+                /* Dizzy wheel-creak reader (gm_03) reads board+0x4BDC on ANY
+                 * board with a waterwheel; mirror the grabbed channel there
+                 * too so custom loads (ld!=Dizzy row) still have a valid
+                 * channel instead of stale slot garbage. */
+                if (channel && BoardHasOffset(mem, 0x4BDC, 4)) *(int *)((char *)mem + 0x4BDC) = channel;
                 if (channel && g_SceneRenderIfVisible)
                     g_SceneRenderIfVisible(channel, 0.0f);
             }

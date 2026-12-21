@@ -143,6 +143,22 @@ static void Vac_BuildTubes(void *board, void *ext) {
             inPos[idx][0], inPos[idx][1], inPos[idx][2],
             outP[0], outP[1], outP[2], vecP[0], vecP[1], vecP[2]);
         if (!face) continue;
+        /* Ctor zeroes only +0x2C (capture) — state +0x30 / timer +0x34 are
+         * malloc garbage on a dirty heap (native fresh-page luck = 0).
+         * Garbage state exits the update before seek ever runs. Zero to
+         * fresh-heap semantics (seek=0). */
+        *(DWORD *)((char *)face + 0x30) = 0;
+        *(DWORD *)((char *)face + 0x34) = 0;
+        { char vd[384];
+          wsprintfA(vd, "VACFACE idx=%d face=0x%08X vt=0x%08X board4=0x%08X IN=(%d,%d,%d) P14=(%d,%d,%d) DIR=(%d,%d,%d) DIRbits=%08X,%08X,%08X st30=%d cap2C=0x%08X OUTin=(%d,%d,%d) VECin=(%d,%d,%d)",
+            idx, (DWORD)face, *(DWORD *)face, *(DWORD *)((char *)face + 4),
+            (int)*(float *)((char *)face + 8), (int)*(float *)((char *)face + 0xC), (int)*(float *)((char *)face + 0x10),
+            (int)*(float *)((char *)face + 0x14), (int)*(float *)((char *)face + 0x18), (int)*(float *)((char *)face + 0x1C),
+            (int)*(float *)((char *)face + 0x20), (int)*(float *)((char *)face + 0x24), (int)*(float *)((char *)face + 0x28),
+            *(DWORD *)((char *)face + 0x20), *(DWORD *)((char *)face + 0x24), *(DWORD *)((char *)face + 0x28),
+            *(int *)((char *)face + 0x30), *(DWORD *)((char *)face + 0x2C),
+            (int)outP[0],(int)outP[1],(int)outP[2], (int)vecP[0],(int)vecP[1],(int)vecP[2]);
+          Gm_LogCreated(vd); }
         {
             int vc = *(int *)((char *)ext + UNI_VAC_COUNT);
             if (vc >= 0 && vc < 8) {
@@ -176,10 +192,25 @@ static void Magnifier_Build(void *board, void *ext) {
     if (!board || !ext || !g_operatorNew || !g_MagnifierCtor) return;
     meshWorld = *(DWORD *)((char *)board + BOARD_MESHWORLD);
     if (!meshWorld) return;
-    if (!FindS1Position((void *)meshWorld, "MAGNIFYER", p)) return;
+    if (!FindS1Position((void *)meshWorld, "MAGNIFYER", p)) {
+        /* v39.92: clear stale mirror from a previous race on this reused
+         * board block (Sky obj haunted later races: static ghost in
+         * Impossible). Ext slot is fresh-zeroed; board mirror is not. */
+        if (BoardHasOffset(board, 0x47AC, 4)) *(DWORD *)((char *)board + 0x47AC) = 0;
+        return;
+    }
     app = *(DWORD *)((char *)board + BOARD_APP_PTR);
     if (!app || IsBadReadPtr((void *)app, 0x240)) return;
-    if (*(int *)(app + APP_DIFFICULTY) == 0) return;
+    /* NOTE: no difficulty gate here. Native Sky loader gates on
+     * App+0x23C != 0, but under HB+ that field reads 0 on the universal
+     * path at postscan time (gated-out build = no magnifier object =
+     * nothing to draw). Native Sky render (0x4110AD) ALSO gates on the
+     * same field, and the mod's render replica does too -- so on stock
+     * Sky the field must be nonzero at render time; if the replica's
+     * check passes there, the object must exist when it does. Building
+     * unconditionally is safe: the render gate still decides drawing,
+     * and collision/update readers null-check the ext slot. */
+    (void)app;
     mem = (DWORD)g_operatorNew(0x444);
     if (!mem) return;
     obj = (DWORD)g_MagnifierCtor((void *)mem, board, p[0], p[1], p[2]);
@@ -244,6 +275,10 @@ static void UniversalPostSetup(void *board) {
             if (*(int *)((char *)dest + 4) > 0) maxSlot = num;
         }
         *(int *)((char *)ext + UNI_BUMPER_COUNT) = maxSlot;
+        { char bc[224]; unsigned bm = 0; int bi2;
+          for (bi2 = 0; bi2 < 32; bi2++) { void *sp2 = BumperSlotPtr(ext, bi2);
+            if (sp2 && !IsBadReadPtr(sp2, 8) && *(int *)((char *)sp2 + 4) > 0) bm |= (1u << bi2); }
+          wsprintfA(bc, "BUMPERCOLL flag=%d count=%d foundMask=0x%08X", hasBumper, maxSlot, bm); Gm_LogSkip(bc); }
     }
 
     /* Odd BadBall spawn table (native Odd scene loader, Ghidra-verified
@@ -295,15 +330,7 @@ static void UniversalPostSetup(void *board) {
      * covers both panes unconditionally; identical values when create
      * already filled them. */
     { DWORD fillMW = *(DWORD *)((char *)board + BOARD_MESHWORLD);
-      FillGlassSmasherDat(board, ext, (void *)fillMW);
-      { void Gm_LogSkip(const char *line); static int gfillB = 0;
-        if (gfillB != (int)board) { gfillB = (int)board;
-            char gf[128];
-            wsprintfA(gf, "[glass] fill p1=%d,%d,%d p2=%d,%d,%d\r\n",
-                (int)*(float *)((char *)board + 0x436C), (int)*(float *)((char *)board + 0x4370),
-                (int)*(float *)((char *)board + 0x4374), (int)*(float *)((char *)board + 0x4378),
-                (int)*(float *)((char *)board + 0x437C), (int)*(float *)((char *)board + 0x4380));
-            Gm_LogSkip(gf); } } }
+      FillGlassSmasherDat(board, ext, (void *)fillMW); }
     /* Sky loader-tail replica (native 0x410900, content-13 only): hooks only
      * (cloudscape lookup disabled 2026-11-16 — 0x4605E0 convention crashed
      * postscan, aborting Sky load). Magnifier NOT replicated here
@@ -406,16 +433,14 @@ static void SkySceneTails(void *board, void *ext) {
      * 0x436C is shared (glass pane positions, wobbly meshes), and never
      * stomp a board that uses it — glass takes precedence, native would
      * collide there too. */
-    if (g_skyPillarCount > 0 && BoardHasOffset(board, 0x436C, 4) &&
-        !(*(BYTE *)((char *)ext + COLL_FLAG_GLASS))) {
-        DWORD curM = *(DWORD *)((char *)board + 0x436C);
-        if (!curM || IsBadReadPtr((void *)curM, 8)) {
-            void *pnd = S1EnsureMeshNode(board, ext, REND_SKY_MESH, "meshes\\skypillar");
-            if (pnd) {
-                *(DWORD *)((char *)board + 0x436C) = (DWORD)pnd;
-                { char ml[96]; wsprintfA(ml, "SKY-PILLARS mesh=0x%X", (unsigned)pnd); Gm_LogSkip(ml); }
-            }
-        }
+    /* SEPARATED (Megamix): pillar mesh lives ONLY in ext REND_SKY_MESH.
+     * board+0x436C stays glass/native territory (native Glass delegate
+     * reads pane floats there; native Sky render is never called on
+     * universal boards -- pillar render is the ext replica in gm_04).
+     * No board write, no collision. */
+    if (g_skyPillarCount > 0) {
+        void *pnd = S1EnsureMeshNode(board, ext, REND_SKY_MESH, "meshes\\skypillar");
+        if (pnd) { char ml[96]; wsprintfA(ml, "SKY-PILLARS mesh=0x%X (ext-only)", (unsigned)pnd); Gm_LogSkip(ml); }
     }
     /* CLOUDSCAPE mesh ref (native 0x4109FE-0x410A2C). Re-enabled 2026-11-21
      * with exact native shape (the 2026-11-16 crash was MinGW __thiscall
@@ -446,7 +471,8 @@ static void SkySceneTails(void *board, void *ext) {
             *(float *)((char *)ext + UNI_SKY_CLOUD_Z) = cp[2];
             *(float *)((char *)board + 0x4378) = cp[0];
             *(float *)((char *)board + 0x437C) = cp[1];
-            *(float *)((char *)board + 0x4380) = cp[2];
+            /* Mashup guard: +4380 is the Expert spinner list header when armed. */
+            if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) *(float *)((char *)board + 0x4380) = cp[2];
             { char cpl[128];
               wsprintfA(cpl, "SKY-CLOUDPOS filled x=%d y=%d z=%d",
                 (int)cp[0], (int)cp[1], (int)cp[2]);
@@ -697,7 +723,10 @@ static void ScanS1AndAutoEnable(void *board, void *ext, void *meshWorld) {
         if (my_strnicmp(name, "WOBBLY", 6)==0 || my_strnicmp(name, "WAVY", 4)==0) {
             // Wobbly family — no feat flag but S1 presence proves level intent
         }
-        if (my_strnicmp(name, "POPCYLINDER", 11)==0 || my_strnicmp(name, "BONKCYLINDER", 12)==0 || my_strnicmp(name, "POPDOOR", 7)==0 || my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
+        /* Sky activator feat: POPCYLINDER/POPDOOR/CLOUDSCAPE presence only.
+         * BONKCYLINDER is the Master class — never armed here (name decides,
+         * never race). */
+        if (my_strnicmp(name, "POPCYLINDER", 11)==0 || my_strnicmp(name, "POPDOOR", 7)==0 || my_strnicmp(name, "CLOUDSCAPE", 10)==0) {
             OrBoardFeat(board, FEAT_SKY_POPCYL);
         }
         if (my_strnicmp(name, "BONK", 4)==0 || my_strnicmp(name, "FAN", 3)==0 || my_strnicmp(name, "SAWBLADE", 8)==0 || my_strnicmp(name, "BELL", 4)==0 || my_strnicmp(name, "JUDGE", 5)==0 || my_strnicmp(name, "SPINNER", 7)==0 || my_strnicmp(name, "LOOPER", 6)==0 || my_strnicmp(name, "GEAR", 4)==0 || my_strnicmp(name, "PENDULUM", 8)==0 || my_strnicmp(name, "ROTATOR", 7)==0) {
@@ -744,9 +773,19 @@ static void ScanS1AndAutoEnable(void *board, void *ext, void *meshWorld) {
 static int IsCollNameChar(char c) {
     return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c==':'||c=='-'||c=='('||c==')';
 }
+extern int Gm_ResolveModPath(const char *inPath, char *outPath, int outSize);
 static void ScanFileForCollisions(void *board, void *ext, const char *filePath) {
     if (!board || !ext || !filePath || !filePath[0]) return;
-    HANDLE h = CreateFileA(filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* Folder-first resolution (same order as loader hook): sub-mesh
+     * collision scans must find Levels\<Race>\<file> copies, else
+     * flags (CATAPULTBOTTOM etc.) never arm when flat file is absent. */
+    char resPath[MAX_PATH];
+    const char *openPath = filePath;
+    if (Gm_ResolveModPath(filePath, resPath, sizeof(resPath))) openPath = resPath;
+    HANDLE h = CreateFileA(openPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h==INVALID_HANDLE_VALUE && openPath != filePath) {
+        h = CreateFileA(filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     if (h==INVALID_HANDLE_VALUE) return;
     DWORD fsize = GetFileSize(h, NULL);
     if (fsize==0 || fsize==(DWORD)-1 || fsize>0x500000) { CloseHandle(h); return; }
@@ -916,6 +955,65 @@ static void ParseAlertSaw3Presence(void *board, void *ext, const char *meshPath)
         }
     }
 }
+/* Ball-reflect arm (native Glass slot18 tail 0x417721 replica).
+ * After its Setup call (vtable+0x80), native GlassBoard walks the ball
+ * list at board+0x29D4 and sets ball+0x280=1 on every ball. Ball render
+ * (0x402CAE/0x402D7A) then enables the ball-reflect RS(57) pass. The
+ * universal ctor never runs that tail, so universal balls keep the
+ * Ball_ctor default 0 and never reflect (proven live: vanilla balls
+ * +0x280=1, HB+ balls +0x280=0, gates fire with 0 in HB+).
+ * Gate: ALWAYS (v39.38). The flag only opens the stencil window; the
+ * quad is LESS-gated by material marks, so on levels with no
+ * reflective-marked materials it can never show. N:GLASS gating was
+ * wrong: levels with reflective materials but no N:GLASS (Dizzy
+ * swirl disc, tagged reflect=1 in Level3-Swirl) never reflected.
+ * No race/slot/content checks. Mirrors the native list walk exactly:
+ * AthenaList at board+0x29D4, count at +4, array ptr at +0x40C.
+ * Idempotent; also called from UniversalRenderImpl's glass delegate
+ * so balls spawned after load (respawn/bad balls) are armed too. */
+static void GlassBallReflectArm(void *board, void *ext) {
+    BYTE *list;
+    DWORD count, arr;
+    DWORD i;
+    (void)ext;
+    if (!board) return;
+    if (!BoardHasOffset(board, UNI_BALL_LIST, 4)) return;
+    list = (BYTE *)board + UNI_BALL_LIST;
+    if (IsBadReadPtr(list, 0x410)) return;
+    count = *(DWORD *)(list + 4);
+    arr = *(DWORD *)(list + 0x40C);
+    if (!arr || IsBadReadPtr((void *)arr, 4)) return;
+    if (count > 64) count = 64; /* native boards carry 1-2 balls; cap guards corrupt lists */
+    for (i = 0; i < count; i++) {
+        DWORD ball = *(DWORD *)(arr + i * 4);
+        if (!ball || IsBadReadPtr((void *)ball, BALL_GLASS_REFLECT_OFS + 1)) continue;
+        /* Identity check: native tail arms the BALL LIST (objects whose
+         * vtable is a ball class: vt[4]=402C10). On mashup boards the
+         * +0x29D4 list can hold non-ball objects (spinner repair seeds,
+         * badball spawns) whose +0x280 byte is a live field of another
+         * class — arming those flips their reflective draw path
+         * (scene-draw item+0x861 gate reads +0x280-adjacent state via
+         * the shared vtable[4] draw). Require ball identity + diag. */
+        { DWORD bvt = *(DWORD *)ball;
+          /* Identity = ball draw fn at vtable slot 7 (0x402C10 in all
+           * ball classes incl. BadBall 4CF314/4CF3A0 — logged live:
+           * player ball vt 4CF314, badballs 4CF3A0; earlier exact-vt
+           * list missed them and armed nothing). */
+          int isBall = (bvt && !IsBadReadPtr((void *)(bvt + 0x1C), 4) && *(DWORD *)(bvt + 0x1C) == g_moduleBase + 0x2C10);
+          { static void *abBoard = NULL; static unsigned abMask = 0;
+            if (abBoard != board) { abBoard = board; abMask = 0; }
+            if (!(abMask & (1u << (i & 31)))) { abMask |= (1u << (i & 31));
+              char ab[256];
+              wsprintfA(ab, "BALLARM i=%d ball=0x%08X vt=0x%08X isBall=%d b280pre=%d b324=%d b2FCbits=0x%08X b280post=%d",
+                (int)i, ball, bvt, isBall, (int)*(BYTE *)(ball + BALL_GLASS_REFLECT_OFS),
+                (int)*(BYTE *)(ball + 0x324), *(DWORD *)(ball + 0x2FC),
+                isBall ? 1 : (int)*(BYTE *)(ball + BALL_GLASS_REFLECT_OFS));
+              Gm_LogSkip(ab); } }
+          if (!isBall) continue;
+        }
+        *(BYTE *)((char *)(DWORD)ball + BALL_GLASS_REFLECT_OFS) = 1;
+    }
+}
 /* Glass smasher DAT floats (native create 0x40AD80 replica at load).
  * Native S1 create for SMASHER1/2 copies the S1 DAT pos to board+0x436C
  * (+0x4378) and zeroes +0x4384/+0x438C (-90.0f/+0x4388 for smasher2) — the
@@ -928,14 +1026,9 @@ static void ParseAlertSaw3Presence(void *board, void *ext, const char *meshPath)
 static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld) {
     float p[3];
     if (!board || !ext || !meshWorld) return;
+    /* SEPARATED: ext-only fill. gm_04 refills native pane slots right
+     * before the 0x417C00 delegate (only place native reads them). */
     if (FindS1Position(meshWorld, "SMASHER1", p)) {
-        if (BoardHasOffset(board, 0x436C, 16)) {
-            *(float *)((char *)board + 0x436C) = p[0];
-            *(float *)((char *)board + 0x4370) = p[1];
-            *(float *)((char *)board + 0x4374) = p[2];
-            *(DWORD *)((char *)board + 0x4384) = 0;
-        }
-        if (BoardHasOffset(board, 0x438C, 1)) *(BYTE *)((char *)board + 0x438C) = 0;
         if (ExtHasOffset(ext, REND_GLASS_S1_X, 12)) {
             *(float *)((char *)ext + REND_GLASS_S1_X) = p[0];
             *(float *)((char *)ext + REND_GLASS_S1_Y) = p[1];
@@ -947,13 +1040,6 @@ static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld) {
             *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
     }
     if (FindS1Position(meshWorld, "SMASHER2", p)) {
-        if (BoardHasOffset(board, 0x4378, 16)) {
-            *(float *)((char *)board + 0x4378) = p[0];
-            *(float *)((char *)board + 0x437C) = p[1];
-            *(float *)((char *)board + 0x4380) = p[2];
-            *(float *)((char *)board + 0x4388) = -90.0f;
-        }
-        if (BoardHasOffset(board, 0x438D, 1)) *(BYTE *)((char *)board + 0x438D) = 0;
         if (ExtHasOffset(ext, REND_GLASS_S2_X, 12)) {
             *(float *)((char *)ext + REND_GLASS_S2_X) = p[0];
             *(float *)((char *)ext + REND_GLASS_S2_Y) = p[1];
