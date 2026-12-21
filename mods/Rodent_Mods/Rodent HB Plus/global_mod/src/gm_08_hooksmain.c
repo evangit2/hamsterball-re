@@ -683,7 +683,7 @@ static void InstallCatapultFlingHook(void) {
      * on mismatch (native fallback: +0x1100 profile still set at create). */
     if (orig[-1] != 0x50 || orig[0] != 0xE8 || orig[1] != 0xA2 || orig[2] != 0xA8 ||
         orig[3] != 0xFC || orig[4] != 0xFF) {
-        DebugLog("CATFLING hook skipped (bytes mismatch)");
+        DebugLog("CATFLING hook skipped (bytes mismatch)"); Gm_LogSkip("CATFLING hook skipped (bytes mismatch)");
         return;
     }
     g_catFlingTramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -1019,7 +1019,7 @@ static void InstallFileFallbackHook(void) {
             }
         }
     }
-    if (!g_origCreateFileA) DebugLog("InstallFileFallbackHook: CreateFileA not found in IAT");
+    if (!g_origCreateFileA) { DebugLog("InstallFileFallbackHook: CreateFileA not found in IAT"); Gm_LogSkip("InstallFileFallbackHook: CreateFileA not found in IAT"); }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1027,11 +1027,12 @@ static void InstallFileFallbackHook(void) {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 void DebugLog(const char *msg) {
-    /* LOGGING DISABLED 2026-11-02 (user: per-frame file I/O on the game
-     * thread lagged loads and dropped Dizzy to ~2fps; 600 identical swirl
-     * lines per session). All call sites stay; re-enable by deleting the
-     * next line when diagnostics are needed. */
-    (void)msg; return;
+    /* Public-build policy: DebugLog lines NEVER reach the public log
+     * (the 2026-11-02 per-frame I/O lag). Failures that matter are
+     * promoted at their call sites to Gm_LogSkip/Gm_LogCreated (see
+     * Gm_LogKeep in the shell). In a verbose build (--verbose) this
+     * falls through to the lfdebug.log writer below. */
+    if (!GM_LOG_VERBOSE) { (void)msg; return; }
     /* Keep-one-handle: open once per process (append), flush per line.
      * (Per-line open/write/close lost the tail whenever an external
      * scanner/viewer briefly locked the file mid-run - fix 2026-11-02.)
@@ -1087,15 +1088,18 @@ void DebugLog(const char *msg) {
 }
 
 /* Sky-targeted diag: RETIRED 2026-11-26 (user asked to drop unneeded logs).
- * No-op stub so old call sites still compile. */
+ * No-op stub in the public build; verbose builds route to DebugLog. */
 void SkyDiag(const char *msg) {
-    (void)msg;
+    if (GM_LOG_VERBOSE) DebugLog(msg);
+    else (void)msg;
 }
 
 /* Temporary Impossible gear-spawn diag: RETIRED 2026-11-25 (user asked to
- * drop unneeded logs). No-op stub so old call sites still compile. */
+ * drop unneeded logs). No-op stub in the public build; verbose builds
+ * route to DebugLog. */
 void ImpDiag(const char *msg) {
-    (void)msg;
+    if (GM_LOG_VERBOSE) DebugLog(msg);
+    else (void)msg;
 }
 
 /* Forward declaration for auto-test (unused, kept for future testing) */

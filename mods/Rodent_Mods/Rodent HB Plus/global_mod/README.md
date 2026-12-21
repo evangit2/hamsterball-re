@@ -23,10 +23,16 @@ included by `global_mod_shell.c`); HB+-only adaptations are marked
   sets a one-shot revive latch (consumed before the engine eats the
   death), so gravity levels keep their axis gating.
 - No float logging anywhere (wsprintfA rule); math via x87 (no libm).
-- Log: one file, `global_mod.log` in the game dir — INIT + `[cat]`/
-  `[tower]`/`[odd]`/`[toob]`/... per-touch lines (shell `wlog`) plus
-  `[created] ...` lines (census, creates, skips) from the chapters.
-  Truncated fresh on every launch, so it never bloats across sessions.
+- Log: one file, `global_mod.log` in the game dir, truncated fresh on
+  every launch so it never bloats across sessions. Public builds
+  (`GM_LOG_VERBOSE=0`, default — `./build.sh`) keep only bug/crash
+  lines: banner, per-load `LEVEL`/`SUMMARY` headers, `SPAWN-FAIL` /
+  `SKIP` / `REJECTED` lines, resolve misses (`via=-1`/`via=4`), first-
+  seen touches, lifecycle epochs, plus a `**CRASH**` block (fault EIP
+  + module offset, fault address, registers, exe-range stack return
+  addresses) appended by a vectored handler that then continues search
+  so the game's own crash dialog still shows. `./build.sh --verbose`
+  restores the full firehose (including `lfdebug.log`).
 
 ## Rewired (report-driven)
 Tower: CATAPULTBOTTOM, OPENSESAME, TRAPDOOR, BITE, MACETRIGGER, MACE.
@@ -76,4 +82,5 @@ Log: global_mod.log (game dir).
 
 ## Build
 ./build.sh (chapters as C in one TU + C shell + nocrt; MinGW 17-entry
-vtable, canonical v3 header). See gm_hbplus.h for the compat policy.
+vtable, canonical v3 header). `./build.sh --verbose` for the debug
+firehose log. See gm_hbplus.h for the compat policy.

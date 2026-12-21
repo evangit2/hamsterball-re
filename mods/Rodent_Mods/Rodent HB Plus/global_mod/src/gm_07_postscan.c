@@ -1,4 +1,5 @@
 /* Chapter 7 - UniversalPostSetup + S1/collision scans (LevelFeatures.c lines 5675-6104) */
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
 /* ═══════════════════════════════════════════════════════════════════════════
  * Universal Post-Setup — config-driven feature initialization
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -496,7 +497,7 @@ static void AddS1CollisionToExt(void *board, void *ext, const char *name) {
     if (name[1]!=':') return;
     // dedup
     int count = *(int*)((char*)ext + OFF_COLLISION_COUNT);
-    if (count <0 || count >= MAX_S1_COLLISIONS) { if (count>=MAX_S1_COLLISIONS) DebugLog("AddS1Collision: overflow, dropping"); return; }
+    if (count <0 || count >= MAX_S1_COLLISIONS) { if (count>=MAX_S1_COLLISIONS) { DebugLog("AddS1Collision: overflow, dropping"); { char of[160]; wsprintfA(of, "SPAWN-FAIL AddS1Collision overflow dropping '%s'", name ? name : "?"); Gm_LogSkip(of); } } return; }
     char *base = (char*)ext + OFF_COLLISION_NAMES;
     for (int i=0;i<count;i++) if (my_stricmp(base + i*S1_COLLISION_NAME_LEN, name)==0) return;
     my_strncpy(base + count*S1_COLLISION_NAME_LEN, name, S1_COLLISION_NAME_LEN);

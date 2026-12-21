@@ -243,7 +243,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         int meshOff = UNI_TIPPER_MESH;
         int renderOff = UNI_TIPPER_RENDER;
         int meshVal = *(int*)((char*)ext + meshOff);
-        if (!meshVal) { DebugLog("TIPPER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("TIPPER: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "TIPPER", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         {
             char dbg[256];
             wsprintfA(dbg, "TIPPER: meshOff=0x%X meshVal=0x%X renderOff=0x%X renderVal=0x%X level=%d rot=%d,%d,%d",
@@ -389,7 +389,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         if (difficulty == 0) { *(int*)out1 = 0; *(int*)out2 = 0; return; }
         int meshOff = UNI_GLUEBIE_MESH;
         int meshVal = *(int*)((char*)ext + meshOff);
-        if (!meshVal) { DebugLog("GLUEBIE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("GLUEBIE: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "GLUEBIE", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Mirror into the native mesh slot (native Dizzy ctor +0x4374;
          * native create reads it as the Gluebie_ctor mesh arg). */
         if (BoardHasOffset(board, 0x4374, 4)) {
@@ -463,7 +463,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
          * mod; a NULL mirror would clobber the native slot). */
         if (meshVal && BoardHasOffset(board, 0x436C, 4))
             *(int *)((char *)board + 0x436C) = meshVal;
-        if (!meshVal) { DebugLog("CATAPULT: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("CATAPULT: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "CATAPULT", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1108);
         if (mem) {
             obj = g_CatapultCtor(mem, (int)board, meshVal);
@@ -534,7 +534,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             if (meshVal && BoardHasOffset(board, 0x4378, 4))
                 *(int *)((char *)board + 0x4378) = meshVal;
         }
-        if (!meshVal) { DebugLog("MACE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("MACE: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "MACE", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* YellowLink chain mesh (native Tower ctor +0x4374, MeshNode 0x18).
          * Set whenever MACE S1s are built (presence, not content): the native
          * Tower board ctor provides it, replicated boards don't — and file-
@@ -623,7 +623,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         }
 #if 1 /* delegation off 2026-10-22, own Glass path */
         int meshVal = dExt;
-        if (!meshVal) { DebugLog("DRAWBRIDGE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("DRAWBRIDGE: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "DRAWBRIDGE", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Native passes board+0x4370 (the plain Drawbridge MeshWorld)
          * as the ctor's 3rd arg (40D987). The ctor (4384A0) copies its
          * +0x480/+0x8/+0x430 into the bridge wrapper and builds the beam
@@ -701,7 +701,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         if (extMesh && BoardHasOffset(board, 0x437C, 4))
             *(int *)((char *)board + 0x437C) = extMesh;
         int mesh = extMesh;
-        if (!mesh) { DebugLog("WINDMILL: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!mesh) { DebugLog("WINDMILL: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "WINDMILL", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x10D0);
         if (mem) {
             void *render = g_LevelRenderCtor(mem, (void*)mesh);
@@ -1235,7 +1235,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         S1EnsureMeshWorld(board, ext, UNI_LIFTER_MESH, "Levels\\LevelUp-Lifter");
         long num = (name[6] == 0) ? 150 : atol(name + 6);
         int meshVal = *(int*)((char*)ext + UNI_LIFTER_MESH);
-        if (!meshVal) { DebugLog("LIFTER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("LIFTER: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "LIFTER", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Mirror into the native mesh slot (native Up ctor +0x4784). Native
          * Up create reads this slot as the Lifter_ctor mesh arg. */
         if (BoardHasOffset(board, 0x4784, 4)) {
@@ -1272,7 +1272,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "SPINNY", 6) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_SPINNY_MESH, "Levels\\Level8-Spinny");
         int meshVal = *(int*)((char*)ext + UNI_SPINNY_MESH);
-        if (!meshVal) { DebugLog("SPINNY: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("SPINNY: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "SPINNY", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1508);
         if (mem) {
             obj = g_RotatorImpossibleCtor(mem, (int)board, x, y, z, meshVal);
@@ -1292,7 +1292,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         int pathObj = meshWorld ? g_LevelFindObjectByName(meshWorld, "SAWPATH") : 0;
         S1EnsureMeshWorld(board, ext, UNI_SAW_MESH, "Levels\\Level8-Saw");
         int meshVal = *(int*)((char*)ext + UNI_SAW_MESH);
-        if (!meshVal) { DebugLog("SAW: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("SAW: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "SAW", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1110);
         if (mem) {
             obj = g_SawCtor(mem, (int)board, x, y, z, meshVal, pathObj);
@@ -1315,7 +1315,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         int pathObj = meshWorld ? g_LevelFindObjectByName(meshWorld, "SMALLSAWPATH") : 0;
         S1EnsureMeshWorld(board, ext, UNI_SAW_MESH, "Levels\\Level8-Saw");
         int meshVal = *(int*)((char*)ext + UNI_SAW_MESH);
-        if (!meshVal) { DebugLog("SAW2: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("SAW2: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "SAW2", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1118);
         if (mem) {
             obj = g_Saw2Ctor(mem, (int)board, x, y, z, meshVal, pathObj);
@@ -1336,7 +1336,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "FALLOUT1", 8) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_FALLOUT_MESH, "Levels\\Level8-Fallout");
         int meshVal = *(int*)((char*)ext + UNI_FALLOUT_MESH);
-        if (!meshVal) { DebugLog("FALLOUT1: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("FALLOUT1: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "FALLOUT1", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_FalloutCtor(mem, (int)board, x, y, z, meshVal);
@@ -1362,7 +1362,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         { const char *_bdPath = (dawgNum==3) ? "Levels\\Level8-BlockDawg2" : "Levels\\Level8-BlockDawg1"; S1EnsureMeshWorld(board, ext, meshOff, _bdPath); }
         void* bExt2 = GetBoardExt(board); if (!bExt2) bExt2 = ext;
         int meshVal = bExt2 ? *(int*)((char*)bExt2 + meshOff) : *(int*)((char*)ext + meshOff);
-        if (!meshVal) { DebugLog("BLOCKDAWG: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("BLOCKDAWG: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "BLOCKDAWG", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         char pathName[] = "DAWGPATH0";
         pathName[8] = '0' + dawgNum;
         int pathObj = meshWorld ? g_LevelFindObjectByName(meshWorld, pathName) : 0;
@@ -1388,7 +1388,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         { const char *_wPath = (wNum==1) ? "Levels\\Level7-Wobbly1" : (wNum==2) ? "Levels\\Level7-Wobbly2" : (wNum==3) ? "Levels\\Level7-Wobbly3" : (wNum==4) ? "Levels\\Level7-Wobbly4" : (wNum==5) ? "Levels\\Level7-Wobbly5" : (wNum==6) ? "Levels\\Level7-Wobbly6" : "Levels\\Level7-Wobbly7"; S1EnsureMeshWorld(board, ext, meshOff, _wPath); }
         void* wExt = GetBoardExt(board); if (!wExt) wExt = ext;
         int meshVal = wExt ? *(int*)((char*)wExt + meshOff) : *(int*)((char*)ext + meshOff);
-        if (!meshVal) { DebugLog("WOBBLY: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("WOBBLY: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "WOBBLY", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1524);
         if (mem) {
             obj = g_GameLevelCtor(mem, (int)board, x, y, z, meshVal);
@@ -1439,7 +1439,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "NEONPLATFORM", 12) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_SAW2_OBJ, "Levels\\LevelDark-NeonPlatform");
         int meshVal = *(int*)((char*)ext + UNI_SAW2_OBJ);
-        if (!meshVal) { DebugLog("NEONPLATFORM: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("NEONPLATFORM: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "NEONPLATFORM", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Native ctor slot board+0x4374 feeds NeonPlatform_ctor. Mirror it. */
         if (BoardHasOffset(board, 0x4374, 4)) *(void **)((char *)board + 0x4374) = (void *)meshVal;
         void *mem = g_operatorNew(0x10EC);
@@ -1460,7 +1460,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         { const char *_dfPath = (dNum==1) ? "Levels\\LevelDark-DFloor1" : (dNum==2) ? "Levels\\LevelDark-DFloor2" : (dNum==3) ? "Levels\\LevelDark-DFloor3" : "Levels\\LevelDark-DFloor4"; S1EnsureMeshWorld(board, ext, meshOff, _dfPath); }
         void *dExt = GetBoardExt(board); if (!dExt) dExt = ext;
         int meshVal = dExt ? *(int*)((char*)dExt + meshOff) : *(int*)((char*)ext + meshOff);
-        if (!meshVal) { DebugLog("DFLOOR: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("DFLOOR: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "DFLOOR", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x1104);
         if (mem) {
             obj = g_ArenaStandsCtor(mem, (int)board, x, y, z, meshVal);
@@ -1492,7 +1492,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "TRODE", 5) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_TRODE_MESH, "Levels\\LevelDark-Trode");
         int meshVal = *(int*)((char*)ext + UNI_TRODE_MESH);
-        if (!meshVal) { DebugLog("TRODE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("TRODE: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "TRODE", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Native ctor slot board+0x4388 feeds the Trode ctor. Mirror it. */
         if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = (void *)meshVal;
         void *mem = g_operatorNew(0x1104);
@@ -1578,7 +1578,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             { const char *_pcPath = (meshIdx==0) ? "Levels\\Level9-PopCylinder1" : "Levels\\Level9-PopCylinder2"; S1EnsureMeshWorld(board, ext, meshOff, _pcPath); }
             void* pExt = GetBoardExt(board); if (!pExt) pExt = ext;
             int meshVal = pExt ? *(int*)((char*)pExt + meshOff) : *(int*)((char*)ext + meshOff);
-            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+            if (!meshVal) { DebugLog("POPCYLINDER: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "POPCYLINDER", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
             void *mem = g_operatorNew(0x10F4);
             if (mem) {
                 /* Colour lives in the mesh file, picked per instance by
@@ -1606,7 +1606,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         float dat = *(float *)(g_moduleBase + 0xCF44C);
         S1EnsureMeshWorld(board, ext, UNI_SKY_TRAPDOOR, "Levels\\Level9-TrapDoor");
         int meshVal = *(int*)((char*)ext + UNI_SKY_TRAPDOOR);
-        if (!meshVal) { DebugLog("POPDOOR: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("POPDOOR: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "POPDOOR", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         void *mem = g_operatorNew(0x10F4);
         if (mem) {
             obj = g_RotatorCtor(mem, (int)board, x, y, z, dat - fparam, meshVal);
@@ -1624,7 +1624,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "SPEEDCYLINDER", 13) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_SPEEDCYLINDER_MESH, "Levels\\LevelUp-SpeedCylinder");
         int meshVal = *(int*)((char*)ext + UNI_SPEEDCYLINDER_MESH);
-        if (!meshVal) { DebugLog("SPEEDCYLINDER: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("SPEEDCYLINDER: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "SPEEDCYLINDER", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Mirror into the native mesh slot (native Up ctor +0x4788). */
         if (BoardHasOffset(board, 0x4788, 4)) {
             int natM = *(int *)((char *)board + 0x4788);
@@ -1650,7 +1650,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "TIMEBUTTON", 10) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_TIMEBUTTON_MESH, "Levels\\LevelUp-Button");
         int meshVal = *(int*)((char*)ext + UNI_TIMEBUTTON_MESH);
-        if (!meshVal) { DebugLog("TIMEBUTTON: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("TIMEBUTTON: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "TIMEBUTTON", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         /* Mirror into the native mesh slot (native Up ctor +0x478C). */
         if (BoardHasOffset(board, 0x478C, 4)) {
             int natM = *(int *)((char *)board + 0x478C);
@@ -1823,7 +1823,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             void* bbExt2 = GetBoardExt(board); if (!bbExt2) bbExt2 = ext;
             meshVal = bbExt2 ? *(int*)((char*)bbExt2 + meshOff) : *(int*)((char*)ext + meshOff);
         }
-        if (!meshVal) { DebugLog("BBRIDGE: mesh pointer is NULL, skipping"); *(int*)out1 = 0; *(int*)out2 = 0; return; }
+        if (!meshVal) { DebugLog("BBRIDGE: mesh pointer is NULL, skipping"); { char sf[160]; wsprintfA(sf, "SPAWN-FAIL %s s1='%s'", "BBRIDGE", name ? name : "?"); Gm_LogSkip(sf); } *(int*)out1 = 0; *(int*)out2 = 0; return; }
         { char bg[192]; wsprintfA(bg, "BBRIDGE create s1=%.16s mesh=0x%08X meshvt=0x%08X mesh480=0x%08X", name, (DWORD)meshVal,
             IsBadReadPtr((void *)meshVal, 4) ? 0 : *(DWORD *)meshVal,
             IsBadReadPtr((char *)meshVal + 0x480, 4) ? 0 : *(DWORD *)((char *)meshVal + 0x480)); Gm_LogSkip(bg); }

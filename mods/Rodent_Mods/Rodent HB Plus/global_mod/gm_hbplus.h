@@ -27,6 +27,25 @@ extern "C" {
 /* Master feature switch (frame v1 = 0, dormant). Defined in shell. */
 extern int g_gmFeaturesOn;
 
+/* ---- public log policy (compile-time switch) ----
+ * GM_LOG_VERBOSE=0 (default, public build): global_mod.log keeps only
+ * bug/crash-relevant lines — banner, per-load headers, skips/rejects,
+ * resolve misses, first-seen touches, crash block. Verbose chatter
+ * (per-touch echoes, per-frame probes, cabinet bookkeeping) is dropped
+ * at the single write choke point (Gm_LogWrite in the shell), so no
+ * call site changes. GM_LOG_VERBOSE=1 restores the full firehose for
+ * live debugging. Build a debug DLL with: ./build.sh --verbose */
+#ifndef GM_LOG_VERBOSE
+#define GM_LOG_VERBOSE 0
+#endif
+/* Shared append primitive for the shell's wlog and the chapters'
+ * Gm_LogCreated (gm_11). Defined in the shell; Gm_LogCreated (which is
+ * included by the shell) calls it so both writers share one choke point.
+ * Never gated: VEH crash lines call it directly. */
+void Gm_LogWrite(const char *msg, int len);
+/* 1 when line passes the policy in the current build. Ephemeral. */
+int Gm_LogKeep(const char *line);
+
 /* ---- exact CRT replacements (nocrt lacks these) ---- */
 char *gm_strcpy(char *dst, const char *src);
 char *gm_strcat(char *dst, const char *src);

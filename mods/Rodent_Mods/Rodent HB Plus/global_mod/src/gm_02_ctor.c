@@ -1,4 +1,5 @@
 /* Chapter 2 - UniversalBoardCtorLogic + install thunks (LevelFeatures.c lines 1662-2008) */
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
 /* ═══════════════════════════════════════════════════════════════════════════
  * Universal Board Constructor — REPLACES all 15 per-level board constructors
  *
@@ -63,10 +64,12 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     DebugLog(buf);
     if (!mem || raceIndex < 1 || raceIndex > 15) {
         DebugLog("UniversalBoardCtorLogic: invalid params, returning");
+        { char fl[160]; wsprintfA(fl, "SPAWN-FAIL UniversalBoardCtorLogic invalid params race=%d mem=0x%08X", raceIndex, (DWORD)mem); Gm_LogSkip(fl); }
         return;
     }
     if (!g_BoardCtor || !g_LoadRaceData) {
         DebugLog("UniversalBoardCtorLogic: function pointers not resolved");
+        { char fl[160]; wsprintfA(fl, "SPAWN-FAIL UniversalBoardCtorLogic fn ptrs unresolved race=%d", raceIndex); Gm_LogSkip(fl); }
         return;
     }
 
@@ -77,7 +80,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     if (!(g_sizePatchOk & (1u << (raceIndex - 1)))) {
         char fb[160];
         wsprintfA(fb, "UniversalBoardCtorLogic: size patch missing slot %d (native %dB) — native ctor fallback", raceIndex, g_nativeBoardSize[raceIndex]);
-        DebugLog(fb);
+        DebugLog(fb); Gm_LogSkip(fb);
         ((NativeBoardCtor_t)(g_moduleBase + g_nativeLevelCtors[raceIndex]))(mem, app);
         return;
     }
@@ -136,6 +139,7 @@ void __cdecl UniversalBoardCtorLogic(void *mem, int app) {
     void *ext = EnsureBoardExt(mem);
     if (!ext) {
         DebugLog("UniversalBoardCtorLogic: EnsureBoardExt failed");
+        { char fl[160]; wsprintfA(fl, "SPAWN-FAIL UniversalBoardCtorLogic EnsureBoardExt failed race=%d mem=0x%08X", raceIndex, (DWORD)mem); Gm_LogSkip(fl); }
         return;
     }
 

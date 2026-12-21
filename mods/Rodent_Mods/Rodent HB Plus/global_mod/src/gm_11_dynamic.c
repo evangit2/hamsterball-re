@@ -347,22 +347,23 @@ static int g_dynLastIdx[GM_DYN_MAXTYPES] = {0};
  * off). Header per level load + one line per successful drawer
  * registration. Lines land in global_mod.log as "[created] ..." so the
  * channel is obvious in the merged file. The shell truncates the file
- * once per launch (init_impl, CREATE_ALWAYS); this writer only appends. */
+ * once per launch (init_impl, CREATE_ALWAYS); this writer only appends.
+ * Public-build policy (GM_LOG_VERBOSE=0): the keep/drop decision is made
+ * by Gm_LogKeep in the shell (single choke point for both writers), so
+ * this writer just forwards the composed "[created] ..." line. */
 static void Gm_LogCreated(const char *line) {
-    HANDLE hf;
-    DWORD bw = 0;
+    char out[1200];
+    int n = 0, i, len;
     if (!line || !line[0]) return;
-    hf = CreateFileA("global_mod.log", GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf == INVALID_HANDLE_VALUE) return;
-    SetFilePointer(hf, 0, NULL, FILE_END);
-    WriteFile(hf, "[created] ", 10, &bw, NULL);
-    WriteFile(hf, line, strlen(line), &bw, NULL);
-    if (strlen(line) < 2 || line[strlen(line) - 2] != '\r' ||
-        line[strlen(line) - 1] != '\n')
-        WriteFile(hf, "\r\n", 2, &bw, NULL);
-    CloseHandle(hf);
+    len = (int)strlen(line);
+    if (len > 1100) len = 1100;
+    for (i = 0; i < 10; i++) out[n++] = "[created] "[i];
+    for (i = 0; i < len; i++) out[n++] = line[i];
+    if (len < 2 || line[len - 2] != '\r' || line[len - 1] != '\n') {
+        out[n++] = '\r'; out[n++] = '\n';
+    }
+    if (!Gm_LogKeep(out)) return;
+    Gm_LogWrite(out, n);
 }
 
 /* Per-create registration: remembers which drawer each S1 instance got.

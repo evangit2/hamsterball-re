@@ -23,6 +23,8 @@
  * Gate flag lives per-board at ext+UNI_NEON_GLOW_ACTIVE; the S3 verdict is
  * cached at ext+UNI_NEON_HAS_NATIVE.
  */
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
+
 
 /* Light_ctor 0x46B4F0: __thiscall/mem on ECX... second arg (gfx) on stack. */
 typedef void *(__thiscall *Light_ctor_t)(void *mem, void *gfx);
@@ -365,7 +367,7 @@ static void Neon_PatchSpriteColor(float r, float g, float b) {
         } else need = 1;
     }
     if (!ok) {
-        DebugLog("Neon: sprite-color site unexpected, leaving stock white");
+        DebugLog("Neon: sprite-color site unexpected, leaving stock white"); Gm_LogSkip("Neon: sprite-color site unexpected, leaving stock white");
         return;
     }
     if (ok) {
@@ -632,11 +634,11 @@ static void Neon_BuildLights(void *board, void *ext,
     if (!board || !ext) return;
     app = *(DWORD *)((char *)board + BOARD_APP_PTR);
     if (!app || IsBadReadPtr((void *)app, 0x680)) {
-        DebugLog("Neon: bad app, build skipped");
+        DebugLog("Neon: bad app, build skipped"); Gm_LogSkip("Neon: bad app, build skipped");
         return;
     }
     gfx = *(void **)((char *)app + 0x174);
-    if (!gfx) { DebugLog("Neon: no gfx, build skipped"); return; }
+    if (!gfx) { DebugLog("Neon: no gfx, build skipped"); Gm_LogSkip("Neon: no gfx, build skipped"); return; }
     ball1 = *(DWORD *)(app + APP_BALL_PTR);
     l1 = Neon_BuildOneLight(board, ext, gfx, ball1, 0, 0x436C, r, g, b);
     if (l1) Neon_BallGlow(ball1, 1, r, g, b);
@@ -661,7 +663,7 @@ static void Neon_BuildLights(void *board, void *ext,
         OrBoardFeat(board, FEAT_NEON_CAM);
         DebugLog("Neon: ACTIVE (FEAT_NEON_CAM set)");
     } else {
-        DebugLog("Neon: P1 build failed, staying inactive");
+        DebugLog("Neon: P1 build failed, staying inactive"); Gm_LogSkip("Neon: P1 build failed, staying inactive");
     }
 }
 

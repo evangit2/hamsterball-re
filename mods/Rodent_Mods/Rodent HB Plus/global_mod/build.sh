@@ -1,9 +1,13 @@
 #!/bin/bash
 # Build global_mod frame v1 (HB+ v3, MinGW 17-entry vtable, nocrt)
 # Chapters are C (compiled as C); shell is C; nocrt stays C++.
+# ./build.sh            public build: GM_LOG_VERBOSE=0 (default)
+# ./build.sh --verbose  debug build: full firehose log (lfdebug.log too)
 cd "$(dirname "$0")"
+LOGDEF=""
+if [ "$1" = "--verbose" ]; then LOGDEF="-DGM_LOG_VERBOSE=1"; echo "building VERBOSE"; fi
 i686-w64-mingw32-gcc -c -o global_mod_shell.o global_mod_shell.c \
-  -I. -O2 -msse2 -mfpmath=sse \
+  -I. $LOGDEF -O2 -msse2 -mfpmath=sse \
   -fno-asynchronous-unwind-tables -fno-unwind-tables \
   -fno-math-errno -ffunction-sections -fdata-sections \
   -Wall -Wno-unused -Wno-format

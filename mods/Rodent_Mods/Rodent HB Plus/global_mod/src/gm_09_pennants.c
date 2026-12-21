@@ -17,6 +17,8 @@
  * dedicated waver. Every fallback keeps the incoming (native) waver, so a
  * missed name lookup degrades to current behavior, never a crash.
  */
+void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] ..." lines */
+
 
 #define BOARD_FLAG_WAVER  0x3F18  /* single shared FlagWaver* (0x8C obj) */
 #define BOARD_FLAG_LIST   0x2160  /* AthenaList of flag S1 refs */
@@ -112,7 +114,7 @@ static void InstallFlagRenderHook(void) {
     if (!VirtualQuery(site, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
     if (site[0] != 0xE8 || site[1] != 0x59 || site[2] != 0xFB ||
         site[3] != 0x05 || site[4] != 0x00) {
-        DebugLog("InstallFlagRenderHook: unexpected bytes, skipping");
+        DebugLog("InstallFlagRenderHook: unexpected bytes, skipping"); Gm_LogSkip("InstallFlagRenderHook: unexpected bytes, skipping");
         return;
     }
     DWORD old;

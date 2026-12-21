@@ -55,16 +55,162 @@ static int g_installed = 0;
  * (CREATE_ALWAYS) before the first line is written — so each launch
  * starts a fresh file and the log can't bloat across sessions. Both
  * writers (this wlog and the chapters' Gm_LogCreated in gm_11)
- * append from then on. */
-static void wlog(const char *msg, int len)
+ * append from then on.
+ *
+ * Public-build policy (GM_LOG_VERBOSE=0, gm_hbplus.h): the log is for
+ * bug reports you didn't witness, so it keeps only lines that answer
+ * "which race/file/board, what failed to spawn, what was touched last"
+ * plus a VEH crash block. Everything else is dropped here, at the one
+ * choke point both writers share — no call site changes. Build with
+ * ./build.sh --verbose to restore the full firehose. */
+static int Gm_StrHas(const char *s, const char *needle)
 {
-    HANDLE h = CreateFileA("global_mod.log", FILE_APPEND_DATA,
+    int i, j;
+    if (!s || !needle || !needle[0]) return 0;
+    for (i = 0; s[i]; i++) {
+        for (j = 0; needle[j] && s[i + j] == needle[j]; j++) {}
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+int Gm_LogKeep(const char *line)
+{
+    if (GM_LOG_VERBOSE) return 1;
+    if (!line || !line[0]) return 0;
+    /* Always keep: crash block, banner/init, load headers, spawn
+     * failures, resolve misses, first-seen touches (once per board). */
+    if (Gm_StrHas(line, "**CRASH**")) return 1;
+    if (line[0] == '[' && (Gm_StrHas(line, "] log=") || Gm_StrHas(line, "] init bus=") ||
+        Gm_StrHas(line, "] frame installed") || Gm_StrHas(line, "hooks restored on dtor")))
+        return 1;
+    if (Gm_StrHas(line, "LEVEL board=") || Gm_StrHas(line, "SUMMARY board=") ||
+        Gm_StrHas(line, "DYN: stamp") || Gm_StrHas(line, "RACE content="))
+        return 1;
+    if (Gm_StrHas(line, "DYNCREATE:") &&
+        (Gm_StrHas(line, "REJECTED") || Gm_StrHas(line, "DROPPED"))) return 1;
+    if (Gm_StrHas(line, "SKIP ") || Gm_StrHas(line, "mesh missing") ||
+        Gm_StrHas(line, "mesh pointer is NULL") || Gm_StrHas(line, "UNKNOWN S1") ||
+        Gm_StrHas(line, "SPAWN-FAIL"))
+        return 1;
+    if (Gm_StrHas(line, "GROW-FAIL") || Gm_StrHas(line, "cabinet NONE") ||
+        Gm_StrHas(line, "EnsureBoardExt failed") || Gm_StrHas(line, "invalid params") ||
+        Gm_StrHas(line, "function pointers not resolved") || Gm_StrHas(line, "size patch missing") ||
+        Gm_StrHas(line, "not found in IAT") || Gm_StrHas(line, "entry bytes mismatch") ||
+        Gm_StrHas(line, "unexpected bytes") || Gm_StrHas(line, "site unexpected") ||
+        Gm_StrHas(line, "bytes mismatch") || Gm_StrHas(line, "overflow, dropping"))
+        return 1;
+    if (Gm_StrHas(line, "P1 build failed") || Gm_StrHas(line, "staying inactive") ||
+        Gm_StrHas(line, "bad app, build skipped") || Gm_StrHas(line, "no gfx, build skipped") ||
+        Gm_StrHas(line, "vec parse failed") || Gm_StrHas(line, "FAILED to load") ||
+        Gm_StrHas(line, "NOT applied") || Gm_StrHas(line, "NO RaceFiles entry") ||
+        Gm_StrHas(line, "ALL probes missed") || Gm_StrHas(line, "MeshPathFallback MISS") ||
+        Gm_StrHas(line, "flat miss") || Gm_StrHas(line, "not found -> vanilla") ||
+        Gm_StrHas(line, "via=-1") || Gm_StrHas(line, "via=4") ||
+        Gm_StrHas(line, "no matching note") || Gm_StrHas(line, "hash published") ||
+        Gm_StrHas(line, "suppressed pre-popup") || Gm_StrHas(line, "SAW%d-BREAK missing"))
+        return 1;
+    if (Gm_StrHas(line, "[gm] scene_end") || Gm_StrHas(line, "[gm] level_start") ||
+        Gm_StrHas(line, "[touch] BOARD") || Gm_StrHas(line, "[touch] first-seen") ||
+        Gm_StrHas(line, "[odd] revived") || Gm_StrHas(line, "[odd] LIMIT") ||
+        Gm_StrHas(line, "[tower] TRAPDOOR miss") || Gm_StrHas(line, "[wob] MISS") ||
+        Gm_StrHas(line, "[up] EXTRATIME blocked") || Gm_StrHas(line, "SKYDTOR ") ||
+        Gm_StrHas(line, "BONKSLOT restore") || Gm_StrHas(line, "SPINLIST REPAIRED") ||
+        Gm_StrHas(line, "SPINLIST off=") || Gm_StrHas(line, "SKY-NULLSTOP") ||
+        Gm_StrHas(line, "SKY-CLOUDPOS nooff"))
+        return 1;
+    /* Everything else is verbose chatter in the public build. */
+    return 0;
+}
+
+/* Ungated append primitive (VEH crash block + kept lines). */
+void Gm_LogWrite(const char *msg, int len)
+{
+    HANDLE h;
+    if (!msg || len <= 0) return;
+    h = CreateFileA("global_mod.log", FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
         WriteFile(h, msg, (DWORD)len, &w, NULL);
         CloseHandle(h);
     }
+}
+
+static void wlog(const char *msg, int len)
+{
+    /* Clamp to the NUL: three pre-existing literal callers pass a stale
+     * length (+1/+2/+3) and were writing past the string (NUL + garbage
+     * bytes in the log). wsprintfA buffers are NUL-terminated, so
+     * min(len, strlen) is exact for every caller. */
+    int sl;
+    if (!msg) return;
+    sl = (int)strlen(msg);
+    if (len > sl) len = sl;
+    if (!Gm_LogKeep(msg)) return;
+    Gm_LogWrite(msg, len);
+}
+
+/* ---- crash breadcrumb (public build) ----
+ * Appends a **CRASH** block on the first unhandled exception, then
+ * returns EXCEPTION_CONTINUE_SEARCH so the game still shows its own
+ * crash dialog (never swallowed). Modeled on medal_mod's diamond_veh:
+ * primary fault only (cascade suppressed), EIP + module-relative
+ * offset, fault address when present, registers, first in-exe stack
+ * return addresses. Raw WriteFile only — no CRT, no heap, no logging
+ * locks — safe inside an exception context. Registered in init_impl,
+ * removed in sc_dtor before hook teardown. */
+static volatile LONG g_gmCrashLogged = 0;
+static PVOID g_gmVeh = NULL;
+static LONG CALLBACK Gm_Veh(PEXCEPTION_POINTERS ep)
+{
+    DWORD code, eip, base = 0, len = 0, fault = 0;
+    char buf[1024];
+    int n = 0, i;
+    CONTEXT *ctx;
+    DWORD *sp;
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    code = ep->ExceptionRecord->ExceptionCode;
+    /* Benign first-chance noise (debugger / guard-page probes): not a crash. */
+    if (code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP ||
+        code == 0x406D1388 /* MS VC++ thread-name */)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedExchange(&g_gmCrashLogged, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    ctx = ep->ContextRecord;
+    eip = ctx->Eip;
+    if (ep->ExceptionRecord->NumberParameters > 1)
+        fault = (DWORD)ep->ExceptionRecord->ExceptionInformation[1];
+    { HMODULE hm = NULL;
+      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCSTR)eip, &hm) && hm) {
+          MEMORY_BASIC_INFORMATION mbi;
+          base = (DWORD)hm;
+          if (VirtualQuery((LPCVOID)base, &mbi, sizeof(mbi)) && mbi.RegionSize)
+              len = (DWORD)mbi.RegionSize;
+      } }
+    n += wsprintfA(buf + n, "\r\n**CRASH** code=0x%08X EIP=0x%08X", (unsigned)code, (unsigned)eip);
+    if (base) n += wsprintfA(buf + n, " mod=0x%08X off=0x%X", (unsigned)base, (unsigned)(eip - base));
+    if (len) n += wsprintfA(buf + n, " modlen=0x%X", (unsigned)len);
+    if (fault) n += wsprintfA(buf + n, " fault=0x%08X", (unsigned)fault);
+    n += wsprintfA(buf + n, "\r\n  eax=0x%08X ebx=0x%08X ecx=0x%08X edx=0x%08X esi=0x%08X edi=0x%08X ebp=0x%08X esp=0x%08X\r\n",
+        (unsigned)ctx->Eax, (unsigned)ctx->Ebx, (unsigned)ctx->Ecx, (unsigned)ctx->Edx,
+        (unsigned)ctx->Esi, (unsigned)ctx->Edi, (unsigned)ctx->Ebp, (unsigned)ctx->Esp);
+    sp = (DWORD *)ctx->Esp;
+    { int shown = 0;
+      for (i = 0; i < 24 && shown < 8; i++) {
+          DWORD ra;
+          if (IsBadReadPtr((void *)(sp + i), 4)) break;
+          ra = sp[i];
+          if (ra >= 0x400000 && ra < 0x600000) {
+              n += wsprintfA(buf + n, "  stack[%d]=0x%08X\r\n", i, (unsigned)ra);
+              shown++;
+          }
+      }
+      if (!shown) n += wsprintfA(buf + n, "  stack=(none in exe range)\r\n");
+    }
+    Gm_LogWrite(buf, n);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 /* ---- mod vtable (plain C thiscall callbacks, one explicit arg) ---- */
@@ -77,6 +223,8 @@ static void* __attribute__((thiscall)) sc_dtor(void* thisptr, int flags) {
      * guard on g_installed so a never-installed instance is a no-op.
      * g_installed is cleared so a re-created instance re-arms cleanly
      * (PatchThread re-resolves pointers + reinstalls from game_update). */
+    if (g_gmVeh) { RemoveVectoredExceptionHandler(g_gmVeh); g_gmVeh = NULL; }
+    g_gmCrashLogged = 0;
     if (g_installed) {
         RestoreAllHooks();
         g_installed = 0;
@@ -100,8 +248,12 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
           FILE_ATTRIBUTE_NORMAL, NULL);
       if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh); }
+    /* Crash breadcrumb: first fault gets a **CRASH** block appended,
+     * then the game's own dialog still runs. Registered before any
+     * writer so a boot crash is still captured; removed in sc_dtor. */
+    if (!g_gmVeh) g_gmVeh = AddVectoredExceptionHandler(1, Gm_Veh);
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.98\r\n", 53);
+    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.98 verbose=0\r\n", 66);
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
@@ -2749,8 +2901,20 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
 }
 static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
 static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) scene_end_impl(void* t) { (void)t; g_epoch++; g_inCloseWindow = 1; }
-static void __attribute__((thiscall)) level_start_impl(void* t) { (void)t; g_epoch++; g_inCloseWindow = 0; }
+static void __attribute__((thiscall)) scene_end_impl(void* t)
+{
+    (void)t;
+    { char lb[96]; int n = wsprintfA(lb, "[gm] scene_end epoch=%d board=0x%X\r\n",
+        g_epoch + 1, (unsigned)gm_app_board()); wlog(lb, n); }
+    g_epoch++; g_inCloseWindow = 1;
+}
+static void __attribute__((thiscall)) level_start_impl(void* t)
+{
+    (void)t;
+    { char lb[96]; int n = wsprintfA(lb, "[gm] level_start epoch=%d board=0x%X\r\n",
+        g_epoch + 1, (unsigned)gm_app_board()); wlog(lb, n); }
+    g_epoch++; g_inCloseWindow = 0;
+}
 
 static void* g_vtable[17] = {
     (void*)sc_dtor,            /* [0] */

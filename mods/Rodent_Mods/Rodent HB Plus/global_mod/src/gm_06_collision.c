@@ -42,8 +42,9 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx);
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Toob branch self-diagnosis: RETIRED 2026-11-26 (user asked to drop
- * unneeded logs). No-op stub so old call sites still compile. */
-void ToobDiag(const char *line) { (void)line; }
+ * unneeded logs). No-op stub in the public build; verbose builds
+ * route to DebugLog. */
+void ToobDiag(const char *line) { if (GM_LOG_VERBOSE) DebugLog(line); else (void)line; }
 void Gm_LogSkip(const char *line); /* game-dir global_mod.log "[created] ..." lines (gm_11) */
 
 /* Collision handler function pointer types */
