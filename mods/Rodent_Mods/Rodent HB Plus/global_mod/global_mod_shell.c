@@ -13,6 +13,7 @@
 #include "nocrt.h"
 #include <stdbool.h>
 #include "hambus.h"
+#include "hambus_api.h" /* HamsterBus carrier STR exports (optional) */
 #include "gm_hbplus.h"
 #include <tlhelp32.h> /* module-walk resolve of host GetLastCollisionPair */
 

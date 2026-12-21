@@ -6,15 +6,15 @@
  *   - At startup (Initialize), draw ONE permutation of races 1..15 and
  *     publish it per slot on HamsterBus: race.<slot>.content = content
  *     race id (1..15; 0 = custom/secret pick) +
- *     race.<slot>.pathhash = FNV(canonical path of perm[slot]).
- *     Race ENTRIES stay 1..15; slot S always loads race perm[S]
- *     (file + identity + UI follow), all session. Nothing cycles;
- *     nothing re-picks per race. No txt handoff: global_mod
- *     reconstructs the canonical path from its own race tables and
- *     verifies it against the published hash; custom/secret picks
- *     (cid 0, or kSpecialPaths) cannot be reconstructed that way and
- *     are declined by global_mod (loud DECLINED log) — express them
- *     through RaceFiles.txt instead.
+ *     race.<slot>.pathhash = FNV(canonical path of perm[slot]) +
+ *     (carrier present) race.<slot>.path = the full path string via
+ *     HamsterBus_SetStr. Race ENTRIES stay 1..15; slot S always loads
+ *     race perm[S] (file + identity + UI follow), all session.
+ *     Nothing cycles; nothing re-picks per race. No txt handoff:
+ *     with the carrier, global_mod reads the string and verifies it
+ *     against the hash (custom/secret picks work); without it,
+ *     global_mod reconstructs from its race tables + hash (vanilla
+ *     only; custom picks are declined, loudly).
  *   - mode (random vs shuffle) and seed are ORTHOGONAL (v1.7):
  *     seed decides WHICH seed (number = deterministic; random/omitted =
  *     fresh each launch); mode decides HOW the order is drawn:
@@ -29,7 +29,7 @@
  *   - Publish the chosen race's content id + canonical mesh path hash
  *     on "race.<slot>.content" / "race.<slot>.pathhash" (LEVELs, float
  *     bits = int id / FNV-1a hash).
- *   - global_mod loads it only when the reconstructed canonical path
+ *   - global_mod loads it only when the resolved canonical path
  *     hashes to the published value; with no live decider nothing is
  *     published and RaceFiles rules. Inert if global_mod absent.
  *
@@ -62,6 +62,7 @@
 #include "HamsterballAPI.h"
 #include "hbplus_api.h"
 #include "hambus.h"
+#include "hambus_api.h" /* HamsterBus carrier STR exports (optional) */
 
 #define APP_PTR_VAL    0x005341E0
 #define APP_PROFILE    0x220
@@ -383,10 +384,36 @@ static int __thiscall get_ver(void *) { return HAMSTERBALL_API_VERSION; }
 static const char *__thiscall get_contrib(void *) { return "Hamsterbot"; }
 /* Randomizer v1.4: publish the per-slot order table (bus content+hash per slot). Called at startup; tick re-publishes the SAME table on
  * board change (sticky-note insurance only -- no advance, no re-pick). */
+/* Carrier STR publish (optional): resolve hamsterbus.dll exports lazily.
+ * With the carrier present, global_mod reads the full path string and
+ * custom/secret picks work; without it, content+hash still covers all
+ * vanilla picks. Retried on every publish (init order isn't fixed). */
+static bus_str_set_fn g_busSetStr = NULL;
+static void try_resolve_bus(void)
+{
+    HMODULE h;
+    bus_version_fn ver;
+    if (g_busSetStr) return;
+    h = GetModuleHandleA("hamsterbus.dll");
+    if (!h) return;
+    ver = (bus_version_fn)GetProcAddress(h, "HamsterBus_Version");
+    if (ver && ver() >= 2)
+        g_busSetStr = (bus_str_set_fn)GetProcAddress(h, "HamsterBus_SetStr");
+}
+static void publish_str(int slot, const char* path)
+{
+    char lname[48];
+    try_resolve_bus();
+    if (!g_busSetStr || !path) return;
+    wsprintfA(lname, "race.%d.path", slot);
+    g_busSetStr(lname, path);
+}
+
 static void publish_order(const char *why) {
     int slot;
     build_order();
     if (!g_bus || !g_enabled) return;
+    try_resolve_bus();
     for (slot = 1; slot <= 15; slot++) {
         const char *path = order_path_for(slot);
         unsigned h = fnv1a(path);
@@ -398,6 +425,7 @@ static void publish_order(const char *why) {
         { unsigned cb = (unsigned)cid; float cv; memcpy(&cv, &cb, 4);
           wsprintfA(lname, "race.%d.content", slot);
           hbus_set(g_bus, lname, cv); }
+        publish_str(slot, path);
     }
     { char lg[900]; int m = 0, slot2;
       m += wsprintfA(lg + m, "[rand] order published (%s):", why);

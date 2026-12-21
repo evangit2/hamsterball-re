@@ -1,0 +1,19 @@
+# randomizer.txt -- level_randomizer config (optional)
+# Place next to level_randomizer.dll. Lines: key=value. Keep one per line.
+# seed and mode are independent: seed picks the seed, mode picks how the
+# order is drawn. Any seed combines with either mode.
+#
+# seed=<n>        Deterministic seed: same seed = same order every launch.
+#                 Decimal or hex (0x...). seed=61230 = special sequence.
+# seed=random     Fresh random seed every launch.
+# Omit the seed line (or seed= / seed=0) = same as seed=random.
+seed=random
+#
+# mode=shuffle    True permutation: every race exactly once [default].
+# mode=random     Independent draws: repeats allowed, some races may be
+#                 missing. Works with ANY seed, e.g. seed=424242 +
+#                 mode=random is a designated (reproducible) chaos order.
+mode=shuffle
+#
+# enabled=0       Publish nothing (normal RaceFiles behaviour).
+enabled=1

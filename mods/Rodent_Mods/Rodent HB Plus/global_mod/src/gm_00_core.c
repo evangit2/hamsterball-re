@@ -2018,8 +2018,7 @@ void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] 
 
 /* ── Dynamic race override (behind the scenes, no txt handoff) ───────
  * A decider mod (level_randomizer) publishes the pick per slot on
- * HamsterBus and global_mod resolves it in memory. The bus carries no
- * strings — only float-bit words (hambus.h) — so the contract is:
+ * HamsterBus and global_mod resolves it in memory. Contract:
  *   "race.<slot>.pathhash"  LEVEL: FNV-1a bits of the canonical path
  *                           string (e.g. "levels\Tower"). Presence
  *                           alone is the live-decider gate: no decider
@@ -2027,13 +2026,14 @@ void Gm_LogSkip(const char *line); /* gm_11: game-dir global_mod.log "[created] 
  *                           override applies and RaceFiles rules.
  *   "race.<slot>.content"   LEVEL: content race id 1..15 (0 = custom /
  *                           secret path, no stock identity).
- * global_mod reconstructs the canonical path from its OWN race tables
- * (ContentIdFromPath over g_levelData meshPaths) and verifies it against
- * the published hash before trusting it — a stale or foreign note can
- * never redirect a load. Custom/secret picks (cid 0) have no stock row
- * to reconstruct from and are DECLINED (logged as hash-mismatch): the
- * decider must express those through RaceFiles instead. Checked per
- * load in UniversalConstructor, highest priority. */
+ *   "race.<slot>.path"      STR (hamsterbus.dll carrier, optional):
+ *                           the full path string. When present it is
+ *                           verified against the hash and wins — custom
+ *                           picks included. Without the carrier the
+ *                           path is reconstructed from the shared race
+ *                           tables, which covers vanilla contents only;
+ *                           custom picks are then DECLINED (loud log).
+ * Checked per load in UniversalConstructor, highest priority. */
 static unsigned Gm_Fnv1a(const char *s) {
     unsigned h = 2166136261u;
     while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
@@ -2068,11 +2068,44 @@ static int Gm_CanonForContent(int cid, unsigned pubHash, char *outPath, int outS
     }
     return 0;
 }
-/* Bus-only resolve: reads race.<slot>.content + race.<slot>.pathhash.
+/* Carrier STR resolve (optional): reads race.<slot>.path from
+ * hamsterbus.dll. The decider resolved lazily (init order varies), so
+ * retry per call. Returns 1 + fills outPath (extension stripped) only
+ * when the string hashes to pubHash — a stale/foreign string can never
+ * redirect a load. */
+static int Gm_LoadRaceOverrideStr(int raceIndex, unsigned pubHash, char *outPath, int outSize) {
+    static bus_str_get_fn s_get = NULL;
+    static bus_version_fn s_ver = NULL;
+    char lname[48];
+    HMODULE h;
+    if (!s_get) {
+        h = GetModuleHandleA("hamsterbus.dll");
+        if (!h) return 0; /* not loaded yet: retry next call */
+        s_ver = (bus_version_fn)GetProcAddress(h, "HamsterBus_Version");
+        if (!s_ver || s_ver() < 2) return 0;
+        s_get = (bus_str_get_fn)GetProcAddress(h, "HamsterBus_GetStr");
+        if (!s_get) return 0;
+    }
+    wsprintfA(lname, "race.%d.path", raceIndex);
+    { char buf[MAX_PATH];
+      int n = s_get(lname, buf, sizeof(buf));
+      if (n < 0 || n == 0) return 0;
+      buf[n] = 0;
+      /* canonicalise like the decider: strip .MESHWORLD, trim */
+      { int l = (int)strlen(buf);
+        while (l > 0 && (buf[l-1] == ' ' || buf[l-1] == '\t')) buf[--l] = 0;
+        if (l >= 10 && my_strnicmp(buf + l - 10, ".MESHWORLD", 10) == 0) buf[l - 10] = 0; }
+      if (Gm_Fnv1a(buf) != pubHash) return 0;
+      my_strncpy(outPath, buf, outSize);
+      return 1; }
+}
+/* Bus-only resolve: reads race.<slot>.content + race.<slot>.pathhash
+ * (+ carrier STR path when available).
  * Returns 1 on hash-verified match (outPath = canonical path), 0 when
- * the decider is silent. A present-but-unverifiable pick (custom path,
- * or a spelling outside the candidate set) is DECLINED, never guessed,
- * and logged once per board so the decider's intent stays visible. */
+ * the decider is silent. A present-but-unverifiable pick (custom path
+ * with no carrier, or a spelling outside the candidate set) is
+ * DECLINED, never guessed, and logged so the decider's intent (and the
+ * missing carrier) stays visible. */
 static int Gm_LoadRaceOverrideBus(int raceIndex, char *outPath, int outSize) {
     int cid = 0;
     unsigned pub = 0;
@@ -2089,9 +2122,10 @@ static int Gm_LoadRaceOverrideBus(int raceIndex, char *outPath, int outSize) {
       memcpy(&pub, &fv, 4);
     }
     if (!pub) return 0;
+    if (Gm_LoadRaceOverrideStr(raceIndex, pub, outPath, outSize)) return 1;
     if (Gm_CanonForContent(cid, pub, outPath, outSize)) return 1;
     { char dl[256];
-      wsprintfA(dl, "[raceovr] race=%d DECLINED cid=%d pub=0x%08X (no canonical match; custom picks must ride RaceFiles)\r\n",
+      wsprintfA(dl, "[raceovr] race=%d DECLINED cid=%d pub=0x%08X (no canonical match; install hamsterbus.dll for custom picks, else RaceFiles)\r\n",
           raceIndex, cid, pub);
       Gm_LogSkip(dl); }
     return 0;
