@@ -387,7 +387,87 @@ static void Feature_TipperVisual(void *board, int level) {
         void (__thiscall *upd)(void *);
         if (!obj || IsBadReadPtr((void *)obj, 0x1104)) continue;
         vt = *(DWORD *)obj;
-        if (vt == 0x4D4ED8) { g_TipperUpdate((void *)obj); continue; }
+        if (vt == 0x4D4ED8) {
+            /* v1.1.0: tilted tippers (S1 euler in o[0x439..B] at create;
+             * slot11 0x437A40 machine poses yaw-only). Tilted planks are
+             * reposed manually (Rbase * native yaw from +0x10E8); the
+             * fire/hold/blink machine still runs natively first so the
+             * live yaw (+0x10E8 backing) tracks. Identity = untouched. */
+            float tp0 = *(float *)((char *)obj + 0x10E4);
+            float tp1 = *(float *)((char *)obj + 0x10E8);
+            float tp2 = *(float *)((char *)obj + 0x10EC);
+            /* NOTE: o[0x439]=x2 @+0x10E4, o[0x43A]=y2 @+0x10E8,
+             * o[0x43B]=z2 @+0x10EC — but slot11 ALSO uses +0x10E8 as
+             * last-drawn angle copy. Tilted check therefore uses the
+             * drawer/ext mirrors (authoritative S1 euler), not obj. */
+            {
+                float er0 = 0.0f, er1 = 0.0f, er2 = 0.0f;
+                int tei;
+                for (tei = 1; tei < Gm_DrawerCount(ext, 0); tei++) {
+                    void *tsl = Gm_DynSlotPtr(ext, 0, tei);
+                    if (tsl && ((int *)tsl)[2] == (int)obj) {
+                        float *tw = (float *)tsl;
+                        er0 = tw[6]; er1 = tw[7]; er2 = tw[8];
+                        break;
+                    }
+                }
+                if (er0==0.0f && er1==0.0f && er2==0.0f) {
+                    /* singleton: ext mirror */
+                    if (*(DWORD *)((char *)ext + UNI_GLUEBIE_OBJ) != obj) {
+                        /* gluebie obj slot shares 0xBBAC region differently;
+                         * tipper singleton has no ext obj mirror — use
+                         * drawer-0 table pos match against UNI_TIPPER_ROT. */
+                        er0 = *(float *)((char *)ext + UNI_TIPPER_ROT_X);
+                        er1 = *(float *)((char *)ext + UNI_TIPPER_ROT_Y);
+                        er2 = *(float *)((char *)ext + UNI_TIPPER_ROT_Z);
+                        (void)tp0; (void)tp1; (void)tp2;
+                        if (er0==0.0f && er1==0.0f && er2==0.0f) { g_TipperUpdate((void *)obj); continue; }
+                    } else {
+                        g_TipperUpdate((void *)obj); continue;
+                    }
+                }
+                g_TipperUpdate((void *)obj);
+                {
+                    char tbufT[256]; int tziT;
+                    float tmxT, tmyT, tmzT;
+                    float tyaw = *(float *)((char *)obj + 0x10E8);
+                    for (tziT = 0; tziT < 256; tziT++) tbufT[tziT] = 0;
+                    if (g_TimerInit) g_TimerInit(tbufT);
+                    { float *tmT = (float *)(tbufT + 4);
+                      if (Gm_ComposeBaseMatrix(tmT, er0, er1, er2)) {
+                          float taxT[3] = {0,1,0};
+                          static const float AXt[3] = {1,0,0};
+                          static const float AYt[3] = {0,1,0};
+                          static const float AZt[3] = {0,0,1};
+                          float tc0[3] = { tmT[0], tmT[4], tmT[8] };
+                          float tc1[3] = { tmT[1], tmT[5], tmT[9] };
+                          float tc2[3] = { tmT[2], tmT[6], tmT[10] };
+                          if (er0!=0.0f) RotAboutAxis(taxT, AXt, er0);
+                          if (er1!=0.0f) RotAboutAxis(taxT, AYt, er1);
+                          if (er2!=0.0f) RotAboutAxis(taxT, AZt, er2);
+                          RotAboutAxis(tc0, taxT, tyaw);
+                          RotAboutAxis(tc1, taxT, tyaw);
+                          RotAboutAxis(tc2, taxT, tyaw);
+                          tmT[0]=tc0[0]; tmT[1]=tc1[0]; tmT[2]=tc2[0];
+                          tmT[4]=tc0[1]; tmT[5]=tc1[1]; tmT[6]=tc2[1];
+                          tmT[8]=tc0[2]; tmT[9]=tc1[2]; tmT[10]=tc2[2];
+                      } }
+                    tmxT = *(float *)((char *)obj + 0x10D8);
+                    tmyT = *(float *)((char *)obj + 0x10DC);
+                    tmzT = *(float *)((char *)obj + 0x10E0);
+                    if (g_GfxSetPosition) SetPos_Native(tbufT, tmxT, tmyT, tmzT);
+                    { DWORD *tvtT = *(DWORD **)obj;
+                      if (tvtT && !IsBadReadPtr(tvtT, 0x60)) {
+                          void (__thiscall *t16t2)(DWORD) = (void (__thiscall*)(DWORD))tvtT[0x16];
+                          void (__thiscall *t15t2)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtT[0x15];
+                          if (t16t2) t16t2((DWORD)obj);
+                          if (t15t2) t15t2((DWORD)obj, tbufT);
+                      } }
+                    if (g_TimerCleanup) g_TimerCleanup(tbufT);
+                }
+                continue;
+            }
+        }
         /* v1.1.0: tilted trapdoors/drawbridges (shared Glass class
          * 0x4D5060) are posed by the manual draw below (native slot11
          * 0x43F080/0x43F3C0 is world-Z beam geometry); identity keeps the
