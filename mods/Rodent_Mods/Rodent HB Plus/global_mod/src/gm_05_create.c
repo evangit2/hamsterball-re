@@ -1328,6 +1328,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10FC);
         if (mem) {
             obj = g_OddLifterCtor(mem, (int)board, x, y, z);
+            /* v1.1.0: euler drawer-only (pose pump reads type-12 slots). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native Odd create stores the lifter at board+0x436C (read by
              * E:DROPLIFT 0x435170). Mirror it (preload-gap pattern). */
@@ -1363,6 +1364,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10F4);
         if (mem) {
             obj = g_LifterCtor(mem, (int)board, x, y, z, meshVal, num);
+            /* v1.1.0: euler drawer-only (pose pump reads type-15 slots). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* NO dual-append to board+0x436C: native Up create appends
              * lifters ONLY to 0x2578 — the 0x436C list stays empty natively.
@@ -1799,6 +1801,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * fparam here is the same s1data+0x14 float. */
             int numArg = (int)(360.0f - fparam);
             obj = g_SpeedCylinderCtor(mem, (int)board, x, y, z, numArg, meshVal);
+            /* v1.1.0: euler drawer-only [6..8]; numArg yaw already in ctor
+             * (+0x10E4). Pose pump composes Rbase*Rspin. */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
