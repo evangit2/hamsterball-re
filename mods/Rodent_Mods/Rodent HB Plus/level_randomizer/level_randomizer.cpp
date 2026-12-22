@@ -355,6 +355,10 @@ static void publish_order(const char *why) {
       for (slot2 = 1; slot2 <= 15; slot2++) m += wsprintfA(lg + m, " %d->%d", slot2, g_order[slot2]);
       m += wsprintfA(lg + m, "\r\n");
       rlog(lg, m); }
+    /* Done bit: the order table above is complete + seed is published.
+     * Listeners (bus_stabilizer) wait for this before reacting, so they
+     * never read a half-built table. Set LAST, after every slot. */
+    hbus_set(g_bus, "race.ready", 1.0f);
 }
 static void __thiscall init_impl(void *t, void *api) {
     *(void **)((char *)t + 4) = api;
@@ -368,7 +372,11 @@ static void __thiscall init_impl(void *t, void *api) {
         g_enabled, g_special ? "special-61230" : (g_chaos ? "chaos" : (g_modeRandom ? "random" : "shuffle")), g_rng,
         g_special ? "special sequence" : (g_seeded ? "deterministic" : "tick-mixed")); rlog(b, n); }
     /* Publish the effective seed for listeners (bus_stabilizer reacts
-     * to 61230). Unseeded runs publish their tick-mixed seed. */
+     * to 61230, but only once race.ready flips — see publish_order).
+     * Clear ready first so a stale 1 from a previous launch (same bus
+     * block) can't arm a listener against an empty table. Unseeded
+     * runs publish their tick-mixed seed. */
+    hbus_set(g_bus, "race.ready", 0.0f);
     { unsigned sb = g_rng; float sf; memcpy(&sf, &sb, 4); hbus_set(g_bus, "race.seed", sf);
       { char b[128]; int n = wsprintfA(b, "[rand] seed published race.seed=0x%08X\r\n", sb); rlog(b, n); } }
     /* v1.4: publish the whole order table NOW (race 1 included). */

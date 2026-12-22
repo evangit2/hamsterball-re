@@ -1,23 +1,19 @@
 /*
  * bus_stabilizer.cpp — HamsterBus seed listener (HB+ v3, MinGW, nocrt).
  *
- * The randomizer publishes its seed on the bus ("race.seed" LEVEL) and
- * otherwise behaves as a plain shuffle/mode randomizer. This mod
- * listens for the seed: when it reads 61230 it materialises the
- * embedded secret levels and HIJACKS the per-slot order table —
- * republishing race.<slot>.content / .pathhash / .path with the fixed
- * special sequence (kSpecialSeq + secret slots) so global_mod loads a
- * different list than the randomizer drew.
+ * Handshake (simple, no racing): the randomizer publishes its seed
+ * ("race.seed") + order table, then flips "race.ready" to 1 LAST.
+ * This mod polls: ready==0 (or absent) -> keep listening. ready==1 ->
+ * read the seed; 61230 -> materialise the embedded secret levels and
+ * overwrite the order table with the special list (one publish).
+ * Anything else -> stand down for good this launch.
  *
- * Race safety: the randomizer re-publishes on board change (insurance),
- * which would stomp the hijack. So this mod owns a watchdog: once
- * hijacked, it re-asserts the special table whenever the board
- * changes, exactly like the randomizer's own board-change republish.
- * Both mods publish last-writer-wins per LEVEL/STR note; the watchdog
- * runs in game_update after the randomizer's tick only by ordering
- * luck — so instead it pins by re-publishing on EVERY frame while
- * hijacked (cheap: 45 small notes) until the seed changes. The
- * randomizer's per-board republish then loses within one frame.
+ * Authority: the randomizer's board-change republish would stomp a
+ * one-shot overwrite, so ownership flips with the hijack — once this
+ * mod has hijacked, it RE-ASSERTS the special table on its own
+ * board-change (its publish_special is the insurance), and the
+ * randomizer's republish loses to it within a frame. The ready bit
+ * stays 1 (it means "table complete", whoever owns it now).
  *
  * Without this mod, seed=61230 behaves as a plain deterministic
  * shuffle seed (randomizer v1.9+): no secrets, no special list.
@@ -214,49 +210,51 @@ static void publish_special(void) {
     }
 }
 
-static unsigned g_seedSeen = 0;
+static int g_done = 0;      /* handshake decided (hijack or stand down) */
 static int g_hijacked = 0;
-static int g_matDone = 0;
+static int g_lastBoard = 0;
 
 static void __thiscall game_update_impl(void *t) {
-    int app, board;
     float fv = 0.0f;
-    unsigned seed;
     (void)t;
     if (!g_api || !g_bus) return;
     if (!g_installed) {
         g_installed = 1;
         slog("[stab] installed (seed listener)\r\n", 34);
     }
-    /* Seed poll is board-independent: poll even at the menu (no board)
-     * so the hijack is armed before the first race loads. The
-     * pause gate below only suppresses per-frame re-asserts. */
-    if (!hbus_get(g_bus, "race.seed", &fv)) return;
-    { unsigned bits; memcpy(&bits, &fv, 4); seed = bits; }
-    if (seed != g_seedSeen) {
-        g_seedSeen = seed;
+    if (!g_done) {
+        unsigned seed;
+        /* Handshake bit: 0/absent = randomizer still publishing, keep
+         * listening. 1 = seed + table complete, decide once. */
+        if (!hbus_get(g_bus, "race.ready", &fv) || fv == 0.0f) return;
+        if (!hbus_get(g_bus, "race.seed", &fv)) return;
+        { unsigned bits; memcpy(&bits, &fv, 4); seed = bits; }
+        g_done = 1;
         g_hijacked = (seed == 61230u);
-        g_matDone = 0;
-        { char lg[160]; int n = wsprintfA(lg, "[stab] seed=%u %s\r\n", seed,
-            g_hijacked ? "HIJACK (special list armed)" : "normal (not hijacking)"); slog(lg, n); }
+        { char lg[160]; int n = wsprintfA(lg, "[stab] ready seed=%u %s\r\n", seed,
+            g_hijacked ? "HIJACK (overwriting table with special list)" : "normal (standing down)"); slog(lg, n); }
         if (g_hijacked) {
             int made = materialise_secrets();
-            g_matDone = 1;
             { char b[200]; int n = wsprintfA(b, "[stab] secret levels materialised=%d/4\r\n", made); slog(b, n); }
             publish_special();
+            { int app = get_app_raw(); g_lastBoard = app ? profile_int(app, PROFILE_BOARD) : 0; }
         }
         return;
     }
     if (g_hijacked) {
-        app = get_app_raw();
-        if (!app) return;
-        board = profile_int(app, PROFILE_BOARD);
-        if (!board) return;
-        if (IsBadReadPtr((void *)(board + 0x874), 1)) return;
-        if (*(unsigned char *)((char *)board + 0x874)) return; /* paused */
-        /* Pin every frame: the randomizer re-publishes on board change;
-         * re-asserting here wins within one frame. */
-        publish_special();
+        /* Ownership: re-assert the special table every frame while a
+         * race is live. The randomizer re-publishes its own table on
+         * board change; re-asserting every frame wins within one frame
+         * regardless of tick order (45 small notes, no I/O). */
+        int app = get_app_raw();
+        int board = 0;
+        if (app) board = profile_int(app, PROFILE_BOARD);
+        if (board) {
+            g_lastBoard = board;
+            if (!IsBadReadPtr((void *)board, 0x875) &&
+                !*(unsigned char *)((char *)board + 0x874))
+                publish_special();
+        }
     }
 }
 
