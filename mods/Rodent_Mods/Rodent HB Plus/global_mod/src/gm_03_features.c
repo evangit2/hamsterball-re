@@ -541,6 +541,65 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0: tilted FAN (0x4D5180) / SAWBLADE (0x4D5240) manual pose.
+         * Fan euler: x/z in obj tail +0x1118/1C, y from drawer [7]
+         * (fparam yaw in ctor +0x10E0). Sawblade euler in tail
+         * +0x1118/1C/20. Spin angles: fan +0x10E0 yaw, saw +0x10F0 spin. */
+        if (vt == 0x4D5180 || vt == 0x4D5240) {
+            float fr0, fr1, fr2, fang2;
+            int fdi2;
+            if (vt == 0x4D5180) {
+                fr0 = *(float *)((char *)obj + 0x1118);
+                fr2 = *(float *)((char *)obj + 0x111C);
+                fr1 = 0.0f;
+                for (fdi2 = 1; fdi2 < Gm_DrawerCount(ext, 12); fdi2++) {
+                    void *fsl = Gm_DynSlotPtr(ext, 12, fdi2);
+                    if (fsl && ((int *)fsl)[2] == (int)obj) { fr1 = ((float *)fsl)[7]; break; }
+                }
+                fang2 = *(float *)((char *)obj + 0x10E0);
+            } else {
+                fr0 = *(float *)((char *)obj + 0x1118);
+                fr1 = *(float *)((char *)obj + 0x111C);
+                fr2 = *(float *)((char *)obj + 0x1120);
+                fang2 = *(float *)((char *)obj + 0x10F0);
+            }
+            if (fr0!=0.0f || fr1!=0.0f || fr2!=0.0f) {
+                char tbuf6[256]; int tzi6;
+                float tmx6, tmy6, tmz6;
+                for (tzi6 = 0; tzi6 < 256; tzi6++) tbuf6[tzi6] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf6);
+                { float *tm6 = (float *)(tbuf6 + 4);
+                  if (Gm_ComposeBaseMatrix(tm6, fr0, fr1, fr2)) {
+                      float tax6[3] = {0,0,1};
+                      static const float AXf[3] = {1,0,0};
+                      static const float AYf[3] = {0,1,0};
+                      static const float AZf[3] = {0,0,1};
+                      float tc0[3] = { tm6[0], tm6[4], tm6[8] };
+                      float tc1[3] = { tm6[1], tm6[5], tm6[9] };
+                      float tc2[3] = { tm6[2], tm6[6], tm6[10] };
+                      if (fr0!=0.0f) RotAboutAxis(tax6, AXf, fr0);
+                      if (fr1!=0.0f) RotAboutAxis(tax6, AYf, fr1);
+                      if (fr2!=0.0f) RotAboutAxis(tax6, AZf, fr2);
+                      RotAboutAxis(tc0, tax6, fang2); RotAboutAxis(tc1, tax6, fang2); RotAboutAxis(tc2, tax6, fang2);
+                      tm6[0]=tc0[0]; tm6[1]=tc1[0]; tm6[2]=tc2[0];
+                      tm6[4]=tc0[1]; tm6[5]=tc1[1]; tm6[6]=tc2[1];
+                      tm6[8]=tc0[2]; tm6[9]=tc1[2]; tm6[10]=tc2[2];
+                  } }
+                tmx6 = *(float *)((char *)obj + 0x10D4);
+                tmy6 = *(float *)((char *)obj + 0x10D8);
+                tmz6 = *(float *)((char *)obj + 0x10DC);
+                if (g_GfxSetPosition) SetPos_Native(tbuf6, tmx6, tmy6, tmz6);
+                { DWORD *tvt6 = *(DWORD **)obj;
+                  if (tvt6 && !IsBadReadPtr(tvt6, 0x60)) {
+                      void (__thiscall *t16f)(DWORD) = (void (__thiscall*)(DWORD))tvt6[0x16];
+                      void (__thiscall *t15f)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt6[0x15];
+                      if (t16f) t16f((DWORD)obj);
+                      if (t15f) t15f((DWORD)obj, tbuf6);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf6);
+                continue;
+            }
+        }
         if (vt != 0x4D58F0 && vt != 0x4D5120 && vt != halfVtbl) continue;
         if (IsBadReadPtr((void *)vt, 0x30)) continue;
         upd = (void (__thiscall *)(void *))((DWORD *)vt)[11];

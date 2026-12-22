@@ -1277,6 +1277,8 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_TURRET_ROT_X     0xBF20
 #define UNI_TURRET_ROT_Y     0xBF24
 #define UNI_TURRET_ROT_Z     0xBF28
+/* v1.1.0: FAN/SAWBLADE are drawer-only (no singleton mirrors needed):
+ * euler lives in obj tail + drawer [6..8]; see gm_05 fan/sawblade. */
 #define UNI_WINDMILL_X       0x8640
 #define UNI_WINDMILL_Y       0x8644
 #define UNI_WINDMILL_Z       0x8648

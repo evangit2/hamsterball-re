@@ -1002,6 +1002,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1188);
         if (mem) {
             obj = g_FanCtor(mem, (int)board, x, y, z, fparam);
+            /* v1.1.0: S1 euler x/z -> obj tail +0x1118/+0x111C (ctor writes
+             * +0x10E0 yaw, +0x10E8 0.5, +0x10EE flag, +0x10F0 500.0,
+             * +0x10FC/+0x10F8 zero; +0x1118 free). y rides drawer [7]
+             * (fparam yaw already in ctor). Pose pump reads all three. */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1118, &x2, 4);
+                memcpy((char *)obj + 0x111C, &z2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (strstr(name, "SLOW")) ((DWORD*)obj)[0x43B] = 1;
             if (strstr(name, "SUPER")) *(char*)((char*)obj + 0x10ED) = 1;
@@ -1019,6 +1027,17 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x111C);
         if (mem) {
             obj = g_SawBladeCtor(mem, (int)board, x, y, z);
+            /* v1.1.0: S1 euler -> obj tail +0x1118/+0x111C/+0x1120 (ctor
+             * writes +0x10F0 spin, +0x1110 500.0, flags +0x110C/D/14/18 —
+             * +0x1118 is the ctor's zeroed dword ONLY if slot11 leaves
+             * it; verified ctor zero at +0x1118, slot11 uses +0x1110
+             * size + +0x111C? No: slot11 (0x439BB0) reads spin +0x10F0.
+             * +0x1118/1C/20 untouched by ctor — safe storage). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1118, &x2, 4);
+                memcpy((char *)obj + 0x111C, &y2, 4);
+                memcpy((char *)obj + 0x1120, &z2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw obj in board+0x4370 ("1") / +0x4374 ("2")
              * (Expert slot33 0x40E487/0x40E4A8) - the saw update reads its slot. */
