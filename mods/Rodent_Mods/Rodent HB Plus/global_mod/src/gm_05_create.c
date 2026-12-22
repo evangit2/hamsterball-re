@@ -1474,6 +1474,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_FalloutCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: S1 euler -> obj tail beyond 0x10E4 (ctor writes
+             * +0x10E4=0 only; alloc 0x10E8 ends +0x10E7 — tail slots
+             * +0x10E8/Ec/F0 are past alloc edge: use drawer-only
+             * storage (pose pump reads drawer [6..8]). No obj write. */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the fallout at board+0x4388. */
             if (BoardHasOffset(board, 0x4388, 4)) *(void **)((char *)board + 0x4388) = obj;
@@ -1503,6 +1507,9 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1154);
         if (mem) {
             obj = g_BlockdawgCtor(mem, (int)board, x, y, z, meshVal, pathObj);
+            /* v1.1.0: S1 euler is drawer-only (ctor fills +0x1138..54;
+             * alloc 0x1154). Pose pump reads drawer [6..8]. Path travel
+             * (DAWGPATH) unrotated — same limit as SAW. */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
             if (dawgNum == 3) *(char*)((char*)obj + 0x1152) = 1;

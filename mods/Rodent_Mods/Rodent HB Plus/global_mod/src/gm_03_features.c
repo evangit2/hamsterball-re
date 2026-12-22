@@ -597,6 +597,61 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0 FALLOUT (0x4D55D8) + BLOCKDAWG (0x4D5638): euler is
+         * drawer-only [6..8] (fallout alloc ends at +0x10E4; blockdawg
+         * ctor fills tail). Pose pump composes Rbase*Rspin; path
+         * travel unrotated (fallout has no path; blockdawg DAWGPATH
+         * stays axis-aligned). */
+        if (vt == 0x4D55D8 || vt == 0x4D5638) {
+            float kr0 = 0.0f, kr1 = 0.0f, kr2 = 0.0f, kang;
+            int kdi;
+            for (kdi = 1; kdi < Gm_DrawerCount(ext, 15); kdi++) {
+                void *ksl = Gm_DynSlotPtr(ext, 15, kdi);
+                if (ksl && ((int *)ksl)[2] == (int)obj) {
+                    float *kw = (float *)ksl;
+                    kr0 = kw[6]; kr1 = kw[7]; kr2 = kw[8];
+                    break;
+                }
+            }
+            kang = (vt == 0x4D55D8) ? *(float *)((char *)obj + 0x10E4)
+                                    : *(float *)((char *)obj + 0x1138);
+            if (kr0!=0.0f || kr1!=0.0f || kr2!=0.0f) {
+                char tbuf8[256]; int tzi8;
+                float tmx8, tmy8, tmz8;
+                for (tzi8 = 0; tzi8 < 256; tzi8++) tbuf8[tzi8] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf8);
+                { float *tm8 = (float *)(tbuf8 + 4);
+                  if (Gm_ComposeBaseMatrix(tm8, kr0, kr1, kr2)) {
+                      float tax8[3] = {0,0,1};
+                      static const float AXk8[3] = {1,0,0};
+                      static const float AYk8[3] = {0,1,0};
+                      static const float AZk8[3] = {0,0,1};
+                      float tc0[3] = { tm8[0], tm8[4], tm8[8] };
+                      float tc1[3] = { tm8[1], tm8[5], tm8[9] };
+                      float tc2[3] = { tm8[2], tm8[6], tm8[10] };
+                      if (kr0!=0.0f) RotAboutAxis(tax8, AXk8, kr0);
+                      if (kr1!=0.0f) RotAboutAxis(tax8, AYk8, kr1);
+                      if (kr2!=0.0f) RotAboutAxis(tax8, AZk8, kr2);
+                      RotAboutAxis(tc0, tax8, kang); RotAboutAxis(tc1, tax8, kang); RotAboutAxis(tc2, tax8, kang);
+                      tm8[0]=tc0[0]; tm8[1]=tc1[0]; tm8[2]=tc2[0];
+                      tm8[4]=tc0[1]; tm8[5]=tc1[1]; tm8[6]=tc2[1];
+                      tm8[8]=tc0[2]; tm8[9]=tc1[2]; tm8[10]=tc2[2];
+                  } }
+                tmx8 = *(float *)((char *)obj + 0x10D4);
+                tmy8 = *(float *)((char *)obj + 0x10D8);
+                tmz8 = *(float *)((char *)obj + 0x10DC);
+                if (g_GfxSetPosition) SetPos_Native(tbuf8, tmx8, tmy8, tmz8);
+                { DWORD *tvt8 = *(DWORD **)obj;
+                  if (tvt8 && !IsBadReadPtr(tvt8, 0x60)) {
+                      void (__thiscall *t16k8)(DWORD) = (void (__thiscall*)(DWORD))tvt8[0x16];
+                      void (__thiscall *t15k8)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt8[0x15];
+                      if (t16k8) t16k8((DWORD)obj);
+                      if (t15k8) t15k8((DWORD)obj, tbuf8);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf8);
+                continue;
+            }
+        }
         if (vt == 0x4D5180 || vt == 0x4D5240) {
             float fr0, fr1, fr2, fang2;
             int fdi2;
