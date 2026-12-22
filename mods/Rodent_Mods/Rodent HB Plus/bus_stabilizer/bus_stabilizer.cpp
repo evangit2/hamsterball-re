@@ -8,12 +8,9 @@
  * overwrite the order table with the special list (one publish).
  * Anything else -> stand down for good this launch.
  *
- * Authority: the randomizer's board-change republish would stomp a
- * one-shot overwrite, so ownership flips with the hijack — once this
- * mod has hijacked, it RE-ASSERTS the special table on its own
- * board-change (its publish_special is the insurance), and the
- * randomizer's republish loses to it within a frame. The ready bit
- * stays 1 (it means "table complete", whoever owns it now).
+ * Authority: the randomizer publishes its table ONCE at startup
+ * (sticky notes persist all session) — so this mod's one overwrite of
+ * the table is final. No republish war, no per-frame re-assert.
  *
  * Without this mod, seed=61230 behaves as a plain deterministic
  * shuffle seed (randomizer v1.9+): no secrets, no special list.
@@ -211,8 +208,6 @@ static void publish_special(void) {
 }
 
 static int g_done = 0;      /* handshake decided (hijack or stand down) */
-static int g_hijacked = 0;
-static int g_lastBoard = 0;
 
 static void __thiscall game_update_impl(void *t) {
     float fv = 0.0f;
@@ -222,40 +217,22 @@ static void __thiscall game_update_impl(void *t) {
         g_installed = 1;
         slog("[stab] installed (seed listener)\r\n", 34);
     }
-    if (!g_done) {
-        unsigned seed;
-        /* Handshake bit: 0/absent = randomizer still publishing, keep
-         * listening. 1 = seed + table complete, decide once. */
-        if (!hbus_get(g_bus, "race.ready", &fv) || fv == 0.0f) return;
-        if (!hbus_get(g_bus, "race.seed", &fv)) return;
-        { unsigned bits; memcpy(&bits, &fv, 4); seed = bits; }
-        g_done = 1;
-        g_hijacked = (seed == 61230u);
-        { char lg[160]; int n = wsprintfA(lg, "[stab] ready seed=%u %s\r\n", seed,
-            g_hijacked ? "HIJACK (overwriting table with special list)" : "normal (standing down)"); slog(lg, n); }
-        if (g_hijacked) {
-            int made = materialise_secrets();
-            { char b[200]; int n = wsprintfA(b, "[stab] secret levels materialised=%d/4\r\n", made); slog(b, n); }
-            publish_special();
-            { int app = get_app_raw(); g_lastBoard = app ? profile_int(app, PROFILE_BOARD) : 0; }
-        }
-        return;
-    }
-    if (g_hijacked) {
-        /* Ownership: re-assert the special table every frame while a
-         * race is live. The randomizer re-publishes its own table on
-         * board change; re-asserting every frame wins within one frame
-         * regardless of tick order (45 small notes, no I/O). */
-        int app = get_app_raw();
-        int board = 0;
-        if (app) board = profile_int(app, PROFILE_BOARD);
-        if (board) {
-            g_lastBoard = board;
-            if (!IsBadReadPtr((void *)board, 0x875) &&
-                !*(unsigned char *)((char *)board + 0x874))
-                publish_special();
-        }
-    }
+    if (g_done) return;
+    /* Handshake bit: 0/absent = randomizer still publishing, keep
+     * listening. 1 = seed + table complete, decide once. The table is
+     * sticky and the randomizer publishes once, so this overwrite is
+     * final — nothing to re-assert. */
+    if (!hbus_get(g_bus, "race.ready", &fv) || fv == 0.0f) return;
+    if (!hbus_get(g_bus, "race.seed", &fv)) return;
+    { unsigned bits; unsigned seed; memcpy(&bits, &fv, 4); seed = bits;
+      g_done = 1;
+      { char lg[160]; int n = wsprintfA(lg, "[stab] ready seed=%u %s\r\n", seed,
+          seed == 61230u ? "HIJACK (overwriting table with special list)" : "normal (standing down)"); slog(lg, n); }
+      if (seed == 61230u) {
+          int made = materialise_secrets();
+          { char b[200]; int n = wsprintfA(b, "[stab] secret levels materialised=%d/4\r\n", made); slog(b, n); }
+          publish_special();
+      } }
 }
 
 static void __thiscall sc_dtor(void *t, int) { (void)t; }

@@ -305,8 +305,11 @@ static const char *__thiscall get_name(void *) { return "Level Randomizer"; }
 static const char *__thiscall get_author(void *) { return "RodentRacer"; }
 static int __thiscall get_ver(void *) { return HAMSTERBALL_API_VERSION; }
 static const char *__thiscall get_contrib(void *) { return "Hamsterbot"; }
-/* Randomizer v1.4: publish the per-slot order table (bus content+hash per slot). Called at startup; tick re-publishes the SAME table on
- * board change (sticky-note insurance only -- no advance, no re-pick). */
+/* Publish the per-slot order table ONCE at startup (bus content+hash
+ * per slot, then race.ready=1 LAST). The randomizer and bus_stabilizer
+ * are the only writers of these notes, and LEVEL/STR notes are sticky:
+ * published once, they persist for the whole session — no board-change
+ * republish needed, and a hijack overwrite is never stomped. */
 /* Carrier STR publish (optional): resolve hamsterbus.dll exports lazily.
  * With the carrier present, global_mod reads the full path string and
  * custom/secret picks work; without it, content+hash still covers all
@@ -382,26 +385,6 @@ static void __thiscall init_impl(void *t, void *api) {
     /* v1.4: publish the whole order table NOW (race 1 included). */
     publish_order("startup");
 }
-static void tick(void *t) {
-    int app, race, board;
-    (void)t;
-    if (!g_api || !g_bus || !g_enabled) return;
-    app = get_app_raw();
-    if (!app) return;
-    race = profile_int(app, PROFILE_RACE);
-    board = profile_int(app, PROFILE_BOARD);
-    if (race < 1 || race > 15 || !board) return;
-    /* New race load (board changed). Arm the NEXT pick under every slot:
-     * whichever race the menu picks next, hash+note match and that load
-     * is redirected to the pick. First load of a session: no publish yet
-     * has happened before the constructor reads it, so it uses RaceFiles.
-     * Subsequent loads follow the shuffled cycle. */
-    if (board == g_lastBoard) return;
-    g_lastBoard = board; g_lastRace = race;
-    /* board changed: re-publish same table below (insurance) */
-    publish_order("board-change");
-}
-static void __thiscall game_update_impl(void *t) { tick(t); }
 static void __thiscall noop1(void *, void *) {} /* onBallUpdate(Ball*): MUST take the arg (ret $4) or the loader stack leaks 4B/call -> crash in native Update */
 static void __thiscall noop2(void *, void *, float *) {}
 static void __thiscall noop3(void *, const char *, bool) {}
@@ -410,12 +393,13 @@ static void __thiscall noop5(void *, const char *, const char *) {}
 static void __thiscall noop6(void *, void *, char *) {}
 static void __thiscall noop7(void *) {}
 static void __thiscall noop8(void *, void *, void *) {}
-static void __thiscall scene_end_impl(void *) { g_lastBoard = 0; g_lastRace = -1; }
-static void __thiscall level_start_impl(void *) { g_lastBoard = 0; g_lastRace = -1; }
+static void __thiscall game_update_noop(void *) {}
+static void __thiscall scene_end_impl(void *) {}
+static void __thiscall level_start_impl(void *) {}
 static void *g_vtable[17] = {
     (void *)sc_dtor, (void *)get_name, (void *)get_author, (void *)get_ver,
     (void *)get_contrib, (void *)init_impl, (void *)noop1, (void *)noop2,
-    (void *)noop3, (void *)noop4, (void *)noop5, (void *)game_update_impl,
+    (void *)noop3, (void *)noop4, (void *)noop5, (void *)game_update_noop,
     (void *)noop6, (void *)noop7, (void *)noop8, (void *)scene_end_impl,
     (void *)level_start_impl
 };
