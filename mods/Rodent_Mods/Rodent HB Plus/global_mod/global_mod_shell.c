@@ -369,7 +369,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
      * writer so a boot crash is still captured; removed in sc_dtor. */
     if (!g_gmVeh) { g_gmVeh = AddVectoredExceptionHandler(1, Gm_Veh); InterlockedExchange(&g_gmCrashLogged, 0); }
     g_bus = hbus_init();
-    { static const char gm_banner[] = "[BUS] log=global_mod.log globalmod HB+ v1.0.0 verbose=0\r\n";
+    { static const char gm_banner[] = "[BUS] log=global_mod.log globalmod HB+ v1.1.0 verbose=0\r\n";
       wlog(gm_banner, (int)sizeof(gm_banner) - 1); }
     {
         char lbuf[96];
