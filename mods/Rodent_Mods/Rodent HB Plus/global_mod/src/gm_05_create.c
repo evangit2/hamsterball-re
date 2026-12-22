@@ -2014,6 +2014,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1100);
         if (mem) {
             obj = g_BreakBridgeCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (ctor fills +0x10E0/FC/F4/E4;
+             * alloc 0x1100). Pose pump reads type-11 slots. */
             { char bg2[192]; wsprintfA(bg2, "BBRIDGE ctor s1=%.16s obj=0x%08X vt=0x%08X board10D0=0x%08X mesh480=0x%08X", name, (DWORD)obj,
                 obj && !IsBadReadPtr(obj, 4) ? *(DWORD *)obj : 0,
                 obj && !IsBadReadPtr((char *)obj + 0x10D0, 4) ? *(DWORD *)((char *)obj + 0x10D0) : 0,
