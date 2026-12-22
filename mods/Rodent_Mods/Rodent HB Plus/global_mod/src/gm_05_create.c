@@ -621,6 +621,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             else obj = g_MaceCtor(mem, (int)board, meshVal);
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
+            /* v1.1.0: S1 euler x/y -> obj tail +0x1100/+0x1104 (ctor-free;
+             * alloc 0x110C ends at +0x110B, bake flag byte at +0x1108
+             * untouched). z2 rides drawer slot [8] only — pose pump
+             * reads z2 from the drawer/ext mirror, x2/y2 from obj. */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1100, &x2, 4);
+                memcpy((char *)obj + 0x1104, &y2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
                 if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);

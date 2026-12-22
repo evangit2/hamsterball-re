@@ -405,7 +405,7 @@ static void Feature_TipperVisual(void *board, int level) {
                       RotAboutAxis(tc0, tax2, tang2); RotAboutAxis(tc1, tax2, tang2); RotAboutAxis(tc2, tax2, tang2);
                       tm2[0]=tc0[0]; tm2[1]=tc1[0]; tm2[2]=tc2[0];
                       tm2[4]=tc0[1]; tm2[5]=tc1[1]; tm2[6]=tc2[1];
-                      tm2[8]=tc0[2]; tm2[9]=tc1[2]; tm2[10]=tc2[2]; }
+                      tm2[8]=tc0[2]; tm2[9]=tc1[2]; tm2[10]=tc2[2];
                   } }
                 tmx2 = *(float *)((char *)obj + 0x10D8);
                 tmy2 = *(float *)((char *)obj + 0x10DC);
@@ -419,6 +419,65 @@ static void Feature_TipperVisual(void *board, int level) {
                       if (t15k) t15k((DWORD)obj, tbuf2);
                   } }
                 if (g_TimerCleanup) g_TimerCleanup(tbuf2);
+                continue;
+            }
+        }
+        /* v1.1.0: tilted maces (Tower class 0x4D50C0; euler x/y in obj
+         * tail +0x1100/04, z from drawer/ext) are posed manually below.
+         * Native slot11 (0x43F3C0) bake + swing (0x43F859: ScaleZ(90-ang)
+         * + ScaleX(ang)) is world-axis; identity keeps the native pump. */
+        if (vt == 0x4D50C0) {
+            float mr0 = *(float *)((char *)obj + 0x1100);
+            float mr1 = *(float *)((char *)obj + 0x1104);
+            float mr2 = 0.0f;
+            int mdi;
+            if (mr0==0.0f && mr1==0.0f) {
+                /* z-only tilt or singleton mirror fallback */
+                mr2 = 0.0f; /* drawer scan below */
+                for (mdi = 1; mdi < Gm_DrawerCount(ext, 5); mdi++) {
+                    void *msl = Gm_DynSlotPtr(ext, 5, mdi);
+                    if (msl && ((int *)msl)[2] == (int)obj) { float *mw2 = (float *)msl; mr0 = mw2[6]; mr1 = mw2[7]; mr2 = mw2[8]; break; }
+                }
+            } else {
+                for (mdi = 1; mdi < Gm_DrawerCount(ext, 5); mdi++) {
+                    void *msl = Gm_DynSlotPtr(ext, 5, mdi);
+                    if (msl && ((int *)msl)[2] == (int)obj) { mr2 = ((float *)msl)[8]; break; }
+                }
+            }
+            if (mr0!=0.0f || mr1!=0.0f || mr2!=0.0f) {
+                char tbuf3[256]; int tzi3;
+                float mang = *(float *)((char *)obj + 0x10E8);
+                float tmx3, tmy3, tmz3;
+                for (tzi3 = 0; tzi3 < 256; tzi3++) tbuf3[tzi3] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf3);
+                { float *tm3 = (float *)(tbuf3 + 4);
+                  if (Gm_ComposeBaseMatrix(tm3, mr0, mr1, mr2)) {
+                      float tax3[3] = {0,0,1};
+                      static const float AXm[3] = {1,0,0};
+                      static const float AYm[3] = {0,1,0};
+                      static const float AZm[3] = {0,0,1};
+                      float tc0[3] = { tm3[0], tm3[4], tm3[8] };
+                      float tc1[3] = { tm3[1], tm3[5], tm3[9] };
+                      float tc2[3] = { tm3[2], tm3[6], tm3[10] };
+                      if (mr0!=0.0f) RotAboutAxis(tax3, AXm, mr0);
+                      if (mr1!=0.0f) RotAboutAxis(tax3, AYm, mr1);
+                      if (mr2!=0.0f) RotAboutAxis(tax3, AZm, mr2);
+                      RotAboutAxis(tc0, tax3, mang); RotAboutAxis(tc1, tax3, mang); RotAboutAxis(tc2, tax3, mang);
+                      tm3[0]=tc0[0]; tm3[1]=tc1[0]; tm3[2]=tc2[0];
+                      tm3[4]=tc0[1]; tm3[5]=tc1[1]; tm3[6]=tc2[1];
+                      tm3[8]=tc0[2]; tm3[9]=tc1[2]; tm3[10]=tc2[2];
+                  } }
+                tmx3 = *(float *)((char *)obj + 0x10D8);
+                tmy3 = *(float *)((char *)obj + 0x10DC);
+                tmz3 = *(float *)((char *)obj + 0x10E0);
+                { DWORD *tvt3 = *(DWORD **)obj;
+                  if (tvt3 && !IsBadReadPtr(tvt3, 0x60)) {
+                      void (__thiscall *t16m)(DWORD) = (void (__thiscall*)(DWORD))tvt3[0x16];
+                      void (__thiscall *t15m)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt3[0x15];
+                      if (t16m) t16m((DWORD)obj);
+                      if (t15m) t15m((DWORD)obj, tbuf3);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf3);
                 continue;
             }
         }
