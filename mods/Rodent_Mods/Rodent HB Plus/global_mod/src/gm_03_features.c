@@ -148,13 +148,15 @@ static void Feature_BridgeAnimation(void *board, int level) {
                         cd[0] = *(float *)((char *)cb + 0x164) - *pivotX;
                         cd[1] = *(float *)((char *)cb + 0x168) - *pivotY;
                         cd[2] = *(float *)((char *)cb + 0x16C) - *pivotZ;
-                        /* FIX v13.8: +0x778 is sticky (native never clears it:
-                         * two movb $1 sites, no clear). A ball marked by one
-                         * touch is still marked 200+ units away next rise and
-                         * gets swung in a huge arc (fling/teleport, then
-                         * killplane respawn). Gate on the ForEachBall radius
-                         * (500, 0x4CF3D8): too far to be on the deck means
-                         * don't carry, and clear the stale mark so one touch
+                        /* FIX v13.8: the native clear (Ball_Update 0x4061B5)
+                         * runs inside the ball's own update; a mark can
+                         * outlive its touch whenever that update is skipped
+                         * (our rise runs as a feature, not inside the ball
+                         * update) — a stale-marked ball 200+ units away gets
+                         * swung in a huge arc (fling/teleport, then killplane
+                         * respawn). Gate on the ForEachBall radius (500,
+                         * 0x4CF3D8): too far to be on the deck means don't
+                         * carry, and clear the stale mark so one touch
                          * doesn't doom every future rise. */
                         { float d2 = cd[0]*cd[0] + cd[1]*cd[1] + cd[2]*cd[2];
                           if (d2 > 250000.0f) {
@@ -2251,10 +2253,13 @@ static void Feature_SwirlZones(void *board, int level) {
         }
     }
     /* Rider carry (drawer-driven, every board): the ball's center-relative
-     * offset is rotated kinematically (native Dizzy blocks 4/5 constants);
-     * custom levels marked riders (+0x778/+0x779) but never carried them
-     * (and +0x778 is sticky). Drive every wheel/swirl drawer center here:
-     * nearest center within 500u carries, none in range clears the mark. */
+     * offset is rotated kinematically (native Dizzy blocks 4/5 constants).
+     * Natively, Ball_Update (0x4061B5) zeroes the +0x778 flag block every
+     * frame and the touch handlers re-set it only while touching, so the
+     * carry lasts exactly as long as the touch lasts. Drive it from the
+     * exact touched wheel/swirl when known (v1.1.2+ identity slot, below),
+     * else nearest center — either way within the 500u gate; no candidate
+     * in range clears the mark instead of leaving a stale carry armed. */
     if (Gm_DrawerCount(ext, 1) > 0 || Gm_DrawerCount(ext, 2) > 0) {
         int ci = g_AthenaListGetIterator((void *)((char *)board + UNI_BALL_LIST));
         *(int *)((char *)board + UNI_BALL_ITER + ci * 4) = 0;
@@ -2323,14 +2328,17 @@ static void Feature_SwirlZones(void *board, int level) {
                                 nsr0 = ((float*)sl2)[6]; nsr1 = ((float*)sl2)[7]; nsr2 = ((float*)sl2)[8]; } }
                       } }
                   } }
-                /* v1.1.2 exact-wheel stickiness: the touch handler
-                 * (shell N:WATERWHEEL) stashes the exact drawer idx in
-                 * UNI_WHEEL_STICKY_IDX. While that wheel is in the 500u
-                 * gate, carry about IT (no nearest-center flip between
-                 * overlapping wheels). Stale idx (>= count) falls back
-                 * to nearest. Cleared when the mark drops (below). */
+                /* v1.1.3 per-ball exact-wheel identity: the touch
+                 * handler (shell N:WATERWHEEL) stashes the exact drawer
+                 * idx in ball+0x77A (BALL_WHEEL_IDX_OFS). Ball_Update's
+                 * per-frame zero kills it with the mark, so nothing to
+                 * clean up here. While that wheel is in the 500u gate,
+                 * carry about IT (no nearest-center flip between
+                 * overlapping wheels); unresolved (-1) falls back to
+                 * nearest. (Replaces the v1.1.2 board-global ext
+                 * singleton, which two balls fought over.) */
                 if (hasW) {
-                    int stickW = *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX);
+                    int stickW = *(signed char *)((char *)carr + BALL_WHEEL_IDX_OFS);
                     if (stickW >= 0 && stickW < Gm_DrawerCount(ext, 1)) {
                         float scx, scy, scz, ser0, ser1, ser2, sd2;
                         if (stickW == 0) {
@@ -2364,7 +2372,7 @@ static void Feature_SwirlZones(void *board, int level) {
                  * the wheel's own axle (R_base * local Y) via Rodrigues —
                  * reduces to the constants above at identity. */
                 if (hasW) {
-                    if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = -1; }
+                    if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; }
                     else if (nwr0==0.0f && nwr1==0.0f && nwr2==0.0f) {
                         float ry = by - nwy, rz = bz - nwz;
                         *(float *)(carr + BALL_POS_Y_OFS) = nwy + 0.9999619f * ry + 0.0087265f * rz;
@@ -2400,9 +2408,10 @@ static void Feature_SwirlZones(void *board, int level) {
                  * (native 0x41E1C4), which only runs on UNMARKED balls).
                  * Angle follows App+0x23C like the visual: 0.5 normal,
                  * 0.25 practice (native 0x41DDD0/DA). */
-                /* v1.1.2 exact-swirl stickiness (see wheel note above). */
+                /* v1.1.3 per-ball exact-swirl identity (ball+0x77B;
+                 * see wheel note above). */
                 if (hasS && !inTar) {
-                    int stickS = *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX);
+                    int stickS = *(signed char *)((char *)carr + BALL_SWIRL_IDX_OFS);
                     if (stickS >= 0 && stickS < Gm_DrawerCount(ext, 2)) {
                         float scx2, scy2, scz2, ser02, ser12, ser22, sd22;
                         if (stickS == 0) {
@@ -2431,7 +2440,7 @@ static void Feature_SwirlZones(void *board, int level) {
                 }
                 swirl_carry_apply: ;
                 if (hasS && !inTar) {
-                    if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = -1; }
+                    if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; }
                     else {
                         float st, ct;
                         *(int *)(carr + 0x78C) = 5;

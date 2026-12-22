@@ -2668,26 +2668,28 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WATERWHEEL)) && my_strnicmp(nm, "N:WATERWHEEL", 12) == 0) {
                     *(unsigned char *)((char *)lb + 0x778) = 1;
-                    /* v1.1.2 exact-wheel stickiness (wobbly pattern):
+                    /* v1.1.3 exact-wheel identity (wobbly pattern, per-ball):
                      * the host pair names the touched wheel exactly;
-                     * stash its drawer idx so the per-frame carry in
-                     * gm_03 sticks to it instead of nearest-center. */
+                     * stash its drawer idx in the ball (+0x77A) so the
+                     * per-frame carry in gm_03 rides THAT wheel instead
+                     * of nearest-center. Ball_Update zeroes the block
+                     * every frame; an unresolved touch leaves -1 and
+                     * the carry falls back to nearest. */
                     { int wex2 = gm_exact_obj(board, ext, 1, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+                      int widx = -1;
                       if (wex2) {
                           int ndW = Gm_DrawerCount(ext, 1);
                           int wiW;
                           for (wiW = 1; wiW < ndW; wiW++) {
                               void *swl = Gm_DynSlotPtr(ext, 1, wiW);
-                              if (swl && ((int *)swl)[2] == wex2) {
-                                  *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = wiW;
-                                  break;
-                              }
+                              if (swl && ((int *)swl)[2] == wex2) { widx = wiW; break; }
                           }
-                          if (wiW >= ndW) {
+                          if (widx < 0) {
                               DWORD *t0w = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-                              if ((int)t0w[1 * 4] == wex2) *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = 0;
+                              if ((int)t0w[1 * 4] == wex2) widx = 0;
                           }
                       }
+                      *(signed char *)((char *)lb + BALL_WHEEL_IDX_OFS) = (signed char)widx;
                     }
                     if (gm_throttle(1)) { char lb2[64]; int n2 = wsprintfA(lb2, "[diz] WATERWHEEL\r\n"); wlog(lb2, n2); }
                 }
@@ -2806,23 +2808,23 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SWIRL)) && my_stricmp(nm, "N:SWIRL") == 0) {
                     *(unsigned char *)((char *)lb + 0x779) = 1;
-                    /* v1.1.2: exact-swirl stickiness (see WATERWHEEL). */
+                    /* v1.1.3: exact-swirl identity into the ball (+0x77B;
+                     * see WATERWHEEL). */
                     { int sex2 = gm_exact_obj(board, ext, 2, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+                      int sidx = -1;
                       if (sex2) {
                           int ndS = Gm_DrawerCount(ext, 2);
                           int wiS;
                           for (wiS = 1; wiS < ndS; wiS++) {
                               void *ssl2 = Gm_DynSlotPtr(ext, 2, wiS);
-                              if (ssl2 && ((int *)ssl2)[2] == sex2) {
-                                  *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = wiS;
-                                  break;
-                              }
+                              if (ssl2 && ((int *)ssl2)[2] == sex2) { sidx = wiS; break; }
                           }
-                          if (wiS >= ndS) {
+                          if (sidx < 0) {
                               DWORD *t0s = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-                              if ((int)t0s[2 * 4] == sex2) *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = 0;
+                              if ((int)t0s[2 * 4] == sex2) sidx = 0;
                           }
                       }
+                      *(signed char *)((char *)lb + BALL_SWIRL_IDX_OFS) = (signed char)sidx;
                     }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIT)) && my_stricmp(nm, "E:LIMIT") == 0) {

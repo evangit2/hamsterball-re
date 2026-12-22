@@ -1350,12 +1350,19 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_GEAR_MESH        0x86DC  /* Gear mesh (Impossible) */
 #define UNI_BIGGEAR_MESH     0x86E0  /* BigGear mesh (Impossible) */
 #define UNI_WATER_ROT_X      0x86E4  /* WaterWheel base rot X (fallback file) */
-/* v1.1.2: sticky exact-wheel carry (per-ball last exact drawer idx).
- * Slot choice: 0x86B4/B8/BC are UNI_WHEELEMBED_V* — defined but NEVER
- * read/written anywhere (verified); reuse expanded below. Wheel idx
- * lives at VX (int), swirl idx at VY (int), reserved VZ. */
-#define UNI_WHEEL_STICKY_IDX  UNI_WHEELEMBED_VX  /* int drawer idx, -1=none */
-#define UNI_SWIRL_STICKY_IDX  UNI_WHEELEMBED_VY  /* int drawer idx, -1=none */
+/* v1.1.2/v1.1.3: exact-wheel/swirl stickiness. The v1.1.2 ext
+ * singleton (UNI_WHEELEMBED_VX/VY) was board-global, so two balls
+ * fought over it. v1.1.3 moves identity PER-BALL into the native
+ * flag block (Ball_Update 0x4061B5 zeroes ball+0x778..0x787 every
+ * frame before re-touch — the slots die with the mark natively,
+ * no mod bookkeeping): the touch handler stores the exact drawer
+ * idx at +0x77A (wheel) / +0x77B (swirl); -1 = unresolved. Vanilla
+ * never touches 0x77A/0x77B (0 refs in exe — proven). The UNI_*
+ * defines remain as documentation of the retired ext slots. */
+#define BALL_WHEEL_IDX_OFS  0x77A  /* signed byte: exact wheel drawer idx, -1=none */
+#define BALL_SWIRL_IDX_OFS  0x77B  /* signed byte: exact swirl drawer idx, -1=none */
+#define UNI_WHEEL_STICKY_IDX  UNI_WHEELEMBED_VX  /* RETIRED v1.1.3 (unused) */
+#define UNI_SWIRL_STICKY_IDX  UNI_WHEELEMBED_VY  /* RETIRED v1.1.3 (unused) */
 #define UNI_WATER_ROT_Y      0x86E8  /* WaterWheel base rot Y */
 #define UNI_WATER_ROT_Z      0x86EC  /* WaterWheel base rot Z */
 #define UNI_TIPPER_ROT_X     0x86F0  /* Tipper base rot X (separate from WaterWheel) */
