@@ -696,6 +696,27 @@ static int CatapultParseVec(const char *name, float *up, float *fwd) {
 }
 /* Fling override, called from the 0x438179 hook stub (obj in ESI at the
  * Ball_SetVec3AtOffset call). Replaces the native dir with (0,up,fwd). */
+/* v1.1.0: per-catapult S1 euler (tilt). Stored at create; the fling
+ * override rotates the (0,up,fwd) vector by Rbase so a tilted catapult
+ * throws along its tilted plane. Identity = native vector untouched. */
+#define CATAPULT_ROT_MAX 32
+static void *g_catRotObj[CATAPULT_ROT_MAX];
+static float g_catRotX[CATAPULT_ROT_MAX];
+static float g_catRotY[CATAPULT_ROT_MAX];
+static float g_catRotZ[CATAPULT_ROT_MAX];
+static int g_catRotCount = 0;
+static void CatapultSetRot(void *obj, float rx, float ry, float rz) {
+    int i;
+    if (!obj) return;
+    if (rx==0.0f && ry==0.0f && rz==0.0f) return;
+    for (i = 0; i < g_catRotCount; i++) if (g_catRotObj[i] == obj) { g_catRotX[i] = rx; g_catRotY[i] = ry; g_catRotZ[i] = rz; return; }
+    if (g_catRotCount < CATAPULT_ROT_MAX) { g_catRotObj[g_catRotCount] = obj; g_catRotX[g_catRotCount] = rx; g_catRotY[g_catRotCount] = ry; g_catRotZ[g_catRotCount] = rz; g_catRotCount++; }
+}
+static int CatapultGetRot(void *obj, float *rx, float *ry, float *rz) {
+    int i;
+    for (i = 0; i < g_catRotCount; i++) if (g_catRotObj[i] == obj) { *rx = g_catRotX[i]; *ry = g_catRotY[i]; *rz = g_catRotZ[i]; return 1; }
+    return 0;
+}
 void CatapultFlingOverride(void *obj, float *dir) {
     float up, fwd;
     if (CatapultGetVec(obj, &up, &fwd)) {
@@ -710,6 +731,24 @@ void CatapultFlingOverride(void *obj, float *dir) {
            * the shared created-log writer declared in gm_11 chain. */
           extern void Gm_LogSkip(const char *line); Gm_LogSkip(fl); }
         dir[0] = 0.0f; dir[1] = up; dir[2] = fwd;
+        /* v1.1.0: tilted catapult throws along its tilted plane
+         * (Rbase * (0,up,fwd), Rodrigues in gm_03 helpers — duplicated
+         * here in miniature to keep the hook TU self-contained). */
+        { float crx, cry, crz;
+          if (CatapultGetRot(obj, &crx, &cry, &crz)) {
+              float thx = crx * 0.01745329252f;
+              float thy = cry * 0.01745329252f;
+              float thz = crz * 0.01745329252f;
+              float v0 = 0.0f, v1 = up, v2 = fwd;
+              float c, s, t;
+              if (crx != 0.0f) { c = 1.0f - thx*thx*0.5f; s = thx - thx*thx*thx*0.16666667f;
+                  t = v1; v1 = c*t - s*v2; v2 = s*t + c*v2; }
+              if (cry != 0.0f) { c = 1.0f - thy*thy*0.5f; s = thy - thy*thy*thy*0.16666667f;
+                  t = v0; v0 = c*t + s*v2; v2 = -s*t + c*v2; }
+              if (crz != 0.0f) { c = 1.0f - thz*thz*0.5f; s = thz - thz*thz*thz*0.16666667f;
+                  t = v0; v0 = c*t - s*v1; v1 = s*t + c*v1; }
+              dir[0] = v0; dir[1] = v1; dir[2] = v2; }
+        }
     }
 }
 typedef void (__fastcall *Timer_Init_t)(void *out);

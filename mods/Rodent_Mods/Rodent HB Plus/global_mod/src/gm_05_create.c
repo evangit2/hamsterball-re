@@ -520,6 +520,16 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                   vup = 12.0f; vfwd = -12.0f;
               }
               CatapultSetVec(obj, vup, vfwd);
+              /* v1.1.0: S1 euler tilt (fling rotates by Rbase in the
+               * 0x438179 override; identity = no-op). Also mirrored to
+               * obj tail for the pose pump (+0x1108/0x110C free: ctor
+               * writes +0x1104=17.0 only). */
+              if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                  CatapultSetRot(obj, x2, y2, z2);
+                  memcpy((char *)obj + 0x1108, &x2, 4);
+                  memcpy((char *)obj + 0x110C, &y2, 4);
+                  memcpy((char *)obj + 0x1110, &z2, 4);
+              }
               { char cv[96]; wsprintfA(cv, "CATAPULT vec obj=0x%08X up=%d fwd=%d", (DWORD)obj, (int)(vup * 100.0f), (int)(vfwd * 100.0f)); Gm_LogSkip(cv); } }
             /* Fling profile: obj+0x1100 left at the ctor default 0 (Tower).
              * Master launch behavior is carried by the S1 vector
