@@ -4,7 +4,7 @@
 #endif
 #ifndef GM_DYN_IDX0_BASE
 #define GM_DYN_IDX0_BASE 0xBEE0 /* mirror of gm_11: 16 native families */
-#define GM_DYN_IDX0_CUST_BASE 0xBDE0 /* v1.1.0: custom families 16..31 */
+#define GM_DYN_IDX0_CUST_BASE 0xBF2C /* v1.1.0: custom families 16..31 (mirror gm_11) */
 #endif
 static int Gm_DrawerCount(void *ext, int type);
 /* v39.8 (wobbly pattern): resolve the touched entity to its drawer index.

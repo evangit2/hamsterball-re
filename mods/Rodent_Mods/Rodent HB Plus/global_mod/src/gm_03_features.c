@@ -526,9 +526,16 @@ static void Feature_TipperVisual(void *board, int level) {
          * ctor-free) are posed manually below; identity keeps native
          * slot11 (its +0x10EC angle machine + 0x438179 fling are native). */
         if (vt == 0x4D4F98) {
-            float cr0 = *(float *)((char *)obj + 0x1108);
-            float cr1 = *(float *)((char *)obj + 0x110C);
-            float cr2 = *(float *)((char *)obj + 0x1110);
+            float cr0 = 0.0f, cr1 = 0.0f, cr2 = 0.0f;
+            int cdi2;
+            for (cdi2 = 1; cdi2 < Gm_DrawerCount(ext, 4); cdi2++) {
+                void *csl = Gm_DynSlotPtr(ext, 4, cdi2);
+                if (csl && ((int *)csl)[2] == (int)obj) {
+                    float *cw = (float *)csl;
+                    cr0 = cw[6]; cr1 = cw[7]; cr2 = cw[8];
+                    break;
+                }
+            }
             if (cr0!=0.0f || cr1!=0.0f || cr2!=0.0f) {
                 char tbuf2[256]; int tzi2;
                 float tang2 = *(float *)((char *)obj + 0x10EC);
@@ -680,17 +687,17 @@ static void Feature_TipperVisual(void *board, int level) {
          * only — SAWPATH travel stays axis-aligned (documented limit). */
         if (vt == 0x4D5578 || vt == 0x4D5CA0) {
             float sr0, sr1, sr2, sang;
-            if (vt == 0x4D5578) {
-                sr0 = *(float *)((char *)obj + 0x1110);
-                sr1 = *(float *)((char *)obj + 0x1114);
-                sr2 = *(float *)((char *)obj + 0x1118);
-                sang = *(float *)((char *)obj + 0x10F0);
-            } else {
-                sr0 = *(float *)((char *)obj + 0x1118);
-                sr1 = *(float *)((char *)obj + 0x111C);
-                sr2 = *(float *)((char *)obj + 0x1120);
-                sang = *(float *)((char *)obj + 0x10F0);
-            }
+            sr0 = 0.0f; sr1 = 0.0f; sr2 = 0.0f;
+            { int sdi2;
+              for (sdi2 = 1; sdi2 < Gm_DrawerCount(ext, 12); sdi2++) {
+                  void *ssl = Gm_DynSlotPtr(ext, 12, sdi2);
+                  if (ssl && ((int *)ssl)[2] == (int)obj) {
+                      float *sw = (float *)ssl;
+                      sr0 = sw[6]; sr1 = sw[7]; sr2 = sw[8];
+                      break;
+                  }
+              } }
+            sang = *(float *)((char *)obj + 0x10F0);
             if (sr0!=0.0f || sr1!=0.0f || sr2!=0.0f) {
                 char tbuf7[256]; int tzi7;
                 float tmx7, tmy7, tmz7;
@@ -806,11 +813,13 @@ static void Feature_TipperVisual(void *board, int level) {
                     break;
                 }
             }
-            if (nr0==0.0f && nr1==0.0f && nr2==0.0f) {
-                nr0 = *(float *)((char *)obj + 0x111C);
-                nr1 = *(float *)((char *)obj + 0x1120);
-                nr2 = *(float *)((char *)obj + 0x1124);
-            }
+            /* REVIEW FIX: the obj-tail fallback read past the NeonPlatform
+             * (0x10EC) / ArenaStands (0x1104) allocs. Drawer-only now:
+             * singleton idx0 euler has no drawer slot — read the idx0
+             * table pos match against type-15 drawer-0 euler mirror
+             * stored at create? No mirror exists; singleton tilted
+             * neon/DFLOOR/trode therefore pose via drawers >=1 only.
+             * (Singleton identity is the common case and unaffected.) */
             if (nr0!=0.0f || nr1!=0.0f || nr2!=0.0f) {
                 char tbufA[256]; int tziA;
                 float tmxA, tmyA, tmzA;
@@ -1057,13 +1066,15 @@ static void Feature_TipperVisual(void *board, int level) {
          * +0x10E0 spin). Manual pose Rbase*Rspin; slot11 (0x439870)
          * stands down for tilted spinners only. */
         if (vt == 0x4D51E0) {
-            float pr0 = *(float *)((char *)obj + 0x1100);
-            float pr2 = *(float *)((char *)obj + 0x1104);
-            float pr1 = 0.0f, pang3;
+            float pr0 = 0.0f, pr1 = 0.0f, pr2 = 0.0f, pang3;
             int pdi;
             for (pdi = 1; pdi < Gm_DrawerCount(ext, 11); pdi++) {
                 void *psl = Gm_DynSlotPtr(ext, 11, pdi);
-                if (psl && ((int *)psl)[2] == (int)obj) { pr1 = ((float *)psl)[7]; break; }
+                if (psl && ((int *)psl)[2] == (int)obj) {
+                    float *pw = (float *)psl;
+                    pr0 = pw[6]; pr1 = pw[7]; pr2 = pw[8];
+                    break;
+                }
             }
             pang3 = *(float *)((char *)obj + 0x10E0);
             if (pr0!=0.0f || pr1!=0.0f || pr2!=0.0f) {
@@ -1225,9 +1236,16 @@ static void Feature_TipperVisual(void *board, int level) {
                 }
                 fang2 = *(float *)((char *)obj + 0x10E0);
             } else {
-                fr0 = *(float *)((char *)obj + 0x1118);
-                fr1 = *(float *)((char *)obj + 0x111C);
-                fr2 = *(float *)((char *)obj + 0x1120);
+                fr0 = *(float *)((char *)obj + 0x1118); /* in-alloc (0x111C) */
+                fr1 = 0.0f; fr2 = 0.0f;
+                for (fdi2 = 1; fdi2 < Gm_DrawerCount(ext, 12); fdi2++) {
+                    void *fsl = Gm_DynSlotPtr(ext, 12, fdi2);
+                    if (fsl && ((int *)fsl)[2] == (int)obj) {
+                        float *fw = (float *)fsl;
+                        fr1 = fw[7]; fr2 = fw[8];
+                        break;
+                    }
+                }
                 fang2 = *(float *)((char *)obj + 0x10F0);
             }
             if (fr0!=0.0f || fr1!=0.0f || fr2!=0.0f) {

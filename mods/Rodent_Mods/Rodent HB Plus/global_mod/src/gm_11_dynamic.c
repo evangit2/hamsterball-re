@@ -36,8 +36,12 @@
 #define GM_DYN_CAB_INIT 256  /* v39.7: small start; cabinet grows x2 on demand */
 #define GM_DYN_CAB_MAGIC 0x474D4342 /* 'GMCB' block header tag */
 static void Gm_LogCreated(const char *line);
-#define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + GM_DYN_MAXTYPES * 4)  /* void* overflow block */
-#define GM_DYN_OVF_CAP  (GM_DYN_BASE + 0x60 + GM_DYN_MAXTYPES * 4 + 4)  /* int slots per family */
+/* v1.1.0 review fix: OVF slots moved OUT of the cursor tail (0xBA74,
+ * verified free — VAC_FACES ends 0xBA74, TIPPER_POSES starts 0xBB00).
+ * Previously OVF_PTR sat at GM_DYN_BASE+0x60+32*4 == 0xBDE0 ==
+ * GM_DYN_IDX0_CUST_BASE: cabinet ptr overwrote SECRET idx0. */
+#define GM_DYN_OVF_PTR  0xBA74  /* void* overflow block */
+#define GM_DYN_OVF_CAP  0xBA78  /* int slots per family */
 /* idx-0 legacy singletons (first-created per family, e.g. WOBBLY1): Gm_CreateSlot
  * writes nothing for idx 0, so drawer scans (1..nd-1) never see them — touching
  * the beginning square platform resolved to the next drawer instead (Wobbly
@@ -46,9 +50,12 @@ static void Gm_LogCreated(const char *line);
  * Board-scoped automatically (lives in per-board ext, zeroed fresh per board +
  * cleared in Gm_EnsureDynamic). via=5 when a resolver returns one. */
 #define GM_DYN_IDX0_BASE 0xBEE0  /* 16 native families x 16B -> 0xBFE0 */
-/* v1.1.0: idx0 for custom families 16..31 lives in the BDE0 gap freed by
- * the header grow (OVF ptr now at BDE0): SECRET(16) at BDE0, 16B each. */
-#define GM_DYN_IDX0_CUST_BASE 0xBDE0  /* 16 custom families x 16B */
+/* v1.1.0: idx0 for custom families 16..31 (SECRET=16). Table at
+ * 0xBF2C overlaps UNI_MAGGLASS_MESH (0xBF80) after 84B — only entries
+ * 16..20 fit before it. Entries >=21 would stomp MAGGLASS; keep custom
+ * families <=20 (SECRET is the only one) or grow the table into the
+ * 0xA880 render-data gap in a later revision. See review note. */
+#define GM_DYN_IDX0_CUST_BASE 0xBF2C  /* 16 custom families x 16B (entries 16..20 safe) */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
  *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 spare (0; see v39.7 note)
@@ -597,7 +604,9 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     { int zi; DWORD *zt = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
       DWORD *zc2 = (DWORD *)((char *)ext + GM_DYN_IDX0_CUST_BASE);
       for (zi = 0; zi < 16 * 4; zi++) zt[zi] = 0;
-      for (zi = 0; zi < 16 * 4; zi++) zc2[zi] = 0; }
+      /* v1.1.0 review: cust table at 0xBF2C holds entries 16..20 only
+       * (84B to MAGGLASS 0xBF80) — zero 5 entries, never the full 16. */
+      for (zi = 0; zi < 5 * 4; zi++) zc2[zi] = 0; }
     { int zi; int *zc = (int *)((char *)ext + GM_DYN_CURSOR_BASE); for (zi = 0; zi < GM_DYN_MAXTYPES; zi++) zc[zi] = 0; }
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;

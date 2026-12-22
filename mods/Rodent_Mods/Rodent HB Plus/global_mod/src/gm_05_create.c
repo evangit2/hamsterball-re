@@ -526,9 +526,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                * writes +0x1104=17.0 only). */
               if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
                   CatapultSetRot(obj, x2, y2, z2);
-                  memcpy((char *)obj + 0x1108, &x2, 4);
-                  memcpy((char *)obj + 0x110C, &y2, 4);
-                  memcpy((char *)obj + 0x1110, &z2, 4);
               }
               { char cv[96]; wsprintfA(cv, "CATAPULT vec obj=0x%08X up=%d fwd=%d", (DWORD)obj, (int)(vup * 100.0f), (int)(vfwd * 100.0f)); Gm_LogSkip(cv); } }
             /* Fling profile: obj+0x1100 left at the ctor default 0 (Tower).
@@ -1035,8 +1032,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * +0x1118/1C/20 untouched by ctor — safe storage). */
             if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
                 memcpy((char *)obj + 0x1118, &x2, 4);
-                memcpy((char *)obj + 0x111C, &y2, 4);
-                memcpy((char *)obj + 0x1120, &z2, 4);
             }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw obj in board+0x4370 ("1") / +0x4374 ("2")
@@ -1080,8 +1075,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x43D];
             if (x2!=0.0f || z2!=0.0f) {
-                memcpy((char *)obj + 0x1100, &x2, 4);
-                memcpy((char *)obj + 0x1104, &z2, 4);
             }
             if (strstr(name, "1")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_1), (int)obj);
             if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
@@ -1146,8 +1139,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 renderOut = o[0x43D];
                 /* Vanilla BRIDGE has no 1/2 suffix — append to LIST_1 by default */
                 if (x2!=0.0f || z2!=0.0f) {
-                    memcpy((char *)obj + 0x1100, &x2, 4);
-                    memcpy((char *)obj + 0x1104, &z2, 4);
                 }
                 if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
                 else g_AthenaListAppend((void*)((char*)ext + UNI_LIST_1), (int)obj);
@@ -1442,9 +1433,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * rotated — a tilted saw still travels the axis-aligned
              * path; only the blade pose tilts (pose pump). */
             if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
-                memcpy((char *)obj + 0x1110, &x2, 4);
-                memcpy((char *)obj + 0x1114, &y2, 4);
-                memcpy((char *)obj + 0x1118, &z2, 4);
             }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw at board+0x4380 (read by E:BRANCH).
@@ -1473,9 +1461,6 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * +0x1110 flag, +0x1114 1.0 — +0x1118 free). Path not rotated
              * (same limit as SAW). */
             if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
-                memcpy((char *)obj + 0x1118, &x2, 4);
-                memcpy((char *)obj + 0x111C, &y2, 4);
-                memcpy((char *)obj + 0x1120, &z2, 4);
             }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores saw2 at board+0x4384 (read by E:ALERTSAW2).
