@@ -25,6 +25,7 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
 void Feature_SecretPose(void *board, int level); /* gm_03: tilted-secret pose (v1.1.0) */
+void Feature_GluebiePose(void *board); /* gm_03: tilted-gluebie pose (v1.1.0) */
 static void RotAboutAxis(float v[3], const float ax[3], float deg);
 static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3]);
 static int Gm_ComposeBaseMatrix(float *m16, float rx, float ry, float rz);
@@ -1569,6 +1570,8 @@ board_additive:
      * Presence = UNI_SECRET_OBJ/drawer-16 (no FEAT bit needed: get-only
      * ext read, returns immediately when no secret exists). */
     Feature_SecretPose(board, level);
+    /* Gluebie pose (v1.1.0): tilted gluebies only; identity = no-op. */
+    Feature_GluebiePose(board);
     /* Windmill (Tower) */
     if (features & FEAT_WINDMILL) {
         if (featDbg < 3) DebugLog("  [update] Feature_Windmill...");

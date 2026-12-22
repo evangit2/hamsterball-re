@@ -615,6 +615,92 @@ void Feature_SecretPose(void *board, int level)
     }
 }
 
+/* v1.1.0: gluebie pose pump. Native slot11 (0x43ECC0) recomposes the
+ * timer every frame (ScaleX(-0x10F0) + wave + SetPos home + ovt[0x54]
+ * draw) and bakes the prox center from the composed timer. Tilted
+ * gluebies (S1 euler stored by create) need Rbase folded in, so the
+ * pump stands them down and reposes manually: same timer sequence with
+ * the base builders folded in (GEAR order), prox center = home pos
+ * (sphere check is orientation-free — center is the anchor).
+ * Identity gluebies keep the native pump untouched. */
+static void Feature_GluebiePose(void *board)
+{
+    DWORD *items;
+    int ni, i;
+    void *ext = GetBoardExt(board);
+    if (!ext) return;
+    if (*(BYTE*)((char*)board+0x874)) return; /* pause freeze, matches native */
+    if (!g_TimerInit || !g_TimerCleanup || !g_GfxSetPosition) return;
+    if (!g_AthenaListGetSize) return;
+    ni = g_AthenaListGetSize((void *)((char *)board + UNI_OBJ_LIST));
+    if (ni <= 0) return;
+    items = *(DWORD **)((char *)board + UNI_OBJ_LIST + 0x40C);
+    if (!items || IsBadReadPtr((void *)items, ni * 4)) return;
+    for (i = 0; i < ni; i++) {
+        DWORD obj = items[i];
+        DWORD vt;
+        float tr0, tr1, tr2;
+        if (!obj || IsBadReadPtr((void *)obj, 0x110C)) continue;
+        vt = *(DWORD *)obj;
+        if (vt != 0x4D4F38) continue; /* gluebie class only */
+        /* Euler source: obj tail slots (create-written) else ext mirror
+         * (singleton). Drawer euler is authoritative when present. */
+        tr0 = *(float *)((char *)obj + 0x10EC);
+        tr1 = *(float *)((char *)obj + 0x10F0);
+        tr2 = *(float *)((char *)obj + 0x10F4);
+        if (tr0==0.0f && tr1==0.0f && tr2==0.0f) {
+            /* Singleton fallback: obj is the mirrored singleton? */
+            DWORD sg = *(DWORD *)((char *)ext + UNI_GLUEBIE_OBJ);
+            if (sg != obj) continue;
+            tr0 = *(float *)((char *)ext + UNI_GLUEBIE_ROT_X);
+            tr1 = *(float *)((char *)ext + UNI_GLUEBIE_ROT_Y);
+            tr2 = *(float *)((char *)ext + UNI_GLUEBIE_ROT_Z);
+            if (tr0==0.0f && tr1==0.0f && tr2==0.0f) continue; /* identity: native pump */
+        }
+        {
+            char tbuf[256];
+            int tzi;
+            float tang = tr1; /* door-style Y seed (create parity) */
+            float *tm;
+            float tnx, tny, tnz;
+            for (tzi = 0; tzi < 256; tzi++) tbuf[tzi] = 0;
+            if (g_TimerInit) g_TimerInit(tbuf);
+            tm = (float *)(tbuf + 4);
+            if (!Gm_ComposeBaseMatrix(tm, tr0, tr1, tr2)) continue;
+            { float tax2[3] = {0,0,1};
+              static const float AXg[3] = {1,0,0};
+              static const float AYg[3] = {0,1,0};
+              static const float AZg[3] = {0,0,1};
+              float c0[3] = { tm[0], tm[4], tm[8] };
+              float c1[3] = { tm[1], tm[5], tm[9] };
+              float c2[3] = { tm[2], tm[6], tm[10] };
+              if (tr0!=0.0f) RotAboutAxis(tax2, AXg, tr0);
+              if (tr1!=0.0f) RotAboutAxis(tax2, AYg, tr1);
+              if (tr2!=0.0f) RotAboutAxis(tax2, AZg, tr2);
+              RotAboutAxis(c0, tax2, tang); RotAboutAxis(c1, tax2, tang); RotAboutAxis(c2, tax2, tang);
+              tm[0]=c0[0]; tm[1]=c1[0]; tm[2]=c2[0];
+              tm[4]=c0[1]; tm[5]=c1[1]; tm[6]=c2[1];
+              tm[8]=c0[2]; tm[9]=c1[2]; tm[10]=c2[2]; }
+            tnx = *(float *)((char *)obj + 0x10D4);
+            tny = *(float *)((char *)obj + 0x10D8);
+            tnz = *(float *)((char *)obj + 0x10DC);
+            if (g_GfxSetPosition) SetPos_Native(tbuf, tnx, tny, tnz);
+            { DWORD *ovt2 = *(DWORD **)obj;
+              if (ovt2 && !IsBadReadPtr(ovt2, 0x60)) {
+                  void (__thiscall *fn58g)(DWORD) = (void (__thiscall*)(DWORD))ovt2[0x16];
+                  void (__thiscall *fn54g)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))ovt2[0x15];
+                  if (fn58g) fn58g((DWORD)obj);
+                  if (fn54g) fn54g((DWORD)obj, tbuf);
+              } }
+            if (g_TimerCleanup) g_TimerCleanup(tbuf);
+            /* Prox center = home anchor (sphere check, orientation-free). */
+            memcpy((char *)obj + 0x10E0, &tnx, 4);
+            memcpy((char *)obj + 0x10E4, &tny, 4);
+            memcpy((char *)obj + 0x10E8, &tnz, 4);
+        }
+    }
+}
+
 static void Feature_SwirlZones(void *board, int level) {
     // Pause gate: board+0x874 !=0 means paused (ESC) — freeze anim + sound
     if (*(BYTE*)((char*)board+0x874)) return;

@@ -430,6 +430,19 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             memcpy((char *)obj + 0x10E0, &x, 4);
             memcpy((char *)obj + 0x10E4, &y, 4);
             memcpy((char *)obj + 0x10E8, &z, 4);
+            /* v1.1.0: S1 euler -> obj tail (0x10EC/F0/F4; ctor leaves
+             * +0x10F0 as blob phase — tilted gluebies get the manual pose
+             * in Feature_GluebiePose, identity keeps ctor phase). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x10EC, &x2, 4);
+                memcpy((char *)obj + 0x10F0, &y2, 4);
+                memcpy((char *)obj + 0x10F4, &z2, 4);
+                if (ext) {
+                    *(float *)((char *)ext + UNI_GLUEBIE_ROT_X) = x2;
+                    *(float *)((char *)ext + UNI_GLUEBIE_ROT_Y) = y2;
+                    *(float *)((char *)ext + UNI_GLUEBIE_ROT_Z) = z2;
+                }
+            }
             /* Original appends to board+0x4378 (Gluebie list) + board+0x2578 (obj list).
              * UNI_MESH_3 (0x85EC) is a mesh SLOT, not an AthenaList — appending to it
              * clobbers mesh pointers at 0x8620-0x862C via the iter array. */
@@ -460,7 +473,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
              * TIPPER/WATERWHEEL/SWIRL S1) never got FEAT_SWIRL — the slow
              * never ran at all. Gluebies ARE the zones; enable it here. */
             OrBoardFeat(board, FEAT_SWIRL);
-            if (ext) { int gi = Gm_CreateSlot(board, ext, 3, x, y, z, 0, 0, 0, obj, name);
+            if (ext) { int gi = Gm_CreateSlot(board, ext, 3, x, y, z, x2, y2, z2, obj, name);
                 /* Drawer 0 (legacy singleton) has no overflow slot — mirror
                  * its obj so the drawer-driven zone walk sees every gluebie
                  * (bells pattern: UNI_BELL_OBJ + drawers 1+). */
