@@ -25,6 +25,7 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
 void Feature_SecretPose(void *board, int level); /* gm_03: tilted-secret pose (v1.1.0) */
+void Feature_TurretPose(void *board); /* gm_03: tilted-turret pose (v1.1.0) */
 void Feature_GluebiePose(void *board); /* gm_03: tilted-gluebie pose (v1.1.0) */
 static void RotAboutAxis(float v[3], const float ax[3], float deg);
 static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3]);
@@ -1572,6 +1573,8 @@ board_additive:
     Feature_SecretPose(board, level);
     /* Gluebie pose (v1.1.0): tilted gluebies only; identity = no-op. */
     Feature_GluebiePose(board);
+    /* Turret pose (v1.1.0): tilted turrets only; identity = baked pose. */
+    Feature_TurretPose(board);
     /* Windmill (Tower) */
     if (features & FEAT_WINDMILL) {
         if (featDbg < 3) DebugLog("  [update] Feature_Windmill...");

@@ -819,6 +819,68 @@ static void Feature_GluebiePose(void *board)
     }
 }
 
+/* v1.1.0: turret pose pump. Stands slot11 is a bare ret (verified
+ * 0x44ACB0) — the turret stands pose is baked at create via the
+ * SetPosition+draw call, then drawn by the base render through
+ * obj+0x434. Tilted turrets need a per-frame manual draw of the render
+ * obj with Rbase (no spin); identity turrets keep the baked pose. */
+void Feature_TurretPose(void *board)
+{
+    void *ext = GetBoardExt(board);
+    DWORD rend;
+    float trx, try_, trz;
+    if (!ext) return;
+    rend = *(DWORD *)((char *)ext + REND_TOWER_TURRET);
+    if (!rend || IsBadReadPtr((void *)rend, 4)) return;
+    trx = *(float *)((char *)ext + UNI_TURRET_ROT_X);
+    try_ = *(float *)((char *)ext + UNI_TURRET_ROT_Y);
+    trz = *(float *)((char *)ext + UNI_TURRET_ROT_Z);
+    if (trx==0.0f && try_==0.0f && trz==0.0f) return; /* identity: baked pose */
+    if (*(BYTE*)((char*)board+0x874)) return;
+    { /* Per-instance manual draws: singleton (idx0 table) + drawers.
+       * Drawer slots carry pos/euler; singleton pos comes from its
+       * drawer-0 table (obj,x,y,z). Render obj is shared (REND_TOWER_*
+       * holds the first render; drawer renders reuse it like windmill). */
+      int nd = Gm_DrawerCount(ext, 10);
+      int idx;
+      for (idx = 0; idx < nd; idx++) {
+          float e0, e1, e2, px, py, pz;
+          if (idx == 0) {
+              DWORD *t0 = (DWORD *)((char *)ext + 0xBEE0); /* GM_DYN_IDX0_BASE (gm_11; mirror) */
+              px = ((float *)t0)[10 * 4 + 1];
+              py = ((float *)t0)[10 * 4 + 2];
+              pz = ((float *)t0)[10 * 4 + 3];
+              e0 = trx; e1 = try_; e2 = trz;
+          } else {
+              void *slot = Gm_DynSlotPtr(ext, 10, idx);
+              float *w;
+              if (!slot) continue;
+              w = (float *)slot;
+              px = w[3]; py = w[4]; pz = w[5];
+              e0 = w[6]; e1 = w[7]; e2 = w[8];
+          }
+          if (e0==0.0f && e1==0.0f && e2==0.0f) continue; /* identity: baked */
+          { char tbuf4[256]; int tzi4;
+            float *tm4;
+            for (tzi4 = 0; tzi4 < 256; tzi4++) tbuf4[tzi4] = 0;
+            if (g_TimerInit) g_TimerInit(tbuf4);
+            tm4 = (float *)(tbuf4 + 4);
+            if (Gm_ComposeBaseMatrix(tm4, e0, e1, e2)) {
+                if (g_GfxSetPosition) SetPos_Native(tbuf4, px, py, pz);
+                { DWORD *tvt4 = *(DWORD **)rend;
+                  if (tvt4 && !IsBadReadPtr(tvt4, 0x60)) {
+                      void (__thiscall *t16t)(DWORD) = (void (__thiscall*)(DWORD))tvt4[0x16];
+                      void (__thiscall *t15t)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt4[0x15];
+                      if (t16t) t16t((DWORD)rend);
+                      if (t15t) t15t((DWORD)rend, tbuf4);
+                  } }
+            }
+            if (g_TimerCleanup) g_TimerCleanup(tbuf4);
+          }
+      }
+    }
+}
+
 static void Feature_SwirlZones(void *board, int level) {
     // Pause gate: board+0x874 !=0 means paused (ESC) — freeze anim + sound
     if (*(BYTE*)((char*)board+0x874)) return;

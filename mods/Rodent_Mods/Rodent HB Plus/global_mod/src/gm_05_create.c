@@ -941,6 +941,15 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 obj = (void*)stands;
                 renderOut = (int)render;
                 *(DWORD *)((char *)ext + REND_TOWER_TURRET) = (DWORD)render;
+                /* v1.1.0: S1 euler mirror (singleton; drawers carry [6..8]).
+                 * Render pose is reposed per-frame by Feature_TurretPose
+                 * (native draw has no turret-block pose; stand object is
+                 * static after create — verified slot11 = ret 0). */
+                if (ext) {
+                    *(float *)((char *)ext + UNI_TURRET_ROT_X) = x2;
+                    *(float *)((char *)ext + UNI_TURRET_ROT_Y) = y2;
+                    *(float *)((char *)ext + UNI_TURRET_ROT_Z) = z2;
+                }
             }
             if (g_TimerCleanup) g_TimerCleanup(timerBuf);
         }

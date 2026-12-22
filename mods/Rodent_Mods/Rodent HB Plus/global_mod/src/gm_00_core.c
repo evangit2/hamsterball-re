@@ -1274,6 +1274,9 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_GLUEBIE_ROT_X    0xBF14
 #define UNI_GLUEBIE_ROT_Y    0xBF18
 #define UNI_GLUEBIE_ROT_Z    0xBF1C
+#define UNI_TURRET_ROT_X     0xBF20
+#define UNI_TURRET_ROT_Y     0xBF24
+#define UNI_TURRET_ROT_Z     0xBF28
 #define UNI_WINDMILL_X       0x8640
 #define UNI_WINDMILL_Y       0x8644
 #define UNI_WINDMILL_Z       0x8648
