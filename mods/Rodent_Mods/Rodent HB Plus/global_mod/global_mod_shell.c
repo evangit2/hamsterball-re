@@ -111,6 +111,9 @@ int Gm_LogKeep(const char *line)
         Gm_StrHas(line, "no matching note") || Gm_StrHas(line, "hash published") ||
         Gm_StrHas(line, "suppressed pre-popup") || Gm_StrHas(line, "SAW%d-BREAK missing"))
         return 1;
+    if (Gm_StrHas(line, "HAMMERQUADS") || Gm_StrHas(line, "HAMMER entry") ||
+        Gm_StrHas(line, "HAMMER stage2") || Gm_StrHas(line, "BONK create"))
+        return 1;
     if (Gm_StrHas(line, "[gm] scene_end") || Gm_StrHas(line, "[gm] level_start") ||
         Gm_StrHas(line, "[touch] BOARD") || Gm_StrHas(line, "[touch] first-seen") ||
         Gm_StrHas(line, "[odd] revived") || Gm_StrHas(line, "[odd] LIMIT") ||
