@@ -4,6 +4,7 @@ static int Gm_CreateSlot(void *board, void *ext, int type, float x, float y, flo
 void Gm_LogSkip(const char *line);
 static void Gm_SetSlotRender(void *ext, int type, int idx, void *render);
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
+static int *Gm_DynCounts(void *ext); /* gm_11: census counts [type] (idx0-slot gate) */
 static void Gm_LogCreated(const char *line);
 /* ═══════════════════════════════════════════════════════════════════════════
  /* Universal CreateDynamicObjects (Slot 33) — replaces all 15 per-level handlers
@@ -291,7 +292,9 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x436], &x, 4); memcpy(&o[0x437], &y, 4); memcpy(&o[0x438], &z, 4);
             memcpy(&o[0x439], &x2, 4); memcpy(&o[0x43A], &y2, 4); memcpy(&o[0x43B], &z2, 4);
-            if (ext) {
+            /* REVIEW FIX: ext mirror is singleton-only (type-0 census
+             * gate); per-obj euler already in o[0x439..B] above. */
+            if (ext && !(Gm_DynCounts(ext) && Gm_DynCounts(ext)[0] > 0)) {
                 *(float*)((char*)ext + UNI_TIPPER_ROT_X) = x2;
                 *(float*)((char*)ext + UNI_TIPPER_ROT_Y) = y2;
                 *(float*)((char*)ext + UNI_TIPPER_ROT_Z) = z2;
@@ -349,13 +352,22 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
     if (my_strnicmp(name, "WATERWHEEL", 10) == 0) {
         S1EnsureMeshWorld(board, ext, UNI_MESH_0, "Levels\\Level3-WaterWheel");
         S1EnsureRender(board, ext, UNI_MESH_1, UNI_MESH_0);
-        // Canonical UNI_* inside ext (OFF_* aliases same).
-        *(float *)((char *)ext + UNI_WHEELEMBED_X) = x;
-        *(float *)((char *)ext + UNI_WHEELEMBED_Y) = y;
-        *(float *)((char *)ext + UNI_WHEELEMBED_Z) = z;
-        *(float*)((char*)ext + UNI_WATER_ROT_X) = x2;
-        *(float*)((char*)ext + UNI_WATER_ROT_Y) = y2;
-        *(float*)((char*)ext + UNI_WATER_ROT_Z) = z2;
+        /* REVIEW FIX (two wheels, different rotations): singleton
+         * mirrors are drawer-0-only. Later wheels keep their own
+         * drawer [3..8] (step3a-multi + exact embed resolve per-wheel);
+         * only the census-count slot gate decides: runs before
+         * Gm_CreateSlot below, counts[type]>0 means drawer 0 exists.
+         * Census is S1-count based; unscanned late S1s (counts==0 for
+         * a second create before any scan) fall back to overwrite —
+         * same as pre-fix behavior, no worse. */
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[1] > 0)) {
+            *(float *)((char *)ext + UNI_WHEELEMBED_X) = x;
+            *(float *)((char *)ext + UNI_WHEELEMBED_Y) = y;
+            *(float *)((char *)ext + UNI_WHEELEMBED_Z) = z;
+            *(float*)((char*)ext + UNI_WATER_ROT_X) = x2;
+            *(float*)((char*)ext + UNI_WATER_ROT_Y) = y2;
+            *(float*)((char*)ext + UNI_WATER_ROT_Z) = z2;
+        }
         /* Native slots retired (Phase B 2026-11-26, Dizzy-verified): the
          * mod reads ext mirrors everywhere; nothing native consumes the
          * board slots. */
@@ -378,21 +390,24 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         S1EnsureRender(board, ext, UNI_MESH_7, UNI_MESH_6);
         /* Original: obj = board+0x4BC4 (Swirl mesh), renderOut = board+0x4BC8 (render obj)
          * Mod: Swirl mesh at UNI_MESH_6 (0x85F8), render at UNI_MESH_7 (0x85FC) */
-        /* Store swirl position for step3b mesh rotation */
-        *(float *)((char *)ext + UNI_MESH_15) = x;
-        *(float *)((char *)ext + UNI_MESH_12) = y;
-        *(float *)((char *)ext + UNI_MESH_13) = z;
-        /* v1.1.0: S1 euler mirror (was discarded: drawer got 0,0,0). */
-        *(float *)((char *)ext + UNI_SWIRL_ROT_X) = x2;
-        *(float *)((char *)ext + UNI_SWIRL_ROT_Y) = y2;
-        *(float *)((char *)ext + UNI_SWIRL_ROT_Z) = z2;
+        /* Store swirl position for step3b mesh rotation.
+         * REVIEW FIX: singleton mirrors are drawer-0-only (see
+         * WATERWHEEL note above); type-2 census slot gates. */
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[2] > 0)) {
+            *(float *)((char *)ext + UNI_MESH_15) = x;
+            *(float *)((char *)ext + UNI_MESH_12) = y;
+            *(float *)((char *)ext + UNI_MESH_13) = z;
+            *(float *)((char *)ext + UNI_SWIRL_ROT_X) = x2;
+            *(float *)((char *)ext + UNI_SWIRL_ROT_Y) = y2;
+            *(float *)((char *)ext + UNI_SWIRL_ROT_Z) = z2;
+        }
         /* Native slots retired (Phase B 2026-11-26, Dizzy-verified) —
          * outs come from the ext mirrors (same values the mirrors held). */
         obj = *(void **)((char *)ext + UNI_MESH_6);
         renderOut = *(int *)((char *)ext + UNI_MESH_7);
         OrBoardFeat(board, FEAT_SWIRL);
         // Mirror for legacy OFF_* readers (alias, same addr) — use outer ext, no shadow.
-        if (ext) { *(void**)((char*)ext+OFF_SWIRL_MESH)=obj; *(int*)((char*)ext+OFF_SWIRL_RENDER)=renderOut; *(float*)((char*)ext+OFF_SWIRL_POS_X)=x; *(float*)((char*)ext+OFF_SWIRL_POS_Y)=y; *(float*)((char*)ext+OFF_SWIRL_POS_Z)=z; }
+        if (ext && !(Gm_DynCounts(ext) && Gm_DynCounts(ext)[2] > 0)) { *(void**)((char*)ext+OFF_SWIRL_MESH)=obj; *(int*)((char*)ext+OFF_SWIRL_RENDER)=renderOut; *(float*)((char*)ext+OFF_SWIRL_POS_X)=x; *(float*)((char*)ext+OFF_SWIRL_POS_Y)=y; *(float*)((char*)ext+OFF_SWIRL_POS_Z)=z; }
         /* NOTE: Feature_SwirlZones walks the type-3 gluebie drawers
          * (same objects the native board+0x4378 list holds on Dizzy).
          * Ext zones were misplaced (SWIRL S1 pos, not gluebie pos) and
@@ -437,7 +452,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 memcpy((char *)obj + 0x10EC, &x2, 4);
                 memcpy((char *)obj + 0x10F0, &y2, 4);
                 memcpy((char *)obj + 0x10F4, &z2, 4);
-                if (ext) {
+                /* REVIEW FIX: ext mirror singleton-only (type-3 gate). */
+                if (ext && !(Gm_DynCounts(ext) && Gm_DynCounts(ext)[3] > 0)) {
                     *(float *)((char *)ext + UNI_GLUEBIE_ROT_X) = x2;
                     *(float *)((char *)ext + UNI_GLUEBIE_ROT_Y) = y2;
                     *(float *)((char *)ext + UNI_GLUEBIE_ROT_Z) = z2;
@@ -770,18 +786,21 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         }
         /* Native board slots first (game update reads these), ext mirrors for our driver.
          * Mashup guard: never stomp the Expert spinner list header. */
-        if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
-            *(float *)((char *)board + 0x4380) = x;
-            *(float *)((char *)board + 0x4384) = y;
-            *(float *)((char *)board + 0x4388) = z;
+        /* REVIEW FIX: singleton pos/rot + board slots are drawer-0-only
+         * (type-7 census gate; drawers carry their own pos/euler). */
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[7] > 0)) {
+            if (!(GetBoardFeat(board) & FEAT_EXPERT_LISTS)) {
+                *(float *)((char *)board + 0x4380) = x;
+                *(float *)((char *)board + 0x4384) = y;
+                *(float *)((char *)board + 0x4388) = z;
+            }
+            *(float *)((char *)ext + UNI_WINDMILL_X) = x;
+            *(float *)((char *)ext + UNI_WINDMILL_Y) = y;
+            *(float *)((char *)ext + UNI_WINDMILL_Z) = z;
+            *(float *)((char *)ext + UNI_WINDMILL_ROT_X) = x2;
+            *(float *)((char *)ext + UNI_WINDMILL_ROT_Y) = y2;
+            *(float *)((char *)ext + UNI_WINDMILL_ROT_Z) = z2;
         }
-        *(float *)((char *)ext + UNI_WINDMILL_X) = x;
-        *(float *)((char *)ext + UNI_WINDMILL_Y) = y;
-        *(float *)((char *)ext + UNI_WINDMILL_Z) = z;
-        /* v1.1.0: singleton euler mirror (drawers carry slots [6..8]). */
-        *(float *)((char *)ext + UNI_WINDMILL_ROT_X) = x2;
-        *(float *)((char *)ext + UNI_WINDMILL_ROT_Y) = y2;
-        *(float *)((char *)ext + UNI_WINDMILL_ROT_Z) = z2;
         if (g_RNG) {
             float ra = (float)RNG_call((void*)0x4F7360, 0, 0x168, 0);
             *(float *)((char *)board + 0x438C) = ra;
@@ -869,20 +888,24 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
          * mapped-garbage conditional skip leaves a wild mesh pointer. */
         if (chomperMesh && BoardHasOffset(board, 0x4390, 4))
             *(DWORD *)((char *)board + 0x4390) = (DWORD)chomperMesh;
-        /* Native writes board+0x4394/98/9c (game reads these); ext mirrors for our driver. */
-        *(float *)((char *)board + 0x4394) = x;
-        *(float *)((char *)board + 0x4398) = y;
-        *(float *)((char *)board + 0x439C) = z;
-        /* Adjust Y by constant (original subtracts _DAT_004CF370) */
+        /* Native writes board+0x4394/98/9c (game reads these); ext mirrors for our driver.
+         * REVIEW FIX: singleton-only (type-9 census gate; drawers carry own pos). */
         float adj = *(float *)(g_moduleBase + 0xCF370);
-        *(float *)((char *)board + 0x4398) -= adj;
-        *(float *)((char *)ext + REND_TOWER_CHOMP_X) = x;
-        *(float *)((char *)ext + REND_TOWER_CHOMP_Y) = y - adj;
-        *(float *)((char *)ext + REND_TOWER_CHOMP_Z) = z;
-        /* v1.1.0: singleton euler mirror (drawers carry slots [6..8]). */
-        *(float *)((char *)ext + UNI_CHOMPER_ROT_X) = x2;
-        *(float *)((char *)ext + UNI_CHOMPER_ROT_Y) = y2;
-        *(float *)((char *)ext + UNI_CHOMPER_ROT_Z) = z2;
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[9] > 0)) {
+            *(float *)((char *)board + 0x4394) = x;
+            *(float *)((char *)board + 0x4398) = y - adj;
+            *(float *)((char *)board + 0x439C) = z;
+            *(float *)((char *)ext + REND_TOWER_CHOMP_X) = x;
+            *(float *)((char *)ext + REND_TOWER_CHOMP_Y) = y - adj;
+            *(float *)((char *)ext + REND_TOWER_CHOMP_Z) = z;
+        }
+        /* v1.1.0: singleton euler mirror (drawers carry slots [6..8]).
+         * REVIEW FIX: drawer-0-only (type-9 census gate, as above). */
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[9] > 0)) {
+            *(float *)((char *)ext + UNI_CHOMPER_ROT_X) = x2;
+            *(float *)((char *)ext + UNI_CHOMPER_ROT_Y) = y2;
+            *(float *)((char *)ext + UNI_CHOMPER_ROT_Z) = z2;
+        }
         /* Native Tower load/reset (0x40EB57) NaN-arms the jaw: state 0 maps
          * NaN (or <0) to 0.25 and the jaw regrows from there. Base ctor
          * leaves 0x43A0 = 0.0, and 0x0 * 1.2 stays 0 — without this arm
@@ -1173,15 +1196,24 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 }
             }
         }
-        /* Intermediate/Master: position only — store pivot, no level check */
-        *(float *)((char *)ext + BRD_BRIDGE_PIVOT_X) = x;
-        *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Y) = y;
-        *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Z) = z;
-        /* v1.1.0: hinge euler mirror (Feature_BridgeAnimation composes
-         * Rbase * Rswing about Rbase*localX when nonzero). */
-        *(float *)((char *)ext + UNI_BRIDGE_ROT_X) = x2;
-        *(float *)((char *)ext + UNI_BRIDGE_ROT_Y) = y2;
-        *(float *)((char *)ext + UNI_BRIDGE_ROT_Z) = z2;
+        /* Intermediate/Master: position only — store pivot, no level check.
+         * REVIEW FIX: pivot/angle state is board-singleton by design
+         * (one animating bridge per race); a second BRIDGE S1 keeps the
+         * first hinge by NOT overwriting (type-11 census gate on the
+         * ROT mirror only — pivot mirrors stay last-write pre-existing
+         * behavior for native parity, drawers carry per-bridge data). */
+        if (!(ext && Gm_DynCounts(ext) && Gm_DynCounts(ext)[11] > 0)) {
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_X) = x;
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Y) = y;
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Z) = z;
+            *(float *)((char *)ext + UNI_BRIDGE_ROT_X) = x2;
+            *(float *)((char *)ext + UNI_BRIDGE_ROT_Y) = y2;
+            *(float *)((char *)ext + UNI_BRIDGE_ROT_Z) = z2;
+        } else {
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_X) = x;
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Y) = y;
+            *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Z) = z;
+        }
         /* Native parity (Intermediate_CreateDynamicObjects 0x40A550,
          * LevelBoard_Intermediate_ctor 0x41CB20): S1 xyz lives at
          * board+0x4374/78/7C, angle/state/counter at board+0x4380/84/88
