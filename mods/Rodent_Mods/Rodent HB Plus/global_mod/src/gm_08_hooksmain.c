@@ -1600,6 +1600,10 @@ static DWORD WINAPI PatchThread(LPVOID param) {
     g_GfxScaleZ = (Gfx_ScaleFn_t)(g_moduleBase + RVA_Gfx_ScaleZ);
     g_GfxScaleY = (Gfx_ScaleFn_t)(g_moduleBase + RVA_Gfx_ScaleY);
     g_GfxScaleX = (Gfx_ScaleFn_t)(g_moduleBase + RVA_Gfx_ScaleX);
+    /* v1.1.0: native scale-image builders (0x45AE27/0x45AEC3/0x45AF60). */
+    g_GfxScaleBuildY = (Gfx_ScaleBuild_t)(g_moduleBase + 0x5AE27);
+    g_GfxScaleBuildX = (Gfx_ScaleBuild_t)(g_moduleBase + 0x5AEC3);
+    g_GfxScaleBuildZ = (Gfx_ScaleBuild_t)(g_moduleBase + 0x5AF60);
     g_GfxSetPosition = (Gfx_SetPosition_t)(g_moduleBase + RVA_Gfx_SetPosition);
     g_TimerInit = (Timer_Init_t)(g_moduleBase + RVA_Timer_Init);
     g_TimerCleanup = (Timer_Cleanup_t)(g_moduleBase + RVA_Timer_Cleanup);

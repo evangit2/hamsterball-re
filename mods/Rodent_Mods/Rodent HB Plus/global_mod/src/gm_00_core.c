@@ -873,6 +873,17 @@ static void SetPos_Native(void *timer, float x, float y, float z) {
         : : "r"(timer), "r"(ux.i), "r"(uy.i), "r"(uz.i), "r"(g_GfxSetPosition)
         : "ecx", "memory", "cc");
 }
+/* v1.1.0: native scale builders (RVA 0x45AE27 Y / 0x45AEC3 X / 0x45AF60 Z,
+ * verified in binary: fsincos into a 64B matrix at ECX+4-image, identity
+ * elsewhere, ret $8). Timer+4 points at the 16-float image (Timer_Init
+ * identity lives there too). Scale*_Native above call the 0x457Cxx
+ * wrappers which multiply this image in — composing = call the builders
+ * in sequence, never hand-write timer+4 (the image layout is the
+ * builders', incl. the +0x118 mode slot the Z builder reads). */
+typedef void (__thiscall *Gfx_ScaleBuild_t)(void *timer, float angle);
+static Gfx_ScaleBuild_t           g_GfxScaleBuildY = NULL;
+static Gfx_ScaleBuild_t           g_GfxScaleBuildX = NULL;
+static Gfx_ScaleBuild_t           g_GfxScaleBuildZ = NULL;
 static Matrix44_Zero_t            g_Matrix44Zero = NULL;
 static Scene_ForEachBall_SetVelocity_t g_SceneForEachBallSetVelocity = NULL;
 static FUN_0044fa90_t             g_CreateTarBubble = NULL;
@@ -1207,6 +1218,23 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_BRIDGE_ANGLE     0x8634
 #define UNI_BRIDGE_STATE     0x8638
 #define UNI_BRIDGE_COUNTER   0x863C
+/* v1.1.0 singleton rotation mirrors (drawer-0 fallbacks; drawers carry
+ * per-instance euler in slots [6..8]). Verified free: 0xBEF0-0xBF1F has
+ * no define or literal use (IDX0 native table ends 0xBFE0, MAGGLASS at
+ * 0xBF80; BUMPER_EHV block ends 0xBEC8 with a gap to 0xBEF0).
+ * Layout: 3 floats each: SWIRL / WINDMILL / CHOMPER / GLUEBIE. */
+#define UNI_SWIRL_ROT_X      0xBEF0
+#define UNI_SWIRL_ROT_Y      0xBEF4
+#define UNI_SWIRL_ROT_Z      0xBEF8
+#define UNI_WINDMILL_ROT_X   0xBEFC
+#define UNI_WINDMILL_ROT_Y   0xBF00
+#define UNI_WINDMILL_ROT_Z   0xBF04
+#define UNI_CHOMPER_ROT_X    0xBF08
+#define UNI_CHOMPER_ROT_Y    0xBF0C
+#define UNI_CHOMPER_ROT_Z    0xBF10
+#define UNI_GLUEBIE_ROT_X    0xBF14
+#define UNI_GLUEBIE_ROT_Y    0xBF18
+#define UNI_GLUEBIE_ROT_Z    0xBF1C
 #define UNI_WINDMILL_X       0x8640
 #define UNI_WINDMILL_Y       0x8644
 #define UNI_WINDMILL_Z       0x8648

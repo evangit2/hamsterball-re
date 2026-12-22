@@ -1079,7 +1079,34 @@ static void Feature_SwirlZones(void *board, int level) {
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling Matrix44Zero");
         if (g_Matrix44Zero) g_Matrix44Zero((int *)timerBuf);
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxScaleX");
-        if (g_GfxScaleX) ScaleX_Native(timerBuf, *pAngS);
+        /* v1.1.0: tilted swirl composes Rbase*Rspin through the native
+         * builders (GEAR-exact order BuildZ,BuildX,BuildY = Rz*Rx*Ry);
+         * identity keeps ScaleX. Axle for the spin is Rbase*localX. */
+        { float srx = *(float *)((char *)ext + UNI_SWIRL_ROT_X);
+          float sry = *(float *)((char *)ext + UNI_SWIRL_ROT_Y);
+          float srz = *(float *)((char *)ext + UNI_SWIRL_ROT_Z);
+          if ((srx!=0.0f || sry!=0.0f || srz!=0.0f) && g_GfxScaleBuildX && g_GfxScaleBuildY && g_GfxScaleBuildZ) {
+              if (srz!=0.0f) g_GfxScaleBuildZ(timerBuf, srz);
+              if (srx!=0.0f) g_GfxScaleBuildX(timerBuf, srx);
+              if (sry!=0.0f) g_GfxScaleBuildY(timerBuf, sry);
+              { float axv[3] = {1,0,0};
+                static const float AXs[3] = {1,0,0};
+                static const float AYs[3] = {0,1,0};
+                static const float AZs[3] = {0,0,1};
+                if (srx!=0.0f) RotAboutAxis(axv, AXs, srx);
+                if (sry!=0.0f) RotAboutAxis(axv, AYs, sry);
+                if (srz!=0.0f) RotAboutAxis(axv, AZs, srz);
+                { float *mS = (float *)(timerBuf + 4);
+                  float c0[3] = { mS[0], mS[4], mS[8] };
+                  float c1[3] = { mS[1], mS[5], mS[9] };
+                  float c2[3] = { mS[2], mS[6], mS[10] };
+                  RotAboutAxis(c0, axv, *pAngS); RotAboutAxis(c1, axv, *pAngS); RotAboutAxis(c2, axv, *pAngS);
+                  mS[0]=c0[0]; mS[1]=c1[0]; mS[2]=c2[0];
+                  mS[4]=c0[1]; mS[5]=c1[1]; mS[6]=c2[1];
+                  mS[8]=c0[2]; mS[9]=c1[2]; mS[10]=c2[2]; }
+              }
+          } else if (g_GfxScaleX) ScaleX_Native(timerBuf, *pAngS);
+        }
         if (swirlDbg < 3) DebugLog("  [swirl] step3b: calling GfxSetPosition");
         SetPos_Native(timerBuf,
             *(float *)((char *)ext + OFF_SWIRL_POS_X),
@@ -1125,7 +1152,31 @@ static void Feature_SwirlZones(void *board, int level) {
                         w[10] += sspd;
                         if (g_TimerInit) g_TimerInit(st);
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)st);
-                        if (g_GfxScaleX) ScaleX_Native(st, w[10]);
+                        /* v1.1.0: tilted drawer swirls compose like the
+                         * singleton; identity keeps ScaleX. */
+                        { float srx2 = w[6], sry2 = w[7], srz2 = w[8];
+                          if ((srx2!=0.0f || sry2!=0.0f || srz2!=0.0f) && g_GfxScaleBuildX && g_GfxScaleBuildY && g_GfxScaleBuildZ) {
+                              if (srz2!=0.0f) g_GfxScaleBuildZ(st, srz2);
+                              if (srx2!=0.0f) g_GfxScaleBuildX(st, srx2);
+                              if (sry2!=0.0f) g_GfxScaleBuildY(st, sry2);
+                              { float axv[3] = {1,0,0};
+                                static const float AXs2[3] = {1,0,0};
+                                static const float AYs2[3] = {0,1,0};
+                                static const float AZs2[3] = {0,0,1};
+                                if (srx2!=0.0f) RotAboutAxis(axv, AXs2, srx2);
+                                if (sry2!=0.0f) RotAboutAxis(axv, AYs2, sry2);
+                                if (srz2!=0.0f) RotAboutAxis(axv, AZs2, srz2);
+                                { float *mS = (float *)(st + 4);
+                                  float c0[3] = { mS[0], mS[4], mS[8] };
+                                  float c1[3] = { mS[1], mS[5], mS[9] };
+                                  float c2[3] = { mS[2], mS[6], mS[10] };
+                                  RotAboutAxis(c0, axv, w[10]); RotAboutAxis(c1, axv, w[10]); RotAboutAxis(c2, axv, w[10]);
+                                  mS[0]=c0[0]; mS[1]=c1[0]; mS[2]=c2[0];
+                                  mS[4]=c0[1]; mS[5]=c1[1]; mS[6]=c2[1];
+                                  mS[8]=c0[2]; mS[9]=c1[2]; mS[10]=c2[2]; }
+                              }
+                          } else if (g_GfxScaleX) ScaleX_Native(st, w[10]);
+                        }
                         if (g_GfxSetPosition) SetPos_Native(st, w[3], w[4], w[5]);
                         if (sDraw && !IsBadReadPtr((void*)sDraw, 4)) {
                             DWORD *vt = *(DWORD**)sDraw;
@@ -1173,6 +1224,7 @@ static void Feature_SwirlZones(void *board, int level) {
                 float nwr0 = 0.0f, nwr1 = 0.0f, nwr2 = 0.0f; /* nearest wheel S1 euler (v1.1.0) */
                 /* nearest swirl drawer (0 = singleton ext pos) */
                 float nsx = 0, nsy = 0, nsz = 0; float nsd = 1e30f; int sfound = 0;
+                float nsr0 = 0.0f, nsr1 = 0.0f, nsr2 = 0.0f; /* nearest swirl S1 euler (v1.1.0) */
                 { int nwt = Gm_DrawerCount(ext, 1);
                   if (nwt > 0 && hasW) {
                       float cx = *(float*)((char*)ext + OFF_WHEEL_EMBED_X);
@@ -1201,14 +1253,18 @@ static void Feature_SwirlZones(void *board, int level) {
                       float cz = *(float*)((char*)ext + OFF_SWIRL_POS_Z);
                       { float dx = bx - cx, dy = by - cy, dz = bz - cz;
                         float d2 = dx*dx + dy*dy + dz*dz;
-                        if (d2 < nsd) { nsd = d2; nsx = cx; nsy = cy; nsz = cz; sfound = 1; } }
+                        if (d2 < nsd) { nsd = d2; nsx = cx; nsy = cy; nsz = cz; sfound = 1;
+                            nsr0 = *(float*)((char*)ext + UNI_SWIRL_ROT_X);
+                            nsr1 = *(float*)((char*)ext + UNI_SWIRL_ROT_Y);
+                            nsr2 = *(float*)((char*)ext + UNI_SWIRL_ROT_Z); } }
                       { int si2; for (si2 = 1; si2 < nst && si2 < 64; si2++) {
                           void *sl2 = Gm_DynSlotPtr(ext, 2, si2);
                           if (!sl2) continue;
                           { float cx2 = ((float*)sl2)[3], cy2 = ((float*)sl2)[4], cz2 = ((float*)sl2)[5];
                             float dx = bx - cx2, dy = by - cy2, dz = bz - cz2;
                             float d2 = dx*dx + dy*dy + dz*dz;
-                            if (d2 < nsd) { nsd = d2; nsx = cx2; nsy = cy2; nsz = cz2; sfound = 1; } }
+                            if (d2 < nsd) { nsd = d2; nsx = cx2; nsy = cy2; nsz = cz2; sfound = 1;
+                                nsr0 = ((float*)sl2)[6]; nsr1 = ((float*)sl2)[7]; nsr2 = ((float*)sl2)[8]; } }
                       } }
                   } }
                 /* wheel carry: -0.5 deg/frame. Identity-orientation wheels
@@ -1262,9 +1318,32 @@ static void Feature_SwirlZones(void *board, int level) {
                         else { ct = 0.99996192f; st = 0.00872654f; }
                         { float rx = bx - nsx, ry2 = by - nsy, rz2 = bz - nsz;
                               float o0 = rx, o2 = rz2;
-                              float nx = ct * rx + st * rz2;
-                              float nz = -st * rx + ct * rz2;
-                              rx = nx; rz2 = nz;
+                              float srdeg;
+                              if (app && !IsBadReadPtr((void *)app, 0x300) && *(int *)(app + APP_DIFFICULTY) == 0) srdeg = 0.25f;
+                              else srdeg = 0.5f;
+                              if (nsr0==0.0f && nsr1==0.0f && nsr2==0.0f) {
+                                  float nx = ct * rx + st * rz2;
+                                  float nz = -st * rx + ct * rz2;
+                                  rx = nx; rz2 = nz;
+                              } else {
+                                  /* v1.1.0: tilted swirl carry rotates about
+                                   * the swirl's own X axle (Rbase*localX) by
+                                   * the native step (+0.5 / +0.25 practice),
+                                   * same sign convention as the identity XZ
+                                   * constants above. */
+                                  float sv[3];
+                                  static const float AXv[3] = {1,0,0};
+                                  static const float AYv[3] = {0,1,0};
+                                  static const float AZv[3] = {0,0,1};
+                                  sv[0]=1.0f; sv[1]=0.0f; sv[2]=0.0f;
+                                  if (nsr0!=0.0f) RotAboutAxis(sv, AXv, nsr0);
+                                  if (nsr1!=0.0f) RotAboutAxis(sv, AYv, nsr1);
+                                  if (nsr2!=0.0f) RotAboutAxis(sv, AZv, nsr2);
+                                  { float rel[3];
+                                    rel[0]=rx; rel[1]=ry2; rel[2]=rz2;
+                                    RotAboutAxis(rel, sv, srdeg);
+                                    rx = rel[0]; ry2 = rel[1]; rz2 = rel[2]; }
+                              }
                               *(float *)(carr + BALL_POS_X_OFS) = nsx + rx;
                               *(float *)(carr + BALL_POS_Y_OFS) = nsy + ry2;
                               *(float *)(carr + BALL_POS_Z_OFS) = nsz + rz2;
@@ -1350,7 +1429,21 @@ static void Gm_WindmillDrawer(void *board, void *ext, DWORD app, void *slot, DWO
         if (gfx && !IsBadReadPtr(gfx, 4)) {
             char tb[256];
             if (g_TimerInit) g_TimerInit(tb);
-            if (g_GfxScaleY) ScaleY_Native(tb, w[10]);
+            /* v1.1.0: tilted windmill drawers compose Rbase*Rspin via the
+             * shared helper; identity keeps ScaleY. */
+            { float *mW = (float *)(tb + 4);
+              if (Gm_ComposeBaseMatrix(mW, w[6], w[7], w[8])) {
+                  float axvW[3];
+                  AxisVecFromEulerDeg(w[6], w[7], w[8], axvW);
+                  { float c0[3] = { mW[0], mW[4], mW[8] };
+                    float c1[3] = { mW[1], mW[5], mW[9] };
+                    float c2[3] = { mW[2], mW[6], mW[10] };
+                    RotAboutAxis(c0, axvW, w[10]); RotAboutAxis(c1, axvW, w[10]); RotAboutAxis(c2, axvW, w[10]);
+                    mW[0]=c0[0]; mW[1]=c1[0]; mW[2]=c2[0];
+                    mW[4]=c0[1]; mW[5]=c1[1]; mW[6]=c2[1];
+                    mW[8]=c0[2]; mW[9]=c1[2]; mW[10]=c2[2]; }
+              } else if (g_GfxScaleY) ScaleY_Native(tb, w[10]);
+            }
             if (g_GfxSetPosition) SetPos_Native(tb, w[3], w[4], w[5]);
             if (renderObj && !IsBadReadPtr((void*)renderObj, 4)) {
                 DWORD *vt = *(DWORD **)renderObj;
@@ -1581,7 +1674,24 @@ static void Feature_Windmill(void *board, int level) {
               if (ext5) *(float *)((char *)ext5 + UNI_CHOMP_TIMER) += 3.0f; }
             char timerBuf[256];
             if (g_TimerInit) g_TimerInit(timerBuf);
-            if (g_GfxScaleY) ScaleY_Native(timerBuf, *extAng);
+            /* v1.1.0: tilted singleton windmill composes Rbase*Rspin;
+             * identity keeps ScaleY (native exact). */
+            { float *mW0 = (float *)(timerBuf + 4);
+              float wrx = *(float *)((char *)ext5 + UNI_WINDMILL_ROT_X);
+              float wry = *(float *)((char *)ext5 + UNI_WINDMILL_ROT_Y);
+              float wrz = *(float *)((char *)ext5 + UNI_WINDMILL_ROT_Z);
+              if (Gm_ComposeBaseMatrix(mW0, wrx, wry, wrz)) {
+                  float axvW[3];
+                  AxisVecFromEulerDeg(wrx, wry, wrz, axvW);
+                  { float c0[3] = { mW0[0], mW0[4], mW0[8] };
+                    float c1[3] = { mW0[1], mW0[5], mW0[9] };
+                    float c2[3] = { mW0[2], mW0[6], mW0[10] };
+                    RotAboutAxis(c0, axvW, *extAng); RotAboutAxis(c1, axvW, *extAng); RotAboutAxis(c2, axvW, *extAng);
+                    mW0[0]=c0[0]; mW0[1]=c1[0]; mW0[2]=c2[0];
+                    mW0[4]=c0[1]; mW0[5]=c1[1]; mW0[6]=c2[1];
+                    mW0[8]=c0[2]; mW0[9]=c1[2]; mW0[10]=c2[2]; }
+              } else if (g_GfxScaleY) ScaleY_Native(timerBuf, *extAng);
+            }
             SetPos_Native(timerBuf,
                 *(float *)((char *)ext5 + UNI_WINDMILL_X),
                 *(float *)((char *)ext5 + UNI_WINDMILL_Y),

@@ -25,6 +25,9 @@ static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
 void Feature_SecretPose(void *board, int level); /* gm_03: tilted-secret pose (v1.1.0) */
+static void RotAboutAxis(float v[3], const float ax[3], float deg);
+static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3]);
+static int Gm_ComposeBaseMatrix(float *m16, float rx, float ry, float rz);
 /* Sky pre-base box (native order 0x410E80: BOX then Level_RenderDynamicObjects).
  * Native draws the far-projection + cloud sprite FIRST (Z off), then the level
  * overdraws it. Running it after the base paints the Z-less sprite OVER the
@@ -657,7 +660,31 @@ void UniversalRenderImpl(void *board, int unk) {
 
             /* Pass 1 */
             if (scaleFn) scaleFn(timerBuf, 1.15f, 1.15f, 1.15f);
-            if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+            /* v1.1.0: tilted singleton chomper composes Rbase*Rjaw; the
+             * jaw spin axis is local Z (native ScaleZ). Identity = native. */
+            { float crx = *(float *)((char *)ext + UNI_CHOMPER_ROT_X);
+              float cry = *(float *)((char *)ext + UNI_CHOMPER_ROT_Y);
+              float crz = *(float *)((char *)ext + UNI_CHOMPER_ROT_Z);
+              if (crx!=0.0f || cry!=0.0f || crz!=0.0f) {
+                  float *mC = (float *)(timerBuf + 4);
+                  if (Gm_ComposeBaseMatrix(mC, crx, cry, crz)) {
+                      float axC[3] = {0,0,1};
+                      static const float AXc[3] = {1,0,0};
+                      static const float AYc[3] = {0,1,0};
+                      static const float AZc[3] = {0,0,1};
+                      float c0[3] = { mC[0], mC[4], mC[8] };
+                      float c1[3] = { mC[1], mC[5], mC[9] };
+                      float c2[3] = { mC[2], mC[6], mC[10] };
+                      if (crx!=0.0f) RotAboutAxis(axC, AXc, crx);
+                      if (cry!=0.0f) RotAboutAxis(axC, AYc, cry);
+                      if (crz!=0.0f) RotAboutAxis(axC, AZc, crz);
+                      RotAboutAxis(c0, axC, -chompState); RotAboutAxis(c1, axC, -chompState); RotAboutAxis(c2, axC, -chompState);
+                      mC[0]=c0[0]; mC[1]=c1[0]; mC[2]=c2[0];
+                      mC[4]=c0[1]; mC[5]=c1[1]; mC[6]=c2[1];
+                      mC[8]=c0[2]; mC[9]=c1[2]; mC[10]=c2[2];
+                  } else if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+              } else if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+            }
             if (posFn) posFn(timerBuf, px, py, pz);
             if (g_GfxSetPosition) SetPos_Native(timerBuf, 0.0f, liftY, 0.0f);
             if (g_GfxSetPosition && g_WaveSin)
@@ -674,7 +701,30 @@ void UniversalRenderImpl(void *board, int unk) {
              * ScaleX(180), offset jaw, same draws. */
             g_Matrix44Zero((int *)timerBuf);
             if (scaleFn) scaleFn(timerBuf, 1.15f, 1.15f, 1.15f);
-            if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+            /* v1.1.0 pass 2: same Tilted compose, then the 180 mirror. */
+            { float crx = *(float *)((char *)ext + UNI_CHOMPER_ROT_X);
+              float cry = *(float *)((char *)ext + UNI_CHOMPER_ROT_Y);
+              float crz = *(float *)((char *)ext + UNI_CHOMPER_ROT_Z);
+              if (crx!=0.0f || cry!=0.0f || crz!=0.0f) {
+                  float *mC = (float *)(timerBuf + 4);
+                  if (Gm_ComposeBaseMatrix(mC, crx, cry, crz)) {
+                      float axC[3] = {0,0,1};
+                      static const float AXc2[3] = {1,0,0};
+                      static const float AYc2[3] = {0,1,0};
+                      static const float AZc2[3] = {0,0,1};
+                      float c0[3] = { mC[0], mC[4], mC[8] };
+                      float c1[3] = { mC[1], mC[5], mC[9] };
+                      float c2[3] = { mC[2], mC[6], mC[10] };
+                      if (crx!=0.0f) RotAboutAxis(axC, AXc2, crx);
+                      if (cry!=0.0f) RotAboutAxis(axC, AYc2, cry);
+                      if (crz!=0.0f) RotAboutAxis(axC, AZc2, crz);
+                      RotAboutAxis(c0, axC, -chompState); RotAboutAxis(c1, axC, -chompState); RotAboutAxis(c2, axC, -chompState);
+                      mC[0]=c0[0]; mC[1]=c1[0]; mC[2]=c2[0];
+                      mC[4]=c0[1]; mC[5]=c1[1]; mC[6]=c2[1];
+                      mC[8]=c0[2]; mC[9]=c1[2]; mC[10]=c2[2];
+                  } else if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+              } else if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -chompState, 0);
+            }
             if (g_GfxScaleX) ScaleX_Native(timerBuf, 180.0f);
             if (g_GfxSetPosition) SetPos_Native(timerBuf, -35.0f, 0.0f, 0.0f);
             if (posFn) posFn(timerBuf, px, py, pz);
@@ -738,7 +788,28 @@ void UniversalRenderImpl(void *board, int unk) {
                             psFn = (void (__thiscall *)(void *, float, float, float))tvt[2];
                         }
                         if (scFn) scFn(tbd, 1.15f, 1.15f, 1.15f);
-                        if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                        /* v1.1.0: drawer chomper tilt compose (w[6..8]). */
+                        { float crx = w[6], cry = w[7], crz = w[8];
+                          if (crx!=0.0f || cry!=0.0f || crz!=0.0f) {
+                              float *mC = (float *)(tbd + 4);
+                              if (Gm_ComposeBaseMatrix(mC, crx, cry, crz)) {
+                                  float axC[3] = {0,0,1};
+                                  static const float AXc3[3] = {1,0,0};
+                                  static const float AYc3[3] = {0,1,0};
+                                  static const float AZc3[3] = {0,0,1};
+                                  float c0[3] = { mC[0], mC[4], mC[8] };
+                                  float c1[3] = { mC[1], mC[5], mC[9] };
+                                  float c2[3] = { mC[2], mC[6], mC[10] };
+                                  if (crx!=0.0f) RotAboutAxis(axC, AXc3, crx);
+                                  if (cry!=0.0f) RotAboutAxis(axC, AYc3, cry);
+                                  if (crz!=0.0f) RotAboutAxis(axC, AZc3, crz);
+                                  RotAboutAxis(c0, axC, -jaw); RotAboutAxis(c1, axC, -jaw); RotAboutAxis(c2, axC, -jaw);
+                                  mC[0]=c0[0]; mC[1]=c1[0]; mC[2]=c2[0];
+                                  mC[4]=c0[1]; mC[5]=c1[1]; mC[6]=c2[1];
+                                  mC[8]=c0[2]; mC[9]=c1[2]; mC[10]=c2[2];
+                              } else if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                          } else if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                        }
                         if (psFn) psFn(tbd, px, py, pz);
                         if (g_GfxSetPosition) SetPos_Native(tbd, 0.0f, liftY, 0.0f);
                         if (g_GfxSetPosition && g_WaveSin)
@@ -753,7 +824,28 @@ void UniversalRenderImpl(void *board, int unk) {
                         }
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)tbd);
                         if (scFn) scFn(tbd, 1.15f, 1.15f, 1.15f);
-                        if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                        /* v1.1.0 pass 2 mirror: same tilt compose. */
+                        { float crx = w[6], cry = w[7], crz = w[8];
+                          if (crx!=0.0f || cry!=0.0f || crz!=0.0f) {
+                              float *mC = (float *)(tbd + 4);
+                              if (Gm_ComposeBaseMatrix(mC, crx, cry, crz)) {
+                                  float axC[3] = {0,0,1};
+                                  static const float AXc4[3] = {1,0,0};
+                                  static const float AYc4[3] = {0,1,0};
+                                  static const float AZc4[3] = {0,0,1};
+                                  float c0[3] = { mC[0], mC[4], mC[8] };
+                                  float c1[3] = { mC[1], mC[5], mC[9] };
+                                  float c2[3] = { mC[2], mC[6], mC[10] };
+                                  if (crx!=0.0f) RotAboutAxis(axC, AXc4, crx);
+                                  if (cry!=0.0f) RotAboutAxis(axC, AYc4, cry);
+                                  if (crz!=0.0f) RotAboutAxis(axC, AZc4, crz);
+                                  RotAboutAxis(c0, axC, -jaw); RotAboutAxis(c1, axC, -jaw); RotAboutAxis(c2, axC, -jaw);
+                                  mC[0]=c0[0]; mC[1]=c1[0]; mC[2]=c2[0];
+                                  mC[4]=c0[1]; mC[5]=c1[1]; mC[6]=c2[1];
+                                  mC[8]=c0[2]; mC[9]=c1[2]; mC[10]=c2[2];
+                              } else if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                          } else if (g_GfxScaleZ) ScaleZ_Native(tbd, -jaw, 0);
+                        }
                         if (g_GfxScaleX) ScaleX_Native(tbd, 180.0f);
                         if (g_GfxSetPosition) SetPos_Native(tbd, -35.0f, 0.0f, 0.0f);
                         if (psFn) psFn(tbd, px, py, pz);

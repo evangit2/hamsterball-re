@@ -382,6 +382,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + UNI_MESH_15) = x;
         *(float *)((char *)ext + UNI_MESH_12) = y;
         *(float *)((char *)ext + UNI_MESH_13) = z;
+        /* v1.1.0: S1 euler mirror (was discarded: drawer got 0,0,0). */
+        *(float *)((char *)ext + UNI_SWIRL_ROT_X) = x2;
+        *(float *)((char *)ext + UNI_SWIRL_ROT_Y) = y2;
+        *(float *)((char *)ext + UNI_SWIRL_ROT_Z) = z2;
         /* Native slots retired (Phase B 2026-11-26, Dizzy-verified) —
          * outs come from the ext mirrors (same values the mirrors held). */
         obj = *(void **)((char *)ext + UNI_MESH_6);
@@ -393,7 +397,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
          * (same objects the native board+0x4378 list holds on Dizzy).
          * Ext zones were misplaced (SWIRL S1 pos, not gluebie pos) and
          * are retired. */
-        if (ext) Gm_CreateSlot(board, ext, 2, x, y, z, 0, 0, 0, obj, name);
+        if (ext) Gm_CreateSlot(board, ext, 2, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = (int)obj; *(int*)out2 = renderOut;
         return;
     }
@@ -735,6 +739,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + UNI_WINDMILL_X) = x;
         *(float *)((char *)ext + UNI_WINDMILL_Y) = y;
         *(float *)((char *)ext + UNI_WINDMILL_Z) = z;
+        /* v1.1.0: singleton euler mirror (drawers carry slots [6..8]). */
+        *(float *)((char *)ext + UNI_WINDMILL_ROT_X) = x2;
+        *(float *)((char *)ext + UNI_WINDMILL_ROT_Y) = y2;
+        *(float *)((char *)ext + UNI_WINDMILL_ROT_Z) = z2;
         if (g_RNG) {
             float ra = (float)RNG_call((void*)0x4F7360, 0, 0x168, 0);
             *(float *)((char *)board + 0x438C) = ra;
@@ -832,6 +840,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + REND_TOWER_CHOMP_X) = x;
         *(float *)((char *)ext + REND_TOWER_CHOMP_Y) = y - adj;
         *(float *)((char *)ext + REND_TOWER_CHOMP_Z) = z;
+        /* v1.1.0: singleton euler mirror (drawers carry slots [6..8]). */
+        *(float *)((char *)ext + UNI_CHOMPER_ROT_X) = x2;
+        *(float *)((char *)ext + UNI_CHOMPER_ROT_Y) = y2;
+        *(float *)((char *)ext + UNI_CHOMPER_ROT_Z) = z2;
         /* Native Tower load/reset (0x40EB57) NaN-arms the jaw: state 0 maps
          * NaN (or <0) to 0.25 and the jaw regrows from there. Base ctor
          * leaves 0x43A0 = 0.0, and 0x0 * 1.2 stays 0 — without this arm
