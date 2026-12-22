@@ -2323,13 +2323,48 @@ static void Feature_SwirlZones(void *board, int level) {
                                 nsr0 = ((float*)sl2)[6]; nsr1 = ((float*)sl2)[7]; nsr2 = ((float*)sl2)[8]; } }
                       } }
                   } }
+                /* v1.1.2 exact-wheel stickiness: the touch handler
+                 * (shell N:WATERWHEEL) stashes the exact drawer idx in
+                 * UNI_WHEEL_STICKY_IDX. While that wheel is in the 500u
+                 * gate, carry about IT (no nearest-center flip between
+                 * overlapping wheels). Stale idx (>= count) falls back
+                 * to nearest. Cleared when the mark drops (below). */
+                if (hasW) {
+                    int stickW = *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX);
+                    if (stickW >= 0 && stickW < Gm_DrawerCount(ext, 1)) {
+                        float scx, scy, scz, ser0, ser1, ser2, sd2;
+                        if (stickW == 0) {
+                            scx = *(float*)((char*)ext + OFF_WHEEL_EMBED_X);
+                            scy = *(float*)((char*)ext + OFF_WHEEL_EMBED_Y);
+                            scz = *(float*)((char*)ext + OFF_WHEEL_EMBED_Z);
+                            ser0 = *(float*)((char*)ext + OFF_WATER_ROT_X);
+                            ser1 = *(float*)((char*)ext + OFF_WATER_ROT_Y);
+                            ser2 = *(float*)((char*)ext + OFF_WATER_ROT_Z);
+                        } else {
+                            void *ssl3 = Gm_DynSlotPtr(ext, 1, stickW);
+                            if (ssl3 && !IsBadReadPtr(ssl3, 64)) {
+                                float *sw3 = (float *)ssl3;
+                                scx = sw3[3]; scy = sw3[4]; scz = sw3[5];
+                                ser0 = sw3[6]; ser1 = sw3[7]; ser2 = sw3[8];
+                            } else { scx = scy = scz = 0.0f; ser0 = ser1 = ser2 = 0.0f; sd2 = 1e30f; goto wheel_carry_apply; }
+                        }
+                        { float sdx = bx - scx, sdy = by - scy, sdz = bz - scz;
+                          sd2 = sdx*sdx + sdy*sdy + sdz*sdz; }
+                        if (sd2 <= 250000.0f) {
+                            nwx = scx; nwy = scy; nwz = scz;
+                            nwr0 = ser0; nwr1 = ser1; nwr2 = ser2;
+                            nwd = sd2; wfound = 1;
+                        }
+                    }
+                }
+                wheel_carry_apply: ;
                 /* wheel carry: -0.5 deg/frame. Identity-orientation wheels
                  * keep the exact native 0x41DC80 constants (YZ plane, about
                  * world X); tilted wheels (v1.1.0) rotate the offset about
                  * the wheel's own axle (R_base * local Y) via Rodrigues —
                  * reduces to the constants above at identity. */
                 if (hasW) {
-                    if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; }
+                    if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = -1; }
                     else if (nwr0==0.0f && nwr1==0.0f && nwr2==0.0f) {
                         float ry = by - nwy, rz = bz - nwz;
                         *(float *)(carr + BALL_POS_Y_OFS) = nwy + 0.9999619f * ry + 0.0087265f * rz;
@@ -2365,8 +2400,38 @@ static void Feature_SwirlZones(void *board, int level) {
                  * (native 0x41E1C4), which only runs on UNMARKED balls).
                  * Angle follows App+0x23C like the visual: 0.5 normal,
                  * 0.25 practice (native 0x41DDD0/DA). */
+                /* v1.1.2 exact-swirl stickiness (see wheel note above). */
                 if (hasS && !inTar) {
-                    if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; }
+                    int stickS = *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX);
+                    if (stickS >= 0 && stickS < Gm_DrawerCount(ext, 2)) {
+                        float scx2, scy2, scz2, ser02, ser12, ser22, sd22;
+                        if (stickS == 0) {
+                            scx2 = *(float*)((char*)ext + OFF_SWIRL_POS_X);
+                            scy2 = *(float*)((char*)ext + OFF_SWIRL_POS_Y);
+                            scz2 = *(float*)((char*)ext + OFF_SWIRL_POS_Z);
+                            ser02 = *(float*)((char*)ext + UNI_SWIRL_ROT_X);
+                            ser12 = *(float*)((char*)ext + UNI_SWIRL_ROT_Y);
+                            ser22 = *(float*)((char*)ext + UNI_SWIRL_ROT_Z);
+                        } else {
+                            void *ssl4 = Gm_DynSlotPtr(ext, 2, stickS);
+                            if (ssl4 && !IsBadReadPtr(ssl4, 64)) {
+                                float *sw4 = (float *)ssl4;
+                                scx2 = sw4[3]; scy2 = sw4[4]; scz2 = sw4[5];
+                                ser02 = sw4[6]; ser12 = sw4[7]; ser22 = sw4[8];
+                            } else { scx2 = scy2 = scz2 = 0.0f; ser02 = ser12 = ser22 = 0.0f; sd22 = 1e30f; goto swirl_carry_apply; }
+                        }
+                        { float sdx2 = bx - scx2, sdy2 = by - scy2, sdz2 = bz - scz2;
+                          sd22 = sdx2*sdx2 + sdy2*sdy2 + sdz2*sdz2; }
+                        if (sd22 <= 250000.0f) {
+                            nsx = scx2; nsy = scy2; nsz = scz2;
+                            nsr0 = ser02; nsr1 = ser12; nsr2 = ser22;
+                            nsd = sd22; sfound = 1;
+                        }
+                    }
+                }
+                swirl_carry_apply: ;
+                if (hasS && !inTar) {
+                    if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = -1; }
                     else {
                         float st, ct;
                         *(int *)(carr + 0x78C) = 5;

@@ -2668,6 +2668,27 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WATERWHEEL)) && my_strnicmp(nm, "N:WATERWHEEL", 12) == 0) {
                     *(unsigned char *)((char *)lb + 0x778) = 1;
+                    /* v1.1.2 exact-wheel stickiness (wobbly pattern):
+                     * the host pair names the touched wheel exactly;
+                     * stash its drawer idx so the per-frame carry in
+                     * gm_03 sticks to it instead of nearest-center. */
+                    { int wex2 = gm_exact_obj(board, ext, 1, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+                      if (wex2) {
+                          int ndW = Gm_DrawerCount(ext, 1);
+                          int wiW;
+                          for (wiW = 1; wiW < ndW; wiW++) {
+                              void *swl = Gm_DynSlotPtr(ext, 1, wiW);
+                              if (swl && ((int *)swl)[2] == wex2) {
+                                  *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = wiW;
+                                  break;
+                              }
+                          }
+                          if (wiW >= ndW) {
+                              DWORD *t0w = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                              if ((int)t0w[1 * 4] == wex2) *(int *)((char *)ext + UNI_WHEEL_STICKY_IDX) = 0;
+                          }
+                      }
+                    }
                     if (gm_throttle(1)) { char lb2[64]; int n2 = wsprintfA(lb2, "[diz] WATERWHEEL\r\n"); wlog(lb2, n2); }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_WHEELEMBED)) && my_stricmp(nm, "N:WHEELEMBED") == 0) {
@@ -2785,6 +2806,24 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SWIRL)) && my_stricmp(nm, "N:SWIRL") == 0) {
                     *(unsigned char *)((char *)lb + 0x779) = 1;
+                    /* v1.1.2: exact-swirl stickiness (see WATERWHEEL). */
+                    { int sex2 = gm_exact_obj(board, ext, 2, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+                      if (sex2) {
+                          int ndS = Gm_DrawerCount(ext, 2);
+                          int wiS;
+                          for (wiS = 1; wiS < ndS; wiS++) {
+                              void *ssl2 = Gm_DynSlotPtr(ext, 2, wiS);
+                              if (ssl2 && ((int *)ssl2)[2] == sex2) {
+                                  *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = wiS;
+                                  break;
+                              }
+                          }
+                          if (wiS >= ndS) {
+                              DWORD *t0s = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                              if ((int)t0s[2 * 4] == sex2) *(int *)((char *)ext + UNI_SWIRL_STICKY_IDX) = 0;
+                          }
+                      }
+                    }
                 }
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_LIMIT)) && my_stricmp(nm, "E:LIMIT") == 0) {
                     int axis = *(int *)((char *)lb + 0x748);

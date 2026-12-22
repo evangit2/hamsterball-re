@@ -1350,6 +1350,12 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_GEAR_MESH        0x86DC  /* Gear mesh (Impossible) */
 #define UNI_BIGGEAR_MESH     0x86E0  /* BigGear mesh (Impossible) */
 #define UNI_WATER_ROT_X      0x86E4  /* WaterWheel base rot X (fallback file) */
+/* v1.1.2: sticky exact-wheel carry (per-ball last exact drawer idx).
+ * Slot choice: 0x86B4/B8/BC are UNI_WHEELEMBED_V* — defined but NEVER
+ * read/written anywhere (verified); reuse expanded below. Wheel idx
+ * lives at VX (int), swirl idx at VY (int), reserved VZ. */
+#define UNI_WHEEL_STICKY_IDX  UNI_WHEELEMBED_VX  /* int drawer idx, -1=none */
+#define UNI_SWIRL_STICKY_IDX  UNI_WHEELEMBED_VY  /* int drawer idx, -1=none */
 #define UNI_WATER_ROT_Y      0x86E8  /* WaterWheel base rot Y */
 #define UNI_WATER_ROT_Z      0x86EC  /* WaterWheel base rot Z */
 #define UNI_TIPPER_ROT_X     0x86F0  /* Tipper base rot X (separate from WaterWheel) */
