@@ -661,6 +661,96 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0 NEON (Platform 0x4D5A10 / ArenaStands 0x4D5A70):
+         * euler drawer-only [6..8] (both ctors fill their tails).
+         * Static stands: pose = Rbase only (no spin). */
+        if (vt == 0x4D5A10 || vt == 0x4D5A70) {
+            float nr0 = 0.0f, nr1 = 0.0f, nr2 = 0.0f;
+            int ndi2;
+            for (ndi2 = 1; ndi2 < Gm_DrawerCount(ext, 15); ndi2++) {
+                void *nsl = Gm_DynSlotPtr(ext, 15, ndi2);
+                if (nsl && ((int *)nsl)[2] == (int)obj) {
+                    float *nw = (float *)nsl;
+                    nr0 = nw[6]; nr1 = nw[7]; nr2 = nw[8];
+                    break;
+                }
+            }
+            if (nr0==0.0f && nr1==0.0f && nr2==0.0f) {
+                nr0 = *(float *)((char *)obj + 0x111C);
+                nr1 = *(float *)((char *)obj + 0x1120);
+                nr2 = *(float *)((char *)obj + 0x1124);
+            }
+            if (nr0!=0.0f || nr1!=0.0f || nr2!=0.0f) {
+                char tbufA[256]; int tziA;
+                float tmxA, tmyA, tmzA;
+                for (tziA = 0; tziA < 256; tziA++) tbufA[tziA] = 0;
+                if (g_TimerInit) g_TimerInit(tbufA);
+                { float *tmA = (float *)(tbufA + 4);
+                  if (Gm_ComposeBaseMatrix(tmA, nr0, nr1, nr2)) {
+                      tmxA = *(float *)((char *)obj + 0x10D8);
+                      tmyA = *(float *)((char *)obj + 0x10DC);
+                      tmzA = *(float *)((char *)obj + 0x10E0);
+                      if (g_GfxSetPosition) SetPos_Native(tbufA, tmxA, tmyA, tmzA);
+                      { DWORD *tvtA = *(DWORD **)obj;
+                        if (tvtA && !IsBadReadPtr(tvtA, 0x60)) {
+                            void (__thiscall *t16n)(DWORD) = (void (__thiscall*)(DWORD))tvtA[0x16];
+                            void (__thiscall *t15n)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtA[0x15];
+                            if (t16n) t16n((DWORD)obj);
+                            if (t15n) t15n((DWORD)obj, tbufA);
+                        } }
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbufA);
+                continue;
+            }
+        }
+        /* v1.1.0 Up/Impossible statics (TimeButton 0x4D5830, Looper/
+         * Rotator/Pendulum family-15 slots): euler drawer-only.
+         * Static pose = Rbase only. Spinny uses the Impossible rotator
+         * ctor (type 11 slots) — same pump via type-11 scan below. */
+        if (vt == 0x4D5830 || vt == 0x4D54B8 || vt == 0x4D5518 || vt == 0x4D5B30) {
+            float ur0 = 0.0f, ur1 = 0.0f, ur2 = 0.0f;
+            int udi3;
+            for (udi3 = 1; udi3 < Gm_DrawerCount(ext, 15); udi3++) {
+                void *usl = Gm_DynSlotPtr(ext, 15, udi3);
+                if (usl && ((int *)usl)[2] == (int)obj) {
+                    float *uw = (float *)usl;
+                    ur0 = uw[6]; ur1 = uw[7]; ur2 = uw[8];
+                    break;
+                }
+            }
+            if (ur0==0.0f && ur1==0.0f && ur2==0.0f) {
+                for (udi3 = 1; udi3 < Gm_DrawerCount(ext, 11); udi3++) {
+                    void *usl = Gm_DynSlotPtr(ext, 11, udi3);
+                    if (usl && ((int *)usl)[2] == (int)obj) {
+                        float *uw = (float *)usl;
+                        ur0 = uw[6]; ur1 = uw[7]; ur2 = uw[8];
+                        break;
+                    }
+                }
+            }
+            if (ur0!=0.0f || ur1!=0.0f || ur2!=0.0f) {
+                char tbufU[256]; int tziU;
+                float tmxU, tmyU, tmzU;
+                for (tziU = 0; tziU < 256; tziU++) tbufU[tziU] = 0;
+                if (g_TimerInit) g_TimerInit(tbufU);
+                { float *tmU = (float *)(tbufU + 4);
+                  if (Gm_ComposeBaseMatrix(tmU, ur0, ur1, ur2)) {
+                      tmxU = *(float *)((char *)obj + 0x10D4);
+                      tmyU = *(float *)((char *)obj + 0x10D8);
+                      tmzU = *(float *)((char *)obj + 0x10DC);
+                      if (g_GfxSetPosition) SetPos_Native(tbufU, tmxU, tmyU, tmzU);
+                      { DWORD *tvtU = *(DWORD **)obj;
+                        if (tvtU && !IsBadReadPtr(tvtU, 0x60)) {
+                            void (__thiscall *t16u)(DWORD) = (void (__thiscall*)(DWORD))tvtU[0x16];
+                            void (__thiscall *t15u)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtU[0x15];
+                            if (t16u) t16u((DWORD)obj);
+                            if (t15u) t15u((DWORD)obj, tbufU);
+                        } }
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbufU);
+                continue;
+            }
+        }
         /* v1.1.0 FALLOUT (0x4D55D8) + BLOCKDAWG (0x4D5638): euler is
          * drawer-only [6..8] (fallout alloc ends at +0x10E4; blockdawg
          * ctor fills tail). Pose pump composes Rbase*Rspin; path

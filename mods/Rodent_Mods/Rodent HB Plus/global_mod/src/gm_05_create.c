@@ -1393,6 +1393,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1508);
         if (mem) {
             obj = g_RotatorImpossibleCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (pose pump reads type-15/11 slots). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
         }
@@ -1602,6 +1603,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10EC);
         if (mem) {
             obj = g_NeonPlatformCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (ctor alloc 0x10EC ends +0x10E4 flag). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];
         }
@@ -1621,6 +1623,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1104);
         if (mem) {
             obj = g_ArenaStandsCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (DFLOOR/TRODE share ArenaStands;
+             * ctor tail +0x1100 flag byte — no free float triple). */
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x43A];
             /* Native ctor slots +0x4378/7C/80/84 feed the DFLOOR ctors.
@@ -1817,6 +1821,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_TimeButtonCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (ctor alloc 0x10E8 ends +0x10E5 flags). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x438];
         }
@@ -1833,6 +1838,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1500);
         if (mem) {
             obj = g_LooperCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (pose pump reads type-15 slots). */
             /* ctor-NULL guard: a failed ctor returns NULL; the old code
              * appended + deref'd [0x435] unconditionally (AV) and left
              * out-params stale on alloc failure. */
@@ -1946,6 +1952,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1504);
         if (mem) {
             obj = g_PendulumCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: euler drawer-only (pose pump reads type-15 slots). */
             /* ctor-NULL guard (same as LOOPER). */
             if (obj) {
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0x2578), (int)obj);
