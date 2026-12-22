@@ -1719,6 +1719,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             void *mem = g_operatorNew(0x10E8);
             if (mem) {
                 obj = g_PopCylinderCtor(mem, (int)board, x, y, z, meshVal);
+                /* v1.1.0: euler drawer-only (Master popcyl alloc 0x10E8). */
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
                 if (BoardHasOffset(board, 0x5428, 4))
                     g_AthenaListAppend((void*)((char*)board + 0x5428), (int)obj);
@@ -1765,6 +1766,8 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                  * PopCylinder2 = blue. The ctor (0x4363F0) takes the mesh
                  * pointer; there is no per-instance colour write. */
                 obj = g_PopcylinderCtor(mem, (int)board, x, y, z, meshVal);
+                /* v1.1.0: euler drawer-only (Sky popcyl alloc 0x10F4;
+                 * ctor fills +0x10E0/E4/E8/EC). */
                 *(void **)((char *)ext + UNI_SKY_POPCYL_BASE + idx * 4) = obj;
                 if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
                 renderOut = ((DWORD*)obj)[0x438];
@@ -1789,6 +1792,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10F4);
         if (mem) {
             obj = g_RotatorCtor(mem, (int)board, x, y, z, dat - fparam, meshVal);
+            /* v1.1.0: euler drawer-only (dat-fparam yaw already in ctor). */
             *(void **)((char *)ext + UNI_NEON_TRAPDOOR) = obj;
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + UNI_TRAPDOOR_LIST), (int)obj);

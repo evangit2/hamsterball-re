@@ -847,6 +847,43 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0 POPCYLINDER Sky (0x4D56A8) / Master (0x4D58F0) +
+         * POPDOOR rotator (drawer type 14): euler drawer-only [6..8].
+         * Static Rbase pose (popcyl rise rides slot11 +0x10E5 flag). */
+        if (vt == 0x4D56A8 || vt == 0x4D58F0) {
+            float qr0 = 0.0f, qr1 = 0.0f, qr2 = 0.0f;
+            int qdi;
+            for (qdi = 1; qdi < Gm_DrawerCount(ext, 14); qdi++) {
+                void *qsl = Gm_DynSlotPtr(ext, 14, qdi);
+                if (qsl && ((int *)qsl)[2] == (int)obj) {
+                    float *qw = (float *)qsl;
+                    qr0 = qw[6]; qr1 = qw[7]; qr2 = qw[8];
+                    break;
+                }
+            }
+            if (qr0!=0.0f || qr1!=0.0f || qr2!=0.0f) {
+                char tbufQ[256]; int tziQ;
+                float tmxQ, tmyQ, tmzQ;
+                for (tziQ = 0; tziQ < 256; tziQ++) tbufQ[tziQ] = 0;
+                if (g_TimerInit) g_TimerInit(tbufQ);
+                { float *tmQ = (float *)(tbufQ + 4);
+                  if (Gm_ComposeBaseMatrix(tmQ, qr0, qr1, qr2)) {
+                      tmxQ = *(float *)((char *)obj + 0x10D8);
+                      tmyQ = *(float *)((char *)obj + 0x10DC);
+                      tmzQ = *(float *)((char *)obj + 0x10E0);
+                      if (g_GfxSetPosition) SetPos_Native(tbufQ, tmxQ, tmyQ, tmzQ);
+                      { DWORD *tvtQ = *(DWORD **)obj;
+                        if (tvtQ && !IsBadReadPtr(tvtQ, 0x60)) {
+                            void (__thiscall *t16q)(DWORD) = (void (__thiscall*)(DWORD))tvtQ[0x16];
+                            void (__thiscall *t15q)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtQ[0x15];
+                            if (t16q) t16q((DWORD)obj);
+                            if (t15q) t15q((DWORD)obj, tbufQ);
+                        } }
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbufQ);
+                continue;
+            }
+        }
         /* v1.1.0 SAWBRIDGE/BRIDGESPIN spinner (0x4D51E0): euler x/z in
          * obj tail +0x1100/04, y from drawer [7] (fparam yaw in ctor
          * +0x10E0 spin). Manual pose Rbase*Rspin; slot11 (0x439870)
