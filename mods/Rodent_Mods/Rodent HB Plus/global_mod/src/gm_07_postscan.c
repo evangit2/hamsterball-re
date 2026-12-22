@@ -1174,15 +1174,20 @@ static void ParseOneHammerQuad(void *board, void *ext, float *verts, char *buf, 
 static void ParseHammerQuads(void *board, void *ext, void *meshWorld, const char *meshPath) {
     *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_VALID) = 0;
     *(DWORD *)((char *)ext + OFF_HAMMER_TRIG_STATE) = 0;
-    if (!board || !ext || !meshWorld || !meshPath || !meshPath[0]) return;
+    if (!board || !ext || !meshWorld || !meshPath || !meshPath[0]) {
+        { void Gm_LogSkip(const char *line); char hg[160];
+          wsprintfA(hg, "HAMMERQUADS FAIL args board=%d ext=%d mw=%d path='%s'", board?1:0, ext?1:0, meshWorld?1:0, meshPath?meshPath:"(null)");
+          Gm_LogSkip(hg); }
+        return;
+    }
     /* NO S1-flag gate (fixed 2026-11-26): E:CALLHAMMER/E:HAMMERCHASE live
      * as S6 quads with no S1 refs, so the S1-derived COLL flags are always
      * 0 and the old early-return starved the whole hammer chain (no popup,
      * no chase, bridge never breaks). Presence is proven per-quad below. */
     DWORD objDb = *(DWORD *)((char *)meshWorld + 0x480);
-    if (!objDb || IsBadReadPtr((void *)objDb, 0x444)) return;
+    if (!objDb || IsBadReadPtr((void *)objDb, 0x444)) { void Gm_LogSkip(const char *line); char hg[300]; wsprintfA(hg, "HAMMERQUADS FAIL objDb=0x%08X path='%s'", (unsigned)objDb, meshPath); Gm_LogSkip(hg); return; }
     float *verts = *(float **)(objDb + 0x440);
-    if (!verts || IsBadReadPtr(verts, 12)) return;
+    if (!verts || IsBadReadPtr(verts, 12)) { void Gm_LogSkip(const char *line); char hg[300]; wsprintfA(hg, "HAMMERQUADS FAIL verts=0x%08X path='%s'", (unsigned)verts, meshPath); Gm_LogSkip(hg); return; }
     char *buf = NULL; DWORD fsize = 0;
     {
         HANDLE h = CreateFileA(meshPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1191,9 +1196,9 @@ static void ParseHammerQuads(void *board, void *ext, void *meshWorld, const char
             strcpy(withExt, meshPath); strcat(withExt, ".MESHWORLD");
             h = CreateFileA(withExt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         }
-        if (h == INVALID_HANDLE_VALUE) return;
+        if (h == INVALID_HANDLE_VALUE) { void Gm_LogSkip(const char *line); char hg[300]; wsprintfA(hg, "HAMMERQUADS FAIL open '%s' err=%d", meshPath, (int)GetLastError()); Gm_LogSkip(hg); return; }
         fsize = GetFileSize(h, NULL);
-        if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x500000) { CloseHandle(h); return; }
+        if (fsize == 0 || fsize == (DWORD)-1 || fsize > 0x500000) { void Gm_LogSkip(const char *line); char hg[300]; wsprintfA(hg, "HAMMERQUADS FAIL size=%d '%s'", (int)fsize, meshPath); Gm_LogSkip(hg); CloseHandle(h); return; }
         buf = (char *)HeapAlloc(GetProcessHeap(), 0, fsize);
         if (!buf) { CloseHandle(h); return; }
         DWORD br = 0;

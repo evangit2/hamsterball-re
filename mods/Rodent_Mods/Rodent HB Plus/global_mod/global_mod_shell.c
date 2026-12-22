@@ -196,9 +196,13 @@ static LONG CALLBACK Gm_Veh(PEXCEPTION_POINTERS ep)
     DWORD *sp;
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     code = ep->ExceptionRecord->ExceptionCode;
-    /* Benign first-chance noise (debugger / guard-page probes): not a crash. */
+    /* Benign first-chance noise (debugger / guard-page probes): not a crash.
+     * 0xE06D7363 = MSVC C++ EH (throw/catch in game or runtime init);
+     * first-chance throws are routine and must not latch the primary
+     * slot — a real AV later in the session would be suppressed. */
     if (code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP ||
-        code == 0x406D1388 /* MS VC++ thread-name */)
+        code == 0x406D1388 /* MS VC++ thread-name */ ||
+        code == 0xE06D7363 /* MSVC C++ exception (first-chance) */)
         return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedExchange(&g_gmCrashLogged, 1)) return EXCEPTION_CONTINUE_SEARCH;
     ctx = ep->ContextRecord;
