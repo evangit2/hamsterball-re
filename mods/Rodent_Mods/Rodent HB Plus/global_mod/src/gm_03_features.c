@@ -337,13 +337,27 @@ static void Feature_TipperVisual(void *board, int level) {
         if (!obj || IsBadReadPtr((void *)obj, 0x1104)) continue;
         vt = *(DWORD *)obj;
         if (vt == 0x4D4ED8) { g_TipperUpdate((void *)obj); continue; }
-        /* v1.1.0: tilted trapdoors (S1 euler in o[0x43B..D]) are posed by
-         * the manual draw below (native slot11 is world-Z only); identity
-         * doors keep the native pump. Tilted check = rot slots nonzero. */
+        /* v1.1.0: tilted trapdoors/drawbridges (shared Glass class
+         * 0x4D5060) are posed by the manual draw below (native slot11
+         * 0x43F080/0x43F3C0 is world-Z beam geometry); identity keeps the
+         * native pump. TRAPDOOR euler lives in o[0x43B..D] (create);
+         * DRAWBRIDGE euler x at obj +0x10F8, y/z in drawer [7]/[8]. */
         if (vt == 0x4D5060) {
             float tr0 = *(float *)((char *)obj + 0x10EC);
             float tr1 = *(float *)((char *)obj + 0x10F0);
             float tr2 = *(float *)((char *)obj + 0x10F4);
+            if (tr0==0.0f && tr1==0.0f && tr2==0.0f) {
+                float bx2 = *(float *)((char *)obj + 0x10F8);
+                int dbi2;
+                for (dbi2 = 1; dbi2 < Gm_DrawerCount(ext, 6); dbi2++) {
+                    void *dsl = Gm_DynSlotPtr(ext, 6, dbi2);
+                    if (dsl && ((int *)dsl)[2] == (int)obj) {
+                        float *dw = (float *)dsl;
+                        if (bx2!=0.0f || dw[7]!=0.0f || dw[8]!=0.0f) { tr0 = bx2; tr1 = dw[7]; tr2 = dw[8]; }
+                        break;
+                    }
+                }
+            }
             if (tr0!=0.0f || tr1!=0.0f || tr2!=0.0f) {
                 char tbuf[256]; int tzi;
                 float tang = *(float *)((char *)obj + 0x10E4);

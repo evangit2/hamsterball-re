@@ -694,6 +694,17 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                 memcpy((char *)obj + 0x10D8, &x, 4);
                 memcpy((char *)obj + 0x10DC, &y, 4);
                 memcpy((char *)obj + 0x10E0, &z, 4);
+                /* v1.1.0: S1 euler x/y -> obj tail +0x10F8/+0x10FC (slot11
+                 * reads/writes +0x10E4/E8 angle, +0x10F0/F4 swing, and
+                 * copies +0x10F0->+0x1108 / +0x10FC->+0x1114 brackets —
+                 * +0x10FC IS live bracket data, so DO NOT store there).
+                 * Free verified: +0x10E4 is angle, +0x10E8 last-drawn,
+                 * +0x10EC counter. Only +0x10F8 is untouched by ctor and
+                 * slot11. Store x2 at +0x10F8; y2/z2 ride drawer [7]/[8]
+                 * (pose pump reads them there). */
+                if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                    memcpy((char *)obj + 0x10F8, &x2, 4);
+                }
                 /* board+0x4374 is NOT a pointer for drawbridge: native
                  * slot18 (0x43F30B) reads it as the beam width float
                  * (20.0) passed to 0x475AA0, which resolves the beam
