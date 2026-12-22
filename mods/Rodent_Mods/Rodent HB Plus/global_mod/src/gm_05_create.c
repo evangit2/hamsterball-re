@@ -1186,6 +1186,11 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_X) = x;
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Y) = y;
         *(float *)((char *)ext + BRD_BRIDGE_PIVOT_Z) = z;
+        /* v1.1.0: hinge euler mirror (Feature_BridgeAnimation composes
+         * Rbase * Rswing about Rbase*localX when nonzero). */
+        *(float *)((char *)ext + UNI_BRIDGE_ROT_X) = x2;
+        *(float *)((char *)ext + UNI_BRIDGE_ROT_Y) = y2;
+        *(float *)((char *)ext + UNI_BRIDGE_ROT_Z) = z2;
         /* Native parity (Intermediate_CreateDynamicObjects 0x40A550,
          * LevelBoard_Intermediate_ctor 0x41CB20): S1 xyz lives at
          * board+0x4374/78/7C, angle/state/counter at board+0x4380/84/88

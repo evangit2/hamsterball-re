@@ -60,6 +60,11 @@ static void InitBridge(void *board) {
  * Replicates FUN_0041CC90 (Intermediate Board_Update)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* v1.1.0 fwd (defined with the swirl helpers below): tilted hinge pose. */
+static void RotAboutAxis(float v[3], const float ax[3], float deg);
+static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3]);
+static int Gm_ComposeBaseMatrix(float *m16, float rx, float ry, float rz);
+
 static void Feature_BridgeAnimation(void *board, int level) {
     // Pause gate: board+0x874 !=0 means paused (ESC) — freeze anim + sound
     if (*(BYTE*)((char*)board+0x874)) return;
@@ -164,9 +169,26 @@ static void Feature_BridgeAnimation(void *board, int level) {
                          * The deck pitches about X: x unchanged, YZ rotated by
                          * -0.5 deg/frame (ride log: rel rotates ~-38 deg in YZ
                          * over the 45 deg rise). */
-                        { float mc = 0.9999619f, ms = -0.0087265f;
-                          float oy = cd[1], oz = cd[2];
-                          cd[1] = mc*oy - ms*oz; cd[2] = ms*oy + mc*oz; }
+                        /* v1.1.0: tilted hinge carries about Rbase*localX
+                         * by -0.5deg (matches the +0.5 rise); identity
+                         * keeps the exact v13.9 YZ constants. */
+                        { float brx3 = *(float *)((char *)ext + UNI_BRIDGE_ROT_X);
+                          float bry3 = *(float *)((char *)ext + UNI_BRIDGE_ROT_Y);
+                          float brz3 = *(float *)((char *)ext + UNI_BRIDGE_ROT_Z);
+                          if (brx3!=0.0f || bry3!=0.0f || brz3!=0.0f) {
+                              float axB3[3] = {1,0,0};
+                              static const float AXb3[3] = {1,0,0};
+                              static const float AYb3[3] = {0,1,0};
+                              static const float AZb3[3] = {0,0,1};
+                              if (brx3!=0.0f) RotAboutAxis(axB3, AXb3, brx3);
+                              if (bry3!=0.0f) RotAboutAxis(axB3, AYb3, bry3);
+                              if (brz3!=0.0f) RotAboutAxis(axB3, AZb3, brz3);
+                              RotAboutAxis(cd, axB3, -0.5f);
+                          } else {
+                              float mc = 0.9999619f, ms = -0.0087265f;
+                              float oy = cd[1], oz = cd[2];
+                              cd[1] = mc*oy - ms*oz; cd[2] = ms*oy + mc*oz;
+                          } }
                         *(float *)((char *)cb + 0x164) = cd[0] + *pivotX;
                         *(float *)((char *)cb + 0x168) = cd[1] + *pivotY;
                         *(float *)((char *)cb + 0x16C) = cd[2] + *pivotZ;
@@ -194,7 +216,36 @@ static void Feature_BridgeAnimation(void *board, int level) {
          * deck posed with the carry axis — spinning like a windmill
          * instead of pitching on its hinge. */
         *(int *)(timerBuf + 0xC0) = 1;
-        if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -*anglePtr, 0);
+        /* v1.1.0: tilted hinge composes Rbase * Rswing (swing about
+         * Rbase*localX, sign matches native ScaleZ(-angle) pose).
+         * Identity hinge keeps the exact native ScaleZ path. */
+        { float brx2 = *(float *)((char *)ext + UNI_BRIDGE_ROT_X);
+          float bry2 = *(float *)((char *)ext + UNI_BRIDGE_ROT_Y);
+          float brz2 = *(float *)((char *)ext + UNI_BRIDGE_ROT_Z);
+          float *tmB = (float *)(timerBuf + 4);
+          int tiltedB = (brx2!=0.0f || bry2!=0.0f || brz2!=0.0f);
+          /* NOTE: Gm_ComposeBaseMatrix/RotAboutAxis are defined below
+           * (swirl helpers); fwd decls at Feature_TipperVisual cover
+           * this TU — see top-of-bridge fwd block. */
+          if (tiltedB && Gm_ComposeBaseMatrix(tmB, brx2, bry2, brz2)) {
+              float axB[3] = {1,0,0};
+              static const float AXb2[3] = {1,0,0};
+              static const float AYb2[3] = {0,1,0};
+              static const float AZb2[3] = {0,0,1};
+              float bc0[3] = { tmB[0], tmB[4], tmB[8] };
+              float bc1[3] = { tmB[1], tmB[5], tmB[9] };
+              float bc2[3] = { tmB[2], tmB[6], tmB[10] };
+              if (brx2!=0.0f) RotAboutAxis(axB, AXb2, brx2);
+              if (bry2!=0.0f) RotAboutAxis(axB, AYb2, bry2);
+              if (brz2!=0.0f) RotAboutAxis(axB, AZb2, brz2);
+              RotAboutAxis(bc0, axB, -*anglePtr);
+              RotAboutAxis(bc1, axB, -*anglePtr);
+              RotAboutAxis(bc2, axB, -*anglePtr);
+              tmB[0]=bc0[0]; tmB[1]=bc1[0]; tmB[2]=bc2[0];
+              tmB[4]=bc0[1]; tmB[5]=bc1[1]; tmB[6]=bc2[1];
+              tmB[8]=bc0[2]; tmB[9]=bc1[2]; tmB[10]=bc2[2];
+          } else if (g_GfxScaleZ) ScaleZ_Native(timerBuf, -*anglePtr, 0);
+        }
         if (g_GfxSetPosition) SetPos_Native(timerBuf, *pivotX, *pivotY, *pivotZ);
         DWORD *renderVtbl = *(DWORD **)renderObj;
         if (renderVtbl) {

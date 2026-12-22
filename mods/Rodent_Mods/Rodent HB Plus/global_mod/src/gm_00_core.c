@@ -1393,6 +1393,11 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_BRIDGE_PIVOT_X   0xB998  /* Bridge pivot X (was WINDMILL_X) */
 #define UNI_BRIDGE_PIVOT_Y   0xB99C  /* Bridge pivot Y */
 #define UNI_BRIDGE_PIVOT_Z   0xB9A0  /* Bridge pivot Z */
+/* v1.1.0: drawbridge hinge euler (hinge axis = Rbase * local X; swing
+ * pitches about it). 0xB9D0..D7 free (BB_POS_TABLE ends 0xB9D8). */
+#define UNI_BRIDGE_ROT_X     0xB9CC
+#define UNI_BRIDGE_ROT_Y     0xB9D0
+#define UNI_BRIDGE_ROT_Z     0xB9D4
 #define UNI_BB_FLAG          0xB9A4  /* BadBall spawn flag (was MESH_1) */
 #define UNI_BB_COUNTER       0xB9A8  /* BadBall spawn counter (was MESH_2, clobbered swirl angle) */
 #define UNI_BB_TOTAL         0xB9AC  /* BadBall total spawned (was MESH_3) */
