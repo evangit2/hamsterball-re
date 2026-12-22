@@ -193,9 +193,16 @@ static LONG CALLBACK Gm_Veh(PEXCEPTION_POINTERS ep)
     DWORD *sp;
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     code = ep->ExceptionRecord->ExceptionCode;
-    /* Benign first-chance noise (debugger / guard-page probes): not a crash. */
+    /* Benign first-chance noise (debugger / guard-page probes): not a crash.
+     * 0xE06D7363 = MSVC C++ EH (RaiseException inside ntdll on routine
+     * first-chance throws at boot/cleanup). Latching on it would suppress
+     * the one real-crash block this breadcrumb exists for — proven by the
+     * Neo-Expert log where line 6 was exactly this code, EIP in ntdll,
+     * immediately before a clean load; the game's own 0001:00039355
+     * Draw crash then had no breadcrumb. Ignore it like the others. */
     if (code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP ||
-        code == 0x406D1388 /* MS VC++ thread-name */)
+        code == 0x406D1388 /* MS VC++ thread-name */ ||
+        code == 0xE06D7363 /* MSVC C++ first-chance EH */)
         return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedExchange(&g_gmCrashLogged, 1)) return EXCEPTION_CONTINUE_SEARCH;
     ctx = ep->ContextRecord;
