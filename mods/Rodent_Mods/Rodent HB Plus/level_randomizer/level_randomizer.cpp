@@ -2,7 +2,8 @@
  * level_randomizer.cpp — HamsterBus level-order randomizer (decider side).
  *
  * Implements the global_mod race-override contract (PER-SLOT ORDER
- * TABLE, i.e. "shuffle the RaceData entries"; bus-only since v1.8):
+ * TABLE, i.e. "shuffle the RaceData entries"; bus-only since v1.8,
+ * seed published since v1.9):
  *   - At startup (Initialize), draw ONE permutation of races 1..15 and
  *     publish it per slot on HamsterBus: race.<slot>.content = content
  *     race id (1..15; 0 = custom/secret pick) +
@@ -15,6 +16,10 @@
  *     against the hash (custom/secret picks work); without it,
  *     global_mod reconstructs from its race tables + hash (vanilla
  *     only; custom picks are declined, loudly).
+ *   - The effective seed is published on "race.seed" (LEVEL, float
+ *     bits) at startup so other mods can react (bus_stabilizer listens
+ *     for 61230; the special sequence + secret levels live THERE now —
+ *     this mod no longer knows them).
  *   - mode (random vs shuffle) and seed are ORTHOGONAL (v1.7):
  *     seed decides WHICH seed (number = deterministic; random/omitted =
  *     fresh each launch); mode decides HOW the order is drawn:
@@ -24,8 +29,10 @@
  *     fresh chaos; seed=424242+mode=random is a designated chaos seed.
  *     seed=chaos is accepted as a deprecated alias for seed=random +
  *     mode=random.
- *   - seed=61230: perm is the fixed kSpecialSeq table; positions 10..13
- *     (0-based) map to the embedded secret files.
+ *   - seed=61230: published as race.seed=61230 like any other seed;
+ *     bus_stabilizer.dll hijacks the order table with its special
+ *     sequence + materialised secret levels. Alone, this mod treats
+ *     61230 as a plain deterministic seed.
  *   - Publish the chosen race's content id + canonical mesh path hash
  *     on "race.<slot>.content" / "race.<slot>.pathhash" (LEVELs, float
  *     bits = int id / FNV-1a hash).
@@ -43,7 +50,7 @@
  * Config (next to this DLL, same search as global_mod):
  *   randomizer.txt — optional. Lines:
  *     seed=<n>          (deterministic: same seed = same race order every
- *                        launch; accepts decimal or 0x hex; =61230 special)
+ *                        launch; accepts decimal or 0x hex)
  *     seed=random       (fresh random seed each launch)
  *     (omit seed line / seed= / seed=0 = same as seed=random)
  *     seed=chaos        (DEPRECATED alias: seed=random + mode=random)
@@ -51,9 +58,6 @@
  *     mode=random       (independent draws: repeats allowed, races may
  *                        be missing; combines with ANY seed incl. numbers)
  *     enabled=0         (off: publish nothing)
- *   Special seed 61230: fixed sequence, first entries are vanilla races,
- *   later entries progressively become custom (non-vanilla) paths.
- *   Tune kSpecialSeq / kSpecialPaths below; empty path = vanilla race.
  *   Defaults: shuffle from a tick-seeded RNG. Startup only.
  *
  * Log: level_randomizer.log (game dir).
@@ -115,7 +119,7 @@ static void *g_api = NULL;
 static hbus_t *g_bus = NULL;
 static int g_installed = 0;
 static int g_enabled = 1;
-static int g_special = 0; /* 1 = seed 61230: fixed special sequence, no RNG */
+static int g_special = 0; /* 1 = seed 61230 (set only for the config log line; behaviour delegated to bus_stabilizer) */
 static int g_seeded = 0; /* 1 = explicit seed= in randomizer.txt (deterministic) */
 static int g_modeRandom = 0; /* 1=independent per-slot draws (chaos / legacy mode=random) */
 static int g_chaos = 0;        /* 1=seed=chaos (fresh seed + independent draws) */
@@ -160,28 +164,6 @@ static int profile_int(int app, int off) {
     if (IsBadReadPtr((void *)(prof + off), 4)) return 0;
     return *(int *)((char *)prof + off);
 }
-/* Seed 61230 special sequence (fixed order, no RNG).
- * Shape: first entries are vanilla races; later entries progressively
- * become custom (non-vanilla) paths. kSpecialSeq[i] is a race index whose
- * CANONICAL path is used UNLESS kSpecialPaths[i] is non-empty, in which
- * case that custom path is used instead. Fill the tail paths in when the
- * custom levels are decided (e.g. "levels\\Tower\\CustomTower"); leave ""
- * for vanilla. Table repeats every 15 picks. */
-static const int kSpecialSeq[15] = { 5, 4, 1, 13, 12, 7, 10, 2, 15, 11, 9, 6, 8, 3, 14 };
-/* GENERATED secret payloads (byte arrays). Regenerate with
- * tools/gen_secret.py equivalent (glass_work/secret_gen/gen_secret.py). */
-#include "secret_levels.inc"
-static const char *kSpecialPaths[15] = {
-    "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""
-};
-/* Secret slot -> payload/path. Positions 10..13 (0-based) of the 61230
- * sequence map to secrets A..D. Paths are where the DLL writes them. */
-static const unsigned char *kSecretData[4] = { kSecretA, kSecretB, kSecretC, kSecretD };
-static const unsigned kSecretLen[4] = { sizeof(kSecretA), sizeof(kSecretB), sizeof(kSecretC), sizeof(kSecretD) };
-static const char *kSecretPaths[4] = {
-    "levels\\secret\\secret-a", "levels\\secret\\secret-b",
-    "levels\\secret\\secret-c", "levels\\secret\\secret-d"
-};
 /* v1.4 order table: g_order[slot] = race whose path slot loads.
  * Built ONCE per session (startup); tick never advances it. */
 static int g_order[16]; /* 1..15 */
@@ -190,10 +172,6 @@ static void build_order(void) {
     int i, slot;
     if (g_orderBuilt) return;
     g_orderBuilt = 1;
-    if (g_special) {
-        for (slot = 1; slot <= 15; slot++) g_order[slot] = kSpecialSeq[slot - 1];
-        return;
-    }
     if (g_modeRandom) {
         for (slot = 1; slot <= 15; slot++) g_order[slot] = 1 + (int)(rnd32() % 15u);
         return;
@@ -205,14 +183,9 @@ static void build_order(void) {
     }
     for (slot = 1; slot <= 15; slot++) g_order[slot] = g_perm[slot - 1];
 }
-/* Effective path for a slot under the order table (secret slot override
- * in special mode; else folder/flat path of g_order[slot]). */
+/* Effective path for a slot under the order table. */
 static const char *order_path_for(int slot) {
     if (slot < 1 || slot > 15) return kCanon[1];
-    if (g_special) {
-        int idx = slot - 1;
-        if (kSpecialPaths[idx] && kSpecialPaths[idx][0]) return kSpecialPaths[idx];
-    }
     return pick_path_for(g_order[slot]);
 }
 /* Module dir of THIS dll (Mods\\ when installed properly). GetModuleFileName
@@ -243,56 +216,6 @@ static void publish(int slot) {
     g_publishedRace = slot;
     { char lg[300]; int m = wsprintfA(lg, "[rand] publish race.%d -> %s (hash 0x%08X)\r\n", slot, canon, h); rlog(lg, m); }
 }
-static int game_dir(char *out, int n) {
-    char full[MAX_PATH];
-    char *p;
-    if (!GetModuleFileNameA(NULL, full, MAX_PATH)) return 0;
-    p = full;
-    /* find last backslash */
-    { char *last = 0; char *q = full; while (*q) { if (*q == '\\' || *q == '/') last = q; q++; } p = last; }
-    if (!p) return 0;
-    { int len = (int)(p - full) + 1; if (len >= n) return 0; memcpy(out, full, len); out[len] = 0; }
-    return 1;
-}
-static int write_file_bytes(const char *path, const unsigned char *data, unsigned len) {
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    DWORD w = 0;
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    WriteFile(h, data, len, &w, NULL);
-    CloseHandle(h);
-    return w == len;
-}
-/* Materialise secret levels for seed 61230: write embedded payloads to
- * Levels\Secret\<name>.MESHWORLD (creating folders). Also deletes stale
- * .cached siblings so the loader re-parses the fresh bytes. Returns count. */
-static int materialise_secrets(void) {
-    char dir[MAX_PATH]; char path[MAX_PATH];
-    int i, made = 0;
-    if (!game_dir(dir, sizeof(dir))) return 0;
-    wsprintfA(path, "%sLevels\\Secret", dir);
-    CreateDirectoryA(path, NULL); /* fails harmlessly if exists */
-    for (i = 0; i < 4; i++) {
-        /* kSecretPaths[i] = levels\secret\secret-x (no ext) */
-        const char *rel = kSecretPaths[i] + 7; /* strip "levels\" */
-        char full[MAX_PATH]; char cached[MAX_PATH];
-        wsprintfA(full, "%sLevels\\%s.MESHWORLD", dir, rel);
-        wsprintfA(cached, "%sLevels\\%s.cached", dir, rel);
-        /* skip rewrite if already correct size (idempotent, keeps mtime) */
-        { HANDLE hx = CreateFileA(full, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-          DWORD sz = (hx != INVALID_HANDLE_VALUE) ? GetFileSize(hx, NULL) : (DWORD)-1;
-          if (hx != INVALID_HANDLE_VALUE) CloseHandle(hx);
-          if (sz == kSecretLen[i]) { made++; continue; } }
-        DeleteFileA(cached);
-        if (write_file_bytes(full, kSecretData[i], kSecretLen[i])) {
-            made++;
-            { char lg[300]; int m = wsprintfA(lg, "[rand] secret written '%s' (%u bytes)\r\n", full, kSecretLen[i]); rlog(lg, m); }
-        } else {
-            { char lg[300]; int m = wsprintfA(lg, "[rand] secret WRITE FAILED '%s'\r\n", full); rlog(lg, m); }
-        }
-    }
-    return made;
-}
-
 static void load_config(void) {
     HANDLE h = INVALID_HANDLE_VALUE;
     { static const char *spots[3] = { "randomizer.txt", "Mods\\randomizer.txt", NULL };
@@ -315,7 +238,7 @@ static void load_config(void) {
             if (h != INVALID_HANDLE_VALUE) {
                 static const char defCfg[] =
                     "# randomizer.txt -- level_randomizer config (auto-created v1.6)\r\n"
-                    "# seed=<n>      deterministic order (61230 = special sequence)\r\n"
+                    "# seed=<n>      deterministic order\r\n"
                     "# seed=random   fresh seed each launch, each race once [default]\r\n"
                     "# mode=random + any seed = independent draws (repeats ok)\r\n"
                     "seed=random\r\nmode=shuffle\r\nenabled=1\r\n";
@@ -418,7 +341,7 @@ static void publish_order(const char *why) {
         const char *path = order_path_for(slot);
         unsigned h = fnv1a(path);
         float fv; char lname[48];
-        int cid = g_special ? 0 : g_order[slot];
+        int cid = g_order[slot];
         memcpy(&fv, &h, 4);
         wsprintfA(lname, "race.%d.pathhash", slot);
         hbus_set(g_bus, lname, fv);
@@ -437,22 +360,17 @@ static void __thiscall init_impl(void *t, void *api) {
     *(void **)((char *)t + 4) = api;
     g_api = api;
     g_bus = hbus_init();
-    rlog("[BUS] log=level_randomizer.log randomizer HB+ v1.8\r\n", 52);
+    rlog("[BUS] log=level_randomizer.log randomizer HB+ v1.9\r\n", 52);
     { char b[96]; int n = wsprintfA(b, "[BUS] init bus=0x%08X\r\n", (unsigned)g_bus); rlog(b, n); }
     load_config();
-    if (g_special) {
-        int made = materialise_secrets();
-        { char b[200]; int n = wsprintfA(b, "[rand] seed 61230: secret levels materialised=%d/4\r\n", made); rlog(b, n); }
-        /* Point tail slots at the written files (progressively special). */
-        kSpecialPaths[10] = kSecretPaths[0];
-        kSpecialPaths[11] = kSecretPaths[1];
-        kSpecialPaths[12] = kSecretPaths[2];
-        kSpecialPaths[13] = kSecretPaths[3];
-    }
     if (!g_seeded) g_rng ^= (unsigned)GetTickCount(); /* only unseeded runs vary per launch */
     { char b[220]; int n = wsprintfA(b, "[rand] config enabled=%d mode=%s seed=0x%08X (%s)\r\n",
         g_enabled, g_special ? "special-61230" : (g_chaos ? "chaos" : (g_modeRandom ? "random" : "shuffle")), g_rng,
         g_special ? "special sequence" : (g_seeded ? "deterministic" : "tick-mixed")); rlog(b, n); }
+    /* Publish the effective seed for listeners (bus_stabilizer reacts
+     * to 61230). Unseeded runs publish their tick-mixed seed. */
+    { unsigned sb = g_rng; float sf; memcpy(&sf, &sb, 4); hbus_set(g_bus, "race.seed", sf);
+      { char b[128]; int n = wsprintfA(b, "[rand] seed published race.seed=0x%08X\r\n", sb); rlog(b, n); } }
     /* v1.4: publish the whole order table NOW (race 1 included). */
     publish_order("startup");
 }
