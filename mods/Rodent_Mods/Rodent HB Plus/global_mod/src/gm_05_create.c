@@ -215,6 +215,21 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                         memcpy(&meshBits, &seMesh, 4);
                         void *sobj = g_SecretCtor(seMem, (int)board, x, y, z, meshBits);
                         if (sobj) {
+                            void *seRend = *(void **)((char *)sobj + 0x10E0);
+                            if (ext) {
+                                int sidx = Gm_CreateSlot(board, ext, 16, x, y, z, x2, y2, z2, sobj, name);
+                                if (sidx == 0) {
+                                    *(void **)((char *)ext + UNI_SECRET_OBJ) = sobj;
+                                    *(void **)((char *)ext + UNI_SECRET_RENDER) = seRend;
+                                    *(float *)((char *)ext + UNI_SECRET_ROT_X) = x2;
+                                    *(float *)((char *)ext + UNI_SECRET_ROT_Y) = y2;
+                                    *(float *)((char *)ext + UNI_SECRET_ROT_Z) = z2;
+                                    *(float *)((char *)ext + UNI_SECRET_ANGLE) = 0.0f;
+                                    *(int *)((char *)ext + UNI_SECRET_FLAG) = 0;
+                                } else if (sidx > 0) {
+                                    Gm_SetSlotRender(ext, 16, sidx, seRend);
+                                }
+                            }
                             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + 0xCD4), (int)sobj);
                             if (meshWorld && !IsBadReadPtr((void*)meshWorld, 0x500)) {
                                 DWORD mdb = *(DWORD *)((char *)meshWorld + 0x480);
@@ -757,6 +772,18 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
               (void)oo; }
             DWORD *o = (DWORD *)obj;
             memcpy(&o[0x438], &x, 4); memcpy(&o[0x439], &y, 4); memcpy(&o[0x43A], &z, 4);
+            /* v1.1.0: S1 euler -> obj rot slots (mirror Tipper layout
+             * o[0x439..0x43B] = x2/y2/z2). Native slot11 (0x43F080) reads
+             * +0x10E4 as the door angle (0=closed..90=open): tilted doors
+             * start posed at the Y-turn so the plank rests tilted; the
+             * X/Z components orient the swing plane via the manual pose
+             * draw (Feature_TipperVisual pump stands down for tilted
+             * doors — see gm_03). Identity leaves every slot 0 (native). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy(&o[0x43B], &x2, 4); memcpy(&o[0x43C], &y2, 4); memcpy(&o[0x43D], &z2, 4);
+                *(float *)((char *)obj + 0x10E4) = y2;
+                *(float *)((char *)obj + 0x10E8) = y2;
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             if (!(GetBoardFeat(board) & FEAT_TOWER_LISTS) && g_AthenaListInit && BoardHasOffset(board, 0x5000, 4)) {
                 if (g_AthenaListInit) g_AthenaListInit((void*)((char*)board + 0x43B8), 0);

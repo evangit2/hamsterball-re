@@ -24,6 +24,7 @@ void Pennant_TickWave(void *board); /* gm_09: per-tick pennant wave advance */
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
+void Feature_SecretPose(void *board, int level); /* gm_03: tilted-secret pose (v1.1.0) */
 /* Sky pre-base box (native order 0x410E80: BOX then Level_RenderDynamicObjects).
  * Native draws the far-projection + cloud sprite FIRST (Z off), then the level
  * overdraws it. Running it after the base paints the Z-less sprite OVER the
@@ -1472,6 +1473,10 @@ board_additive:
         Feature_SwirlZones(board, level);
         if (featDbg < 3) DebugLog("  [update] Feature_SwirlZones done");
     }
+    /* Secret pose (v1.1.0): tilted secrets only; identity = no-op.
+     * Presence = UNI_SECRET_OBJ/drawer-16 (no FEAT bit needed: get-only
+     * ext read, returns immediately when no secret exists). */
+    Feature_SecretPose(board, level);
     /* Windmill (Tower) */
     if (features & FEAT_WINDMILL) {
         if (featDbg < 3) DebugLog("  [update] Feature_Windmill...");

@@ -1,9 +1,10 @@
 /* Chapter 6 - collision config + UniversalDispatchCollision (LevelFeatures.c lines 4418-5674) */
 #ifndef GM_DYN_MAXTYPES
-#define GM_DYN_MAXTYPES 16 /* mirror of gm_11 (included later in the shell chain) */
+#define GM_DYN_MAXTYPES 32 /* mirror of gm_11 (v1.1.0: included later in the shell chain) */
 #endif
 #ifndef GM_DYN_IDX0_BASE
-#define GM_DYN_IDX0_BASE 0xBEE0 /* mirror of gm_11: 16 families x {obj,x,y,z} */
+#define GM_DYN_IDX0_BASE 0xBEE0 /* mirror of gm_11: 16 native families */
+#define GM_DYN_IDX0_CUST_BASE 0xBDE0 /* v1.1.0: custom families 16..31 */
 #endif
 static int Gm_DrawerCount(void *ext, int type);
 /* v39.8 (wobbly pattern): resolve the touched entity to its drawer index.
@@ -24,10 +25,12 @@ static int Gm_ExactDrawerIndex(void *ext, int type, int ent) {
         if (!sl || IsBadReadPtr(sl, 64)) continue;
         if (((int *)sl)[2] == ent) return si;
     }
-    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + type * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        if ((int)t0[type * 4] == ent) return 0;
-    }
+    { int t0i486 = (type < 16) ? type : (type - 16);
+      int t0b486 = (type < 16) ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE;
+      if (!IsBadReadPtr((void *)((char *)ext + t0b486 + t0i486 * 16), 16)) {
+          DWORD *t0 = (DWORD *)((char *)ext + t0b486);
+          if ((int)t0[t0i486 * 4] == ent) return 0;
+      } }
     return -1;
 }
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);

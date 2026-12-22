@@ -31,13 +31,13 @@
  */
 #define GM_DYN_BASE   0xBD00  /* header inside fixed ext (free: 0xBBC8-0xC000) */
 #define GM_DYN_MAGIC  0x474D4459  /* 'GMDY' */
-#define GM_DYN_MAXTYPES 16
+#define GM_DYN_MAXTYPES 32 /* v1.1.0: 16 native + 16 all-custom (SECRET=16) */
 #define GM_DYN_PERSLOT 64     /* legacy: initial per-family hint only (v39: cabinet is unified/growing) */
 #define GM_DYN_CAB_INIT 256  /* v39.7: small start; cabinet grows x2 on demand */
 #define GM_DYN_CAB_MAGIC 0x474D4342 /* 'GMCB' block header tag */
 static void Gm_LogCreated(const char *line);
-#define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + 16 * 4)  /* void* overflow block */
-#define GM_DYN_OVF_CAP  (GM_DYN_BASE + 0x60 + 16 * 4 + 4)  /* int slots per family */
+#define GM_DYN_OVF_PTR  (GM_DYN_BASE + 0x60 + GM_DYN_MAXTYPES * 4)  /* void* overflow block */
+#define GM_DYN_OVF_CAP  (GM_DYN_BASE + 0x60 + GM_DYN_MAXTYPES * 4 + 4)  /* int slots per family */
 /* idx-0 legacy singletons (first-created per family, e.g. WOBBLY1): Gm_CreateSlot
  * writes nothing for idx 0, so drawer scans (1..nd-1) never see them — touching
  * the beginning square platform resolved to the next drawer instead (Wobbly
@@ -45,7 +45,10 @@ static void Gm_LogCreated(const char *line);
  * (verified free: last UNI_ define ends 0xBEE0, EXT_SIZE is 0xC000).
  * Board-scoped automatically (lives in per-board ext, zeroed fresh per board +
  * cleared in Gm_EnsureDynamic). via=5 when a resolver returns one. */
-#define GM_DYN_IDX0_BASE 0xBEE0  /* 16 families x {obj:U32, x/y/z:F32} */
+#define GM_DYN_IDX0_BASE 0xBEE0  /* 16 native families x 16B -> 0xBFE0 */
+/* v1.1.0: idx0 for custom families 16..31 lives in the BDE0 gap freed by
+ * the header grow (OVF ptr now at BDE0): SECRET(16) at BDE0, 16B each. */
+#define GM_DYN_IDX0_CUST_BASE 0xBDE0  /* 16 custom families x 16B */
 /* Drawer slot = 64B (16 words). Word map (family overlays share slots):
  *  W0 mesh  W1 render  W2 obj  W3 x  W4 y  W5 z  W6 rx  W7 ry  W8 rz
  *  W9 s1idx  W10 A  W11 B  W12 C  W13 D  W14 E  W15 spare (0; see v39.7 note)
@@ -71,6 +74,7 @@ static void Gm_LogCreated(const char *line);
 #define GMD_WOBBLY    13  /* WOBBLY/WAVY */
 #define GMD_POPCYL    14  /* POPCYLINDER/POPDOOR/CLOUDSCAPE */
 #define GMD_LIFTER    15  /* LIFTER/SPEEDCYL/TIMEBUTTON/LOOPER/GEAR/PEND/ROT */
+#define GMD_SECRET    16  /* v1.1.0: SECRET/SECRETUNLOCK (native all-custom slots 16..31) */
 
 static const char *Gm_TypeName(int t) {
     switch (t) {
@@ -90,6 +94,7 @@ static const char *Gm_TypeName(int t) {
         case 13: return "WOBBLY";
         case 14: return "POPCYL";
         case 15: return "LIFTER";
+        case 16: return "SECRET";
         default: return "?";
     }
 }
@@ -125,6 +130,7 @@ static int Gm_TypeForName(const char *name) {
     if (Gm_HasSub(name, "FAN") || Gm_HasSub(name, "SAW") || Gm_HasSub(name, "BELL") || Gm_HasSub(name, "JUDGE")) return GMD_FANSAW;
     if (Gm_HasSub(name, "WOBBLY") || Gm_HasSub(name, "WAVY")) return GMD_WOBBLY;
     if (Gm_HasSub(name, "LIFTER") || Gm_HasSub(name, "SPEEDCYL") || Gm_HasSub(name, "TIMEBUTTON") || Gm_HasSub(name, "LOOPER") || Gm_HasSub(name, "GEAR") || Gm_HasSub(name, "PENDULUM") || Gm_HasSub(name, "ROTATOR") || Gm_HasSub(name, "BLOCKDAWG") || Gm_HasSub(name, "FALLOUT") || Gm_HasSub(name, "NEONPLATFORM") || Gm_HasSub(name, "DFLOOR") || Gm_HasSub(name, "TRODE") || Gm_HasSub(name, "MAGNIF")) return GMD_LIFTER;
+    if (Gm_HasSub(name, "SECRET")) return GMD_SECRET; /* v1.1.0: after LIFTER (no overlap) */
     return -1;
 }
 
@@ -179,7 +185,7 @@ static void Gm_CountS1(void *meshWorld, int *counts) {
 
 /* Header lives at ext+GM_DYN_BASE (fixed). Overflow drawers live at ext+0xC000. */
 static int *Gm_DynCounts(void *ext) { return (int *)((char *)ext + GM_DYN_BASE + 8); }
-static int Gm_DynExtra(void *ext) { return *(int *)((char *)ext + GM_DYN_BASE + 8 + 16 * 4); }
+static int Gm_DynExtra(void *ext) { return *(int *)((char *)ext + GM_DYN_BASE + 8 + GM_DYN_MAXTYPES * 4); }
 /* Unified cabinet block (v39) — replaces the old fixed overflow block.
  * One HeapAlloc per board ext holding: [64B header][cards cap*64B][index cap*12B].
  * Header words: W0 magic, W1 total cards used, W2 capacity (cards+index),
@@ -436,11 +442,12 @@ static int Gm_CreateSlot(void *board, void *ext, int type,
         /* Legacy singleton owns drawer 0 — nothing extra to write, EXCEPT the
          * idx-0 table (resolvers scan 1..nd-1 and would otherwise never see
          * the first-created instance, e.g. WOBBLY1). */
-        { DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-          t0[type * 4] = (DWORD)obj;
-          ((float *)t0)[type * 4 + 1] = x;
-          ((float *)t0)[type * 4 + 2] = y;
-          ((float *)t0)[type * 4 + 3] = z; }
+        { DWORD *t0 = (DWORD *)((char *)ext + (type < 16 ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE));
+          int t0i = (type < 16) ? type : (type - 16);
+          t0[t0i * 4] = (DWORD)obj;
+          ((float *)t0)[t0i * 4 + 1] = x;
+          ((float *)t0)[t0i * 4 + 2] = y;
+          ((float *)t0)[t0i * 4 + 3] = z; }
         g_dynLastBoard[type] = board;
         g_dynLastObj[type] = (DWORD)obj;
         g_dynLastIdx[type] = 0;
@@ -563,7 +570,7 @@ static void Gm_WriteSummary(void *board, void *ext) {
  * here risks a double-free when the same ext is re-stamped while live.
  * (v39.0 freed here — user test: only the first level loaded.) */
 static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
-    int counts[16];
+    int counts[32]; /* v1.1.0: GM_DYN_MAXTYPES */
     int t;
     char dbg[256];
     if (!board || !ext || !meshWorld) return ext;
@@ -588,7 +595,9 @@ static void *Gm_EnsureDynamic(void *board, void *ext, void *meshWorld) {
     *(int *)((char *)ext + GM_DYN_BASE + 4) = GM_DYN_MAXTYPES;
     for (t = 0; t < GM_DYN_MAXTYPES; t++) Gm_DynCounts(ext)[t] = counts[t];
     { int zi; DWORD *zt = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-      for (zi = 0; zi < 16 * 4; zi++) zt[zi] = 0; }
+      DWORD *zc2 = (DWORD *)((char *)ext + GM_DYN_IDX0_CUST_BASE);
+      for (zi = 0; zi < 16 * 4; zi++) zt[zi] = 0;
+      for (zi = 0; zi < 16 * 4; zi++) zc2[zi] = 0; }
     { int zi; int *zc = (int *)((char *)ext + GM_DYN_CURSOR_BASE); for (zi = 0; zi < GM_DYN_MAXTYPES; zi++) zc[zi] = 0; }
     *(void **)((char *)ext + GM_DYN_OVF_PTR) = NULL;
     *(int *)((char *)ext + GM_DYN_OVF_CAP) = 0;

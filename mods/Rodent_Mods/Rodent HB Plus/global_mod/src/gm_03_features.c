@@ -286,6 +286,11 @@ static int NativeWalkPresent(void *board) {
     return 0;
 }
 
+/* v1.1.0 fwd (defined with the swirl helpers below): tilted-door pose. */
+static void RotAboutAxis(float v[3], const float ax[3], float deg);
+static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3]);
+static int Gm_ComposeBaseMatrix(float *m16, float rx, float ry, float rz);
+
 static void Feature_TipperVisual(void *board, int level) {
     /* v13.28: STAND DOWN when the native racestate already walks 0x2578
      * (base 0x41B130 shape). Native drives every member 1x/frame; our pump
@@ -332,6 +337,46 @@ static void Feature_TipperVisual(void *board, int level) {
         if (!obj || IsBadReadPtr((void *)obj, 0x1104)) continue;
         vt = *(DWORD *)obj;
         if (vt == 0x4D4ED8) { g_TipperUpdate((void *)obj); continue; }
+        /* v1.1.0: tilted trapdoors (S1 euler in o[0x43B..D]) are posed by
+         * the manual draw below (native slot11 is world-Z only); identity
+         * doors keep the native pump. Tilted check = rot slots nonzero. */
+        if (vt == 0x4D5060) {
+            float tr0 = *(float *)((char *)obj + 0x10EC);
+            float tr1 = *(float *)((char *)obj + 0x10F0);
+            float tr2 = *(float *)((char *)obj + 0x10F4);
+            if (tr0!=0.0f || tr1!=0.0f || tr2!=0.0f) {
+                char tbuf[256]; int tzi;
+                float tang = *(float *)((char *)obj + 0x10E4);
+                float tmx, tmy, tmz;
+                for (tzi = 0; tzi < 256; tzi++) tbuf[tzi] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf);
+                { float *tm = (float *)(tbuf + 4);
+                  if (Gm_ComposeBaseMatrix(tm, tr0, tr1, tr2)) {
+                      float tax[3];
+                      AxisVecFromEulerDeg(tr0, tr1, tr2, tax);
+                      { float tc0[3] = { tm[0], tm[4], tm[8] };
+                        float tc1[3] = { tm[1], tm[5], tm[9] };
+                        float tc2[3] = { tm[2], tm[6], tm[10] };
+                        RotAboutAxis(tc0, tax, tang); RotAboutAxis(tc1, tax, tang); RotAboutAxis(tc2, tax, tang);
+                        tm[0]=tc0[0]; tm[1]=tc1[0]; tm[2]=tc2[0];
+                        tm[4]=tc0[1]; tm[5]=tc1[1]; tm[6]=tc2[1];
+                        tm[8]=tc0[2]; tm[9]=tc1[2]; tm[10]=tc2[2]; }
+                  } }
+                tmx = *(float *)((char *)obj + 0x10D8);
+                tmy = *(float *)((char *)obj + 0x10DC);
+                tmz = *(float *)((char *)obj + 0x10E0);
+                if (g_GfxSetPosition) SetPos_Native(tbuf, tmx, tmy, tmz);
+                { DWORD *tvt = *(DWORD **)obj;
+                  if (tvt && !IsBadReadPtr(tvt, 0x60)) {
+                      void (__thiscall *t16)(DWORD) = (void (__thiscall*)(DWORD))tvt[0x16];
+                      void (__thiscall *t15)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt[0x15];
+                      if (t16) t16((DWORD)obj);
+                      if (t15) t15((DWORD)obj, tbuf);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf);
+                continue;
+            }
+        }
         if (vt != 0x4D58F0 && vt != 0x4D5120 && vt != halfVtbl) continue;
         if (IsBadReadPtr((void *)vt, 0x30)) continue;
         upd = (void (__thiscall *)(void *))((DWORD *)vt)[11];
@@ -441,8 +486,134 @@ static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3])
     if (rz != 0.0f) RotAboutAxis(v, AZ, rz);
     out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
 }
+/* v1.1.0: Rbase(rx,ry,rz) rows (timer+4 layout) by rotating basis vectors.
+ * Returns 0 for identity (caller keeps the native Scale path, bit-for-bit).
+ * For tilted objects the caller then applies its spin about the axle and
+ * writes SetPos AFTER the matrix (native order in rider blocks). */
+static int Gm_ComposeBaseMatrix(float *m16, float rx, float ry, float rz)
+{
+    float e0[3] = {1,0,0}, e1[3] = {0,1,0}, e2[3] = {0,0,1};
+    static const float AXx[3] = {1,0,0};
+    static const float AYy[3] = {0,1,0};
+    static const float AZz[3] = {0,0,1};
+    if (rx==0.0f && ry==0.0f && rz==0.0f) return 0;
+    if (rx!=0) { RotAboutAxis(e0,AXx,rx); RotAboutAxis(e1,AXx,rx); RotAboutAxis(e2,AXx,rx); }
+    if (ry!=0) { RotAboutAxis(e0,AYy,ry); RotAboutAxis(e1,AYy,ry); RotAboutAxis(e2,AYy,ry); }
+    if (rz!=0) { RotAboutAxis(e0,AZz,rz); RotAboutAxis(e1,AZz,rz); RotAboutAxis(e2,AZz,rz); }
+    m16[0]=e0[0]; m16[1]=e1[0]; m16[2]=e2[0]; m16[3]=0.0f;
+    m16[4]=e0[1]; m16[5]=e1[1]; m16[6]=e2[1]; m16[7]=0.0f;
+    m16[8]=e0[2]; m16[9]=e1[2]; m16[10]=e2[2]; m16[11]=0.0f;
+    m16[12]=0.0f; m16[13]=0.0f; m16[14]=0.0f; m16[15]=1.0f;
+    return 1;
+}
+/* v1.1.0 manual wheel draw (tilted wheels only): compose Rbase*Rspin into
+ * timer+4, SetPos, then vtbl[0x16] prelude + vtbl[0x15] draw on the render
+ * obj — the exact call pair the swirl step3a path uses. Returns 1 if drawn.
+ * Shared by the per-frame pump below and the secret pose (render 0x10E0). */
+static int Gm_DrawWheelManual(void *renderObj, float angle, float px, float py, float pz,
+                              float rx, float ry, float rz)
+{
+    char timerBuf[256];
+    float axv[3];
+    float *m;
+    int zi;
+    if (!renderObj || IsBadReadPtr(renderObj, 4)) return 0;
+    if (!g_TimerInit || !g_TimerCleanup || !g_GfxSetPosition) return 0;
+    for (zi = 0; zi < 256; zi++) timerBuf[zi] = 0;
+    if (g_TimerInit) g_TimerInit(timerBuf);
+    m = (float *)(timerBuf + 4);
+    if (!Gm_ComposeBaseMatrix(m, rx, ry, rz)) return 0;
+    AxisVecFromEulerDeg(rx, ry, rz, axv);
+    { /* R = Rspin(axle,angle) * Rbase: rotate each COLUMN (basis images). */
+      float c0[3] = { m[0], m[4], m[8] };
+      float c1[3] = { m[1], m[5], m[9] };
+      float c2[3] = { m[2], m[6], m[10] };
+      RotAboutAxis(c0, axv, angle); RotAboutAxis(c1, axv, angle); RotAboutAxis(c2, axv, angle);
+      m[0]=c0[0]; m[1]=c1[0]; m[2]=c2[0];
+      m[4]=c0[1]; m[5]=c1[1]; m[6]=c2[1];
+      m[8]=c0[2]; m[9]=c1[2]; m[10]=c2[2];
+    }
+    if (g_GfxSetPosition) SetPos_Native(timerBuf, px, py, pz);
+    { DWORD *vtbl = *(DWORD **)renderObj;
+      if (vtbl && !IsBadReadPtr(vtbl, 0x60)) {
+          void (__thiscall *fn16)(DWORD) = (void (__thiscall*)(DWORD))vtbl[0x16];
+          void (__thiscall *fn15)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))vtbl[0x15];
+          if (fn16) fn16((DWORD)renderObj);
+          if (fn15) fn15((DWORD)renderObj, timerBuf);
+      } }
+    if (g_TimerCleanup) g_TimerCleanup(timerBuf);
+    return 1;
+}
 
 /* (glue-weak diag counters retired 2026-11-07; block + increments removed) */
+
+/* v1.1.0: secret pose pump. Native secret update (slot11 0x4371B0) spins
+ * the brackets (0x1120/0x2C) and rewrites bracket world pos (0x1108) from
+ * the composed timer each frame ONLY until the +0x1138 baked flag sets
+ * (bake transform 0x43F2F0 then freezes world pos into 0x1108/0x14).
+ * Tilted secrets (S1 euler != 0) need the manual pose every frame: the
+ * bracket bake is world-axis (0x457CC0 only), so we draw the render
+ * manually with Rbase*Rspin and skip the native slot11 (its bracket
+ * rewrite would fight the manual pose). Identity secrets: untouched
+ * (native path drives them via the 0x2578 racestate walk). */
+void Feature_SecretPose(void *board, int level)
+{
+    void *ext = GetBoardExt(board);
+    DWORD secObj;
+    float srx, sry, srz;
+    int idx, nd;
+    (void)level;
+    if (!ext) return;
+    secObj = *(DWORD *)((char *)ext + UNI_SECRET_OBJ);
+    srx = *(float *)((char *)ext + UNI_SECRET_ROT_X);
+    sry = *(float *)((char *)ext + UNI_SECRET_ROT_Y);
+    srz = *(float *)((char *)ext + UNI_SECRET_ROT_Z);
+    if (!secObj && Gm_DrawerCount(ext, 16) == 0) return;
+    if (srx==0.0f && sry==0.0f && srz==0.0f) {
+        /* Singleton identity — but a later tilted drawer secret may exist
+         * without a singleton; drawer pass below still runs. */
+        if (Gm_DrawerCount(ext, 16) == 0) return;
+    }
+    if (*(BYTE*)((char*)board+0x874)) return; /* pause freeze, matches native */
+    {
+        float *pang = (float *)((char *)ext + UNI_SECRET_ANGLE);
+        *pang += 0.5f;
+    }
+    /* Singleton (drawer 0) */
+    if (secObj && !IsBadReadPtr((void *)secObj, 0x10EC) &&
+        (srx!=0.0f || sry!=0.0f || srz!=0.0f)) {
+        DWORD rend = *(DWORD *)((char *)secObj + 0x10E0);
+        float px = *(float *)((char *)secObj + 0x10D4);
+        float py = *(float *)((char *)secObj + 0x10D8);
+        float pz = *(float *)((char *)secObj + 0x10DC);
+        if (rend && Gm_DrawWheelManual((void *)rend,
+                *(float *)((char *)ext + UNI_SECRET_ANGLE), px, py, pz, srx, sry, srz))
+            *(int *)((char *)ext + UNI_SECRET_FLAG) = 1;
+        /* Bracket bake is world-axis; bracket world pos (0x1108 base /
+        * 0x1114 tip) stays at the axis-aligned values the slot11 wrote —
+        * collision follows the brackets, so a tilted secret's trigger
+        * volume is approximate (documented v1.1.0 limit; ball contact
+        * uses the N:SECRET volume, not bracket distance). */
+    }
+    /* Drawers >=1 */
+    nd = Gm_DrawerCount(ext, 16);
+    for (idx = 1; idx < nd; idx++) {
+        void *slot = Gm_DynSlotPtr(ext, 16, idx);
+        float *w;
+        DWORD o2, r2;
+        float e0, e1, e2;
+        if (!slot) continue;
+        w = (float *)slot;
+        e0 = w[6]; e1 = w[7]; e2 = w[8];
+        if (e0==0.0f && e1==0.0f && e2==0.0f) continue; /* identity: native path */
+        o2 = *(DWORD *)((char *)slot + 8);
+        if (!o2 || IsBadReadPtr((void *)o2, 0x10EC)) continue;
+        r2 = *(DWORD *)((char *)slot + 4);
+        if (!r2) r2 = *(DWORD *)((char *)o2 + 0x10E0);
+        w[10] += 0.5f;
+        if (r2) Gm_DrawWheelManual((void *)r2, w[10], w[3], w[4], w[5], e0, e1, e2);
+    }
+}
 
 static void Feature_SwirlZones(void *board, int level) {
     // Pause gate: board+0x874 !=0 means paused (ESC) — freeze anim + sound
@@ -762,29 +933,20 @@ static void Feature_SwirlZones(void *board, int level) {
             float rx = *(float*)((char*)ext + OFF_WATER_ROT_X);
             float ry = *(float*)((char*)ext + OFF_WATER_ROT_Y);
             float rz = *(float*)((char*)ext + OFF_WATER_ROT_Z);
-            /* v1.1.0: orientation now composes (base euler orients the wheel,
-             * spin about its own axle) instead of angle*rot per-axis spins.
-             * Identity rot takes the exact pre-1.1 path (ScaleY(angle)). */
-            float axv[3];
-            AxisVecFromEulerDeg(rx, ry, rz, axv);
-            if ((rx!=0 || ry!=0 || rz!=0) && g_GfxScaleZ) {
-                /* Tilted wheel: build R = Rspin(ax,angle) * Rbase(rx,ry,rz)
-                 * by rotating basis vectors, write rows into timer+4 (same
-                 * layout MatrixTransformVec3 reads), then position. SetPos
-                 * after the matrix write (native order in rider blocks). */
-                float *m = (float *)(timerBuf + 4);
-                float e0[3] = {1,0,0}, e1[3] = {0,1,0}, e2[3] = {0,0,1};
-                static const float AXx[3] = {1,0,0};
-                static const float AYy[3] = {0,1,0};
-                static const float AZz[3] = {0,0,1};
-                if (rx!=0) { RotAboutAxis(e0,AXx,rx); RotAboutAxis(e1,AXx,rx); RotAboutAxis(e2,AXx,rx); }
-                if (ry!=0) { RotAboutAxis(e0,AYy,ry); RotAboutAxis(e1,AYy,ry); RotAboutAxis(e2,AYy,ry); }
-                if (rz!=0) { RotAboutAxis(e0,AZz,rz); RotAboutAxis(e1,AZz,rz); RotAboutAxis(e2,AZz,rz); }
-                RotAboutAxis(e0,axv,angle1); RotAboutAxis(e1,axv,angle1); RotAboutAxis(e2,axv,angle1);
-                m[0]=e0[0]; m[1]=e1[0]; m[2]=e2[0]; m[3]=0.0f;
-                m[4]=e0[1]; m[5]=e1[1]; m[6]=e2[1]; m[7]=0.0f;
-                m[8]=e0[2]; m[9]=e1[2]; m[10]=e2[2]; m[11]=0.0f;
-                m[12]=0.0f; m[13]=0.0f; m[14]=0.0f; m[15]=1.0f;
+            /* v1.1.0: tilted wheels compose Rbase*Rspin via the shared
+             * helper (single implementation, see Gm_ComposeBaseMatrix);
+             * identity rot takes the exact pre-1.1 ScaleY path. */
+            float *m = (float *)(timerBuf + 4);
+            if (Gm_ComposeBaseMatrix(m, rx, ry, rz)) {
+                float axv[3];
+                AxisVecFromEulerDeg(rx, ry, rz, axv);
+                { float c0[3] = { m[0], m[4], m[8] };
+                  float c1[3] = { m[1], m[5], m[9] };
+                  float c2[3] = { m[2], m[6], m[10] };
+                  RotAboutAxis(c0, axv, angle1); RotAboutAxis(c1, axv, angle1); RotAboutAxis(c2, axv, angle1);
+                  m[0]=c0[0]; m[1]=c1[0]; m[2]=c2[0];
+                  m[4]=c0[1]; m[5]=c1[1]; m[6]=c2[1];
+                  m[8]=c0[2]; m[9]=c1[2]; m[10]=c2[2]; }
             } else ScaleY_Native(timerBuf, angle1);
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxSetPosition");
@@ -869,24 +1031,18 @@ static void Feature_SwirlZones(void *board, int level) {
                         brx = ((float *)slot)[6]; bry = ((float *)slot)[7]; brz = ((float *)slot)[8];
                         if (g_TimerInit) g_TimerInit(mtimer);
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)mtimer);
-                        /* v1.1.0: same compose as drawer-0 (base euler orients,
-                         * spin about own axle); identity keeps ScaleY path. */
-                        { float axv2[3];
-                          AxisVecFromEulerDeg(brx, bry, brz, axv2);
-                          if ((brx!=0 || bry!=0 || brz!=0) && g_GfxScaleZ) {
-                              float *m2 = (float *)(mtimer + 4);
-                              float f0[3] = {1,0,0}, f1[3] = {0,1,0}, f2[3] = {0,0,1};
-                              static const float AXx2[3] = {1,0,0};
-                              static const float AYy2[3] = {0,1,0};
-                              static const float AZz2[3] = {0,0,1};
-                              if (brx!=0) { RotAboutAxis(f0,AXx2,brx); RotAboutAxis(f1,AXx2,brx); RotAboutAxis(f2,AXx2,brx); }
-                              if (bry!=0) { RotAboutAxis(f0,AYy2,bry); RotAboutAxis(f1,AYy2,bry); RotAboutAxis(f2,AYy2,bry); }
-                              if (brz!=0) { RotAboutAxis(f0,AZz2,brz); RotAboutAxis(f1,AZz2,brz); RotAboutAxis(f2,AZz2,brz); }
-                              RotAboutAxis(f0,axv2,ang); RotAboutAxis(f1,axv2,ang); RotAboutAxis(f2,axv2,ang);
-                              m2[0]=f0[0]; m2[1]=f1[0]; m2[2]=f2[0]; m2[3]=0.0f;
-                              m2[4]=f0[1]; m2[5]=f1[1]; m2[6]=f2[1]; m2[7]=0.0f;
-                              m2[8]=f0[2]; m2[9]=f1[2]; m2[10]=f2[2]; m2[11]=0.0f;
-                              m2[12]=0.0f; m2[13]=0.0f; m2[14]=0.0f; m2[15]=1.0f;
+                        /* v1.1.0: shared compose helper; identity ScaleY. */
+                        { float *m2 = (float *)(mtimer + 4);
+                          if (Gm_ComposeBaseMatrix(m2, brx, bry, brz)) {
+                              float axv2[3];
+                              AxisVecFromEulerDeg(brx, bry, brz, axv2);
+                              { float c0[3] = { m2[0], m2[4], m2[8] };
+                                float c1[3] = { m2[1], m2[5], m2[9] };
+                                float c2[3] = { m2[2], m2[6], m2[10] };
+                                RotAboutAxis(c0, axv2, ang); RotAboutAxis(c1, axv2, ang); RotAboutAxis(c2, axv2, ang);
+                                m2[0]=c0[0]; m2[1]=c1[0]; m2[2]=c2[0];
+                                m2[4]=c0[1]; m2[5]=c1[1]; m2[6]=c2[1];
+                                m2[8]=c0[2]; m2[9]=c1[2]; m2[10]=c2[2]; }
                           } else ScaleY_Native(mtimer, ang);
                         }
                         if (g_GfxSetPosition) SetPos_Native(mtimer, px, py, pz);
@@ -1074,6 +1230,21 @@ static void Feature_SwirlZones(void *board, int level) {
                         *(float *)(carr + BALL_POS_X_OFS) = nwx + rel[0];
                         *(float *)(carr + BALL_POS_Y_OFS) = nwy + rel[1];
                         *(float *)(carr + BALL_POS_Z_OFS) = nwz + rel[2];
+                        /* v1.1.0: velocity inherits the surface motion this
+                         * frame (tangential omega x r, omega = -0.5deg/frame
+                         * about the axle). Identity wheels keep native
+                         * behavior (no velocity write in the carry). */
+                        { DWORD phys2 = *(DWORD *)(carr + BALL_PHYS_PTR_OFS);
+                          if (phys2 && !IsBadReadPtr((void *)phys2, 0xCB0)) {
+                              float om = -0.5f * 0.01745329252f;
+                              float r0 = bx - nwx, r1 = by - nwy, r2 = bz - nwz;
+                              float tv0 = om * (axw[1]*r2 - axw[2]*r1);
+                              float tv1 = om * (axw[2]*r0 - axw[0]*r2);
+                              float tv2 = om * (axw[0]*r1 - axw[1]*r0);
+                              *(float *)(phys2 + BALL_PHYS_VEL_X) += tv0;
+                              *(float *)(phys2 + BALL_PHYS_VEL_Y) += tv1;
+                              *(float *)(phys2 + BALL_PHYS_VEL_Z) += tv2;
+                          } }
                     }
                 }
                 /* swirl capture/carry: Ry step EVERY frame while marked

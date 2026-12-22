@@ -1267,6 +1267,13 @@ static void BumperFreeEHV2(void *ext) {
 #define UNI_TIPPER_POSES     0xBB00  /* 8 tipper poses x,y,z,yaw (16B each) */
 #define UNI_TIPPER_POSE_N    0xBB80  /* tipper pose count */
 #define UNI_PUMP_SKIP        0xBBA8  /* v13.28: 0=unscanned 1=skip(native walks) 2=pump */
+#define UNI_SECRET_OBJ       0xBB84  /* v1.1.0: first secret obj (drawer-0 legacy) + bake id */
+#define UNI_SECRET_RENDER    0xBB88  /* v1.1.0: secret render obj (obj+0x10E0 mirror) */
+#define UNI_SECRET_ROT_X     0xBB8C  /* v1.1.0: secret S1 euler (singleton; drawers carry per-secret) */
+#define UNI_SECRET_ROT_Y     0xBB90
+#define UNI_SECRET_ROT_Z     0xBB94
+#define UNI_SECRET_ANGLE     0xBB98  /* v1.1.0: secret spin angle (0.5/frame, native secret update) */
+#define UNI_SECRET_FLAG      0xBB9C  /* v1.1.0: 1 = manual tilted pose owns the secret render */
 #define UNI_LOOPER_MESH      0x86D8  /* Looper mesh (Impossible) */
 #define UNI_GEAR_MESH        0x86DC  /* Gear mesh (Impossible) */
 #define UNI_BIGGEAR_MESH     0x86E0  /* BigGear mesh (Impossible) */

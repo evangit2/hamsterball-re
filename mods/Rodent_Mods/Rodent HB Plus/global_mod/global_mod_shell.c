@@ -757,18 +757,20 @@ static int gm_nearest_obj(int board, void *ext, int family,
      * drawer slot, so the loop above never sees it — touching the beginning
      * square platform resolved to the next drawer instead (Wobbly 2026-12-11).
      * via=5. Kind-blind like the drawer pass; kind gates live at callers. */
-    if (family >= 0 && family < GM_DYN_MAXTYPES &&
-        !IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        int o0 = (int)t0[family * 4];
+    { int f0b = (family < 16) ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE;
+      int f0i = (family < 16) ? family : (family - 16);
+      if (family >= 0 && family < GM_DYN_MAXTYPES &&
+        !IsBadReadPtr((void *)((char *)ext + f0b + f0i * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + f0b);
+        int o0 = (int)t0[f0i * 4];
         if (o0 && gm_valid_ptr(o0) && !IsBadReadPtr((void *)o0, 4)) {
-            float dx = ((float *)t0)[family * 4 + 1] - bx;
-            float dy = ((float *)t0)[family * 4 + 2] - by;
-            float dz = ((float *)t0)[family * 4 + 3] - bz;
+            float dx = ((float *)t0)[f0i * 4 + 1] - bx;
+            float dy = ((float *)t0)[f0i * 4 + 2] - by;
+            float dz = ((float *)t0)[f0i * 4 + 3] - bz;
             float d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bestD) { bestD = d2; best = o0; g_nearest_via = 5; }
         }
-    }
+      } }
     /* S1-anchored fallback (recovers unregistered late S1s).
      * Per-touch cost is the lag source, so: anchors cached per board+family,
      * resolved object cached while the ball stays near it. */
@@ -1441,10 +1443,12 @@ static int gm_exact_obj(int board, void *ext, int family,
         }
     }
     /* idx-0 legacy singleton has no drawer — check it for identity too. */
+    { int f0b2 = (family < 16) ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE;
+      int f0i2 = (family < 16) ? family : (family - 16);
     if (!famok && family >= 0 && family < GM_DYN_MAXTYPES &&
-        !IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        int so0 = (int)t0[family * 4];
+        !IsBadReadPtr((void *)((char *)ext + f0b2 + f0i2 * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + f0b2);
+        int so0 = (int)t0[f0i2 * 4];
         if (so0 && gm_valid_ptr(so0) && !IsBadReadPtr((void *)so0, 16)) {
             int ci;
             for (ci = 0; ci < nc; ci++)
@@ -1455,7 +1459,7 @@ static int gm_exact_obj(int board, void *ext, int family,
                 if (!seen && nv < 8) vts[nv++] = vt;
             }
         }
-    }
+    } }
     if (!famok) {
         /* No identity hit: accept a candidate whose vtable is live in this
          * family (covers objects the drawers don't slot but the pair names
@@ -1532,18 +1536,20 @@ static int gm_kind_obj(int board, void *ext, int family,
         if (d2 < bestD) { bestD = d2; best = o; g_nearest_via = 4; }
     }
     /* idx-0 legacy singleton with matching vtable (Wobbly 2026-12-11). */
-    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        int o0 = (int)t0[family * 4];
+    { int f0b3 = (family < 16) ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE;
+      int f0i3 = (family < 16) ? family : (family - 16);
+    if (!IsBadReadPtr((void *)((char *)ext + f0b3 + f0i3 * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + f0b3);
+        int o0 = (int)t0[f0i3 * 4];
         if (o0 && gm_valid_ptr(o0) && !IsBadReadPtr((void *)o0, 4) &&
             *(int *)o0 == wantVtbl) {
-            float dx = ((float *)t0)[family * 4 + 1] - bx;
-            float dy = ((float *)t0)[family * 4 + 2] - by;
-            float dz = ((float *)t0)[family * 4 + 3] - bz;
+            float dx = ((float *)t0)[f0i3 * 4 + 1] - bx;
+            float dy = ((float *)t0)[f0i3 * 4 + 2] - by;
+            float dz = ((float *)t0)[f0i3 * 4 + 3] - bz;
             float d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bestD) { bestD = d2; best = o0; g_nearest_via = 5; }
         }
-    }
+    } }
     return best;
 }
 
@@ -1570,15 +1576,17 @@ static int gm_anchor_of(void *ext, int family, int obj, float *px, float *py, fl
             return 1;
         }
     }
-    if (!IsBadReadPtr((void *)((char *)ext + GM_DYN_IDX0_BASE + family * 16), 16)) {
-        DWORD *t0 = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
-        if ((int)t0[family * 4] == obj) {
-            *px = ((float *)t0)[family * 4 + 1];
-            *py = ((float *)t0)[family * 4 + 2];
-            *pz = ((float *)t0)[family * 4 + 3];
+    { int f0b5 = (family < 16) ? GM_DYN_IDX0_BASE : GM_DYN_IDX0_CUST_BASE;
+      int f0i5 = (family < 16) ? family : (family - 16);
+    if (!IsBadReadPtr((void *)((char *)ext + f0b5 + f0i5 * 16), 16)) {
+        DWORD *t0 = (DWORD *)((char *)ext + f0b5);
+        if ((int)t0[f0i5 * 4] == obj) {
+            *px = ((float *)t0)[f0i5 * 4 + 1];
+            *py = ((float *)t0)[f0i5 * 4 + 2];
+            *pz = ((float *)t0)[f0i5 * 4 + 3];
             return 1;
         }
-    }
+    } }
     return 0;
 }
 
