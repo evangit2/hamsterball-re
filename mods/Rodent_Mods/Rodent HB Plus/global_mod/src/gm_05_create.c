@@ -2043,6 +2043,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + REND_GLASS_S1_X) = x;
         *(float *)((char *)ext + REND_GLASS_S1_Y) = y;
         *(float *)((char *)ext + REND_GLASS_S1_Z) = z;
+        /* v1.1.0: S1 euler mirror (render composes Rbase). */
+        *(float *)((char *)ext + REND_GLASS_S1_RX) = x2;
+        *(float *)((char *)ext + REND_GLASS_S1_RY) = y2;
+        *(float *)((char *)ext + REND_GLASS_S1_RZ) = z2;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP1) = 0;
         *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
         /* SEPARATED: no board write at create. Ext mirrors are the
@@ -2060,6 +2064,10 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + REND_GLASS_S2_X) = x;
         *(float *)((char *)ext + REND_GLASS_S2_Y) = y;
         *(float *)((char *)ext + REND_GLASS_S2_Z) = z;
+        /* v1.1.0: S1 euler mirror. */
+        *(float *)((char *)ext + REND_GLASS_S2_RX) = x2;
+        *(float *)((char *)ext + REND_GLASS_S2_RY) = y2;
+        *(float *)((char *)ext + REND_GLASS_S2_RZ) = z2;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP2) = 0xC2B40000; /* -90.0f */
         *(char *)((char *)ext + REND_GLASS_FLAG2) = 0;
         /* SEPARATED: no board write at create (see SMASHER1). */

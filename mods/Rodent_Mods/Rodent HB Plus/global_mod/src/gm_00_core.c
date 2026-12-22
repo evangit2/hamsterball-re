@@ -1494,6 +1494,17 @@ static int IsS1CollisionEnabled(void *board, const char *eventName);
 #define REND_GLASS_TRANSP2  0xA89C
 #define REND_GLASS_FLAG1    0xA8A0  /* byte */
 #define REND_GLASS_FLAG2    0xA8A1  /* byte */
+/* v1.1.0: smasher S1 euler mirrors (render composes Rbase in the
+ * 0x417C00 replica when nonzero). Inside collision-names range
+ * (0xA8D4+0x1000) — see note: names are capped at 128 slots; glass
+ * boards with >120 names would collide. Accepted v1.1.0 risk;
+ * move to 0xBF2C free tail if churn appears. */
+#define REND_GLASS_S1_RX    0xA8D8
+#define REND_GLASS_S1_RY    0xA8DC
+#define REND_GLASS_S1_RZ    0xA8E0
+#define REND_GLASS_S2_RX    0xA8E4
+#define REND_GLASS_S2_RY    0xA8E8
+#define REND_GLASS_S2_RZ    0xA8EC
 
 /* Tower render data — written by WINDMILL/TURRET/CHOMPER handlers, read by REND_WINDMILL */
 #define REND_TOWER_WINDMILL 0xA8A4  /* windmill render obj pointer */

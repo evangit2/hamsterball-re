@@ -963,6 +963,47 @@ void UniversalRenderImpl(void *board, int unk) {
                     if (fInit) fInit(bufA);
                     fAD0(bufA);
                     prod = fC60(bufA, pr);
+                    /* v1.1.0: tilted smasher composes Rbase over the
+                     * ScaleX(transp) matrix (native 0x417C00 order:
+                     * Init -> ScaleX -> SetPos via v[2] -> dev draw).
+                     * Identity (euler 0) keeps the exact native path. */
+                    { float grx = *(float *)((char *)ext + (i ? REND_GLASS_S2_RX : REND_GLASS_S1_RX));
+                      float gry = *(float *)((char *)ext + (i ? REND_GLASS_S2_RY : REND_GLASS_S1_RY));
+                      float grz = *(float *)((char *)ext + (i ? REND_GLASS_S2_RZ : REND_GLASS_S1_RZ));
+                      if (grx!=0.0f || gry!=0.0f || grz!=0.0f) {
+                          float *mG = (float *)(bufA + 4);
+                          float savedG[16];
+                          int gi2;
+                          for (gi2 = 0; gi2 < 16; gi2++) savedG[gi2] = mG[gi2];
+                          if (Gm_ComposeBaseMatrix(mG, grx, gry, grz)) {
+                              /* R = Rbase * RScaleX: columns of Rbase are
+                               * scaled by the ScaleX image columns. The
+                               * saved image is (mostly) ScaleX(transp):
+                               * col0 *= transpX, others identity-ish.
+                               * Compose via basis rotation: rotate each
+                               * saved column by Rbase transpose inverse —
+                               * simplest exact: R = Rbase * S where
+                               * S = saved. Columns: out_col_j =
+                               * Rbase * saved_col_j. */
+                              float sc0[3] = { savedG[0], savedG[4], savedG[8] };
+                              float sc1[3] = { savedG[1], savedG[5], savedG[9] };
+                              float sc2[3] = { savedG[2], savedG[6], savedG[10] };
+                              float bc0[3] = { mG[0], mG[4], mG[8] };
+                              float bc1[3] = { mG[1], mG[5], mG[9] };
+                              float bc2[3] = { mG[2], mG[6], mG[10] };
+                              float oc0[3], oc1[3], oc2[3];
+                              int ci3;
+                              for (ci3 = 0; ci3 < 3; ci3++) {
+                                  oc0[ci3] = bc0[ci3]*sc0[0] + bc1[ci3]*sc0[1] + bc2[ci3]*sc0[2];
+                                  oc1[ci3] = bc0[ci3]*sc1[0] + bc1[ci3]*sc1[1] + bc2[ci3]*sc1[2];
+                                  oc2[ci3] = bc0[ci3]*sc2[0] + bc1[ci3]*sc2[1] + bc2[ci3]*sc2[2];
+                              }
+                              mG[0]=oc0[0]; mG[1]=oc1[0]; mG[2]=oc2[0];
+                              mG[4]=oc0[1]; mG[5]=oc1[1]; mG[6]=oc2[1];
+                              mG[8]=oc0[2]; mG[9]=oc1[2]; mG[10]=oc2[2];
+                          }
+                      }
+                    }
                 }
                 if (!IsBadReadPtr(bufA, 0x10)) {
                     DWORD *pv = *(DWORD **)bufA;
