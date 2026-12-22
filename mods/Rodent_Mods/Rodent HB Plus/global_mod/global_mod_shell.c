@@ -2671,6 +2671,9 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     float cx = *(float *)((char *)ext + UNI_WHEELEMBED_X);
                     float cy = *(float *)((char *)ext + UNI_WHEELEMBED_Y);
                     float cz = *(float *)((char *)ext + UNI_WHEELEMBED_Z);
+                    float wer0 = *(float *)((char *)ext + UNI_WATER_ROT_X);
+                    float wer1 = *(float *)((char *)ext + UNI_WATER_ROT_Y);
+                    float wer2 = *(float *)((char *)ext + UNI_WATER_ROT_Z);
                     int wvia = 0;
                     {
                         int wbx = (int)*(float *)((char *)lb + 0x164);
@@ -2687,6 +2690,9 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                                     cx = ((float *)sl1)[3];
                                     cy = ((float *)sl1)[4];
                                     cz = ((float *)sl1)[5];
+                                    wer0 = ((float *)sl1)[6];
+                                    wer1 = ((float *)sl1)[7];
+                                    wer2 = ((float *)sl1)[8];
                                     wvia = 3;
                                     break;
                                 }
@@ -2712,7 +2718,16 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                         float dx = *(float *)((char *)lb + 0x164) - cx;
                         float dy = *(float *)((char *)lb + 0x168) - cy;
                         float dz = *(float *)((char *)lb + 0x16C) - cz;
-                        if (g_TimerInit && g_TimerCleanup && g_GfxScaleY && g_MatrixTransformVec3) {
+                        /* v1.1.0: tilted wheels reposition about their own
+                         * axle (Rodrigues, gm_03 helpers — same TU, included
+                         * above); identity wheels keep the native path. */
+                        if ((wer0!=0.0f || wer1!=0.0f || wer2!=0.0f)) {
+                            float axw2[3]; float rel2[3];
+                            AxisVecFromEulerDeg(wer0, wer1, wer2, axw2);
+                            rel2[0] = dx; rel2[1] = dy; rel2[2] = dz;
+                            RotAboutAxis(rel2, axw2, -5.0f);
+                            dx = rel2[0] + cx; dy = rel2[1] + cy; dz = rel2[2] + cz;
+                        } else if (g_TimerInit && g_TimerCleanup && g_GfxScaleY && g_MatrixTransformVec3) {
                             char timerBuf[68];
                             if (g_TimerInit) g_TimerInit(timerBuf);
                             if (g_GfxScaleY) g_GfxScaleY(timerBuf, -5.0f);

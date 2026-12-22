@@ -407,6 +407,41 @@ static float my_cos_deg(float deg) {
     return my_sin_deg(deg + 90.0f);
 }
 
+/* v1.1.0 rotation plumbing: arbitrary-axis rotation (Rodrigues).
+ * Native ScaleX/Y/Z is world-axis only and its output depends on the
+ * caller's stack frame (bridge carry v13.9 replaced it with manual math
+ * for exactly this reason), so orientation composition is done here in
+ * plain C. RotAboutAxis(v, ax, deg): rotate v in place about unit ax.
+ * AxisVecFromEulerDeg: S1 (rx,ry,rz) degrees -> wheel local axle (0,1,0)
+ * in world space, Euler order Z*Y*X (matches native Scale composition
+ * order X then Y then Z read as column-vector application). Identity
+ * (0,0,0) -> (0,1,0): today's Y-spin default, bit-for-bit. */
+static void RotAboutAxis(float v[3], const float ax[3], float deg)
+{
+    float th = deg * 0.01745329252f;
+    float c = my_cos_deg(deg), s = my_sin_deg(deg);
+    float dot = ax[0]*v[0] + ax[1]*v[1] + ax[2]*v[2];
+    float cx = ax[1]*v[2] - ax[2]*v[1];
+    float cy = ax[2]*v[0] - ax[0]*v[2];
+    float cz = ax[0]*v[1] - ax[1]*v[0];
+    float k = dot * (1.0f - c);
+    v[0] = v[0]*c + cx*s + ax[0]*k;
+    v[1] = v[1]*c + cy*s + ax[1]*k;
+    v[2] = v[2]*c + cz*s + ax[2]*k;
+    (void)th;
+}
+static void AxisVecFromEulerDeg(float rx, float ry, float rz, float out[3])
+{
+    float v[3] = { 0.0f, 1.0f, 0.0f };
+    static const float AX[3] = { 1.0f, 0.0f, 0.0f };
+    static const float AY[3] = { 0.0f, 1.0f, 0.0f };
+    static const float AZ[3] = { 0.0f, 0.0f, 1.0f };
+    if (rx != 0.0f) RotAboutAxis(v, AX, rx);
+    if (ry != 0.0f) RotAboutAxis(v, AY, ry);
+    if (rz != 0.0f) RotAboutAxis(v, AZ, rz);
+    out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
+}
+
 /* (glue-weak diag counters retired 2026-11-07; block + increments removed) */
 
 static void Feature_SwirlZones(void *board, int level) {
@@ -727,10 +762,29 @@ static void Feature_SwirlZones(void *board, int level) {
             float rx = *(float*)((char*)ext + OFF_WATER_ROT_X);
             float ry = *(float*)((char*)ext + OFF_WATER_ROT_Y);
             float rz = *(float*)((char*)ext + OFF_WATER_ROT_Z);
-            if (rx!=0 || ry!=0 || rz!=0) {
-                if (ry!=0) ScaleY_Native(timerBuf, angle1 * ry); else ScaleY_Native(timerBuf, angle1);
-                if (rx!=0) ScaleX_Native(timerBuf, angle1 * rx);
-                if (rz!=0) ScaleZ_Native(timerBuf, angle1 * rz, 0);
+            /* v1.1.0: orientation now composes (base euler orients the wheel,
+             * spin about its own axle) instead of angle*rot per-axis spins.
+             * Identity rot takes the exact pre-1.1 path (ScaleY(angle)). */
+            float axv[3];
+            AxisVecFromEulerDeg(rx, ry, rz, axv);
+            if ((rx!=0 || ry!=0 || rz!=0) && g_GfxScaleZ) {
+                /* Tilted wheel: build R = Rspin(ax,angle) * Rbase(rx,ry,rz)
+                 * by rotating basis vectors, write rows into timer+4 (same
+                 * layout MatrixTransformVec3 reads), then position. SetPos
+                 * after the matrix write (native order in rider blocks). */
+                float *m = (float *)(timerBuf + 4);
+                float e0[3] = {1,0,0}, e1[3] = {0,1,0}, e2[3] = {0,0,1};
+                static const float AXx[3] = {1,0,0};
+                static const float AYy[3] = {0,1,0};
+                static const float AZz[3] = {0,0,1};
+                if (rx!=0) { RotAboutAxis(e0,AXx,rx); RotAboutAxis(e1,AXx,rx); RotAboutAxis(e2,AXx,rx); }
+                if (ry!=0) { RotAboutAxis(e0,AYy,ry); RotAboutAxis(e1,AYy,ry); RotAboutAxis(e2,AYy,ry); }
+                if (rz!=0) { RotAboutAxis(e0,AZz,rz); RotAboutAxis(e1,AZz,rz); RotAboutAxis(e2,AZz,rz); }
+                RotAboutAxis(e0,axv,angle1); RotAboutAxis(e1,axv,angle1); RotAboutAxis(e2,axv,angle1);
+                m[0]=e0[0]; m[1]=e1[0]; m[2]=e2[0]; m[3]=0.0f;
+                m[4]=e0[1]; m[5]=e1[1]; m[6]=e2[1]; m[7]=0.0f;
+                m[8]=e0[2]; m[9]=e1[2]; m[10]=e2[2]; m[11]=0.0f;
+                m[12]=0.0f; m[13]=0.0f; m[14]=0.0f; m[15]=1.0f;
             } else ScaleY_Native(timerBuf, angle1);
         }
         if (swirlDbg < 3) DebugLog("  [swirl] step3a: calling GfxSetPosition");
@@ -815,11 +869,26 @@ static void Feature_SwirlZones(void *board, int level) {
                         brx = ((float *)slot)[6]; bry = ((float *)slot)[7]; brz = ((float *)slot)[8];
                         if (g_TimerInit) g_TimerInit(mtimer);
                         if (g_Matrix44Zero) g_Matrix44Zero((int *)mtimer);
-                        if (brx!=0 || bry!=0 || brz!=0) {
-                            if (bry!=0) ScaleY_Native(mtimer, ang * bry); else ScaleY_Native(mtimer, ang);
-                            if (brx!=0) ScaleX_Native(mtimer, ang * brx);
-                            if (brz!=0) ScaleZ_Native(mtimer, ang * brz, 0);
-                        } else ScaleY_Native(mtimer, ang);
+                        /* v1.1.0: same compose as drawer-0 (base euler orients,
+                         * spin about own axle); identity keeps ScaleY path. */
+                        { float axv2[3];
+                          AxisVecFromEulerDeg(brx, bry, brz, axv2);
+                          if ((brx!=0 || bry!=0 || brz!=0) && g_GfxScaleZ) {
+                              float *m2 = (float *)(mtimer + 4);
+                              float f0[3] = {1,0,0}, f1[3] = {0,1,0}, f2[3] = {0,0,1};
+                              static const float AXx2[3] = {1,0,0};
+                              static const float AYy2[3] = {0,1,0};
+                              static const float AZz2[3] = {0,0,1};
+                              if (brx!=0) { RotAboutAxis(f0,AXx2,brx); RotAboutAxis(f1,AXx2,brx); RotAboutAxis(f2,AXx2,brx); }
+                              if (bry!=0) { RotAboutAxis(f0,AYy2,bry); RotAboutAxis(f1,AYy2,bry); RotAboutAxis(f2,AYy2,bry); }
+                              if (brz!=0) { RotAboutAxis(f0,AZz2,brz); RotAboutAxis(f1,AZz2,brz); RotAboutAxis(f2,AZz2,brz); }
+                              RotAboutAxis(f0,axv2,ang); RotAboutAxis(f1,axv2,ang); RotAboutAxis(f2,axv2,ang);
+                              m2[0]=f0[0]; m2[1]=f1[0]; m2[2]=f2[0]; m2[3]=0.0f;
+                              m2[4]=f0[1]; m2[5]=f1[1]; m2[6]=f2[1]; m2[7]=0.0f;
+                              m2[8]=f0[2]; m2[9]=f1[2]; m2[10]=f2[2]; m2[11]=0.0f;
+                              m2[12]=0.0f; m2[13]=0.0f; m2[14]=0.0f; m2[15]=1.0f;
+                          } else ScaleY_Native(mtimer, ang);
+                        }
                         if (g_GfxSetPosition) SetPos_Native(mtimer, px, py, pz);
                         if (sharedMesh && !IsBadReadPtr((void*)sharedMesh, 4)) {
                             DWORD *vt = *(DWORD**)sharedMesh;
@@ -945,6 +1014,7 @@ static void Feature_SwirlZones(void *board, int level) {
                 float bz = *(float *)(carr + BALL_POS_Z_OFS);
                 /* nearest wheel drawer (0 = singleton ext pos) */
                 float nwx = 0, nwy = 0, nwz = 0; float nwd = 1e30f; int wfound = 0;
+                float nwr0 = 0.0f, nwr1 = 0.0f, nwr2 = 0.0f; /* nearest wheel S1 euler (v1.1.0) */
                 /* nearest swirl drawer (0 = singleton ext pos) */
                 float nsx = 0, nsy = 0, nsz = 0; float nsd = 1e30f; int sfound = 0;
                 { int nwt = Gm_DrawerCount(ext, 1);
@@ -954,14 +1024,18 @@ static void Feature_SwirlZones(void *board, int level) {
                       float cz = *(float*)((char*)ext + OFF_WHEEL_EMBED_Z);
                       { float dx = bx - cx, dy = by - cy, dz = bz - cz;
                         float d2 = dx*dx + dy*dy + dz*dz;
-                        if (d2 < nwd) { nwd = d2; nwx = cx; nwy = cy; nwz = cz; wfound = 1; } }
+                        if (d2 < nwd) { nwd = d2; nwx = cx; nwy = cy; nwz = cz; wfound = 1;
+                            nwr0 = *(float*)((char*)ext + OFF_WATER_ROT_X);
+                            nwr1 = *(float*)((char*)ext + OFF_WATER_ROT_Y);
+                            nwr2 = *(float*)((char*)ext + OFF_WATER_ROT_Z); } }
                       { int wi2; for (wi2 = 1; wi2 < nwt; wi2++) /* v39: no 64 clamp */ {
                           void *sl2 = Gm_DynSlotPtr(ext, 1, wi2);
                           if (!sl2) continue;
                           { float cx2 = ((float*)sl2)[3], cy2 = ((float*)sl2)[4], cz2 = ((float*)sl2)[5];
                             float dx = bx - cx2, dy = by - cy2, dz = bz - cz2;
                             float d2 = dx*dx + dy*dy + dz*dz;
-                            if (d2 < nwd) { nwd = d2; nwx = cx2; nwy = cy2; nwz = cz2; wfound = 1; } }
+                            if (d2 < nwd) { nwd = d2; nwx = cx2; nwy = cy2; nwz = cz2; wfound = 1;
+                                nwr0 = ((float*)sl2)[6]; nwr1 = ((float*)sl2)[7]; nwr2 = ((float*)sl2)[8]; } }
                       } }
                   } }
                 { int nst = Gm_DrawerCount(ext, 2);
@@ -981,13 +1055,25 @@ static void Feature_SwirlZones(void *board, int level) {
                             if (d2 < nsd) { nsd = d2; nsx = cx2; nsy = cy2; nsz = cz2; sfound = 1; } }
                       } }
                   } }
-                /* wheel carry: -0.5 deg/frame about X (native 0x41DC80 constants) */
+                /* wheel carry: -0.5 deg/frame. Identity-orientation wheels
+                 * keep the exact native 0x41DC80 constants (YZ plane, about
+                 * world X); tilted wheels (v1.1.0) rotate the offset about
+                 * the wheel's own axle (R_base * local Y) via Rodrigues —
+                 * reduces to the constants above at identity. */
                 if (hasW) {
                     if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; }
-                    else {
+                    else if (nwr0==0.0f && nwr1==0.0f && nwr2==0.0f) {
                         float ry = by - nwy, rz = bz - nwz;
                         *(float *)(carr + BALL_POS_Y_OFS) = nwy + 0.9999619f * ry + 0.0087265f * rz;
                         *(float *)(carr + BALL_POS_Z_OFS) = nwz - 0.0087265f * ry + 0.9999619f * rz;
+                    } else {
+                        float axw[3]; float rel[3];
+                        AxisVecFromEulerDeg(nwr0, nwr1, nwr2, axw);
+                        rel[0] = bx - nwx; rel[1] = by - nwy; rel[2] = bz - nwz;
+                        RotAboutAxis(rel, axw, -0.5f);
+                        *(float *)(carr + BALL_POS_X_OFS) = nwx + rel[0];
+                        *(float *)(carr + BALL_POS_Y_OFS) = nwy + rel[1];
+                        *(float *)(carr + BALL_POS_Z_OFS) = nwz + rel[2];
                     }
                 }
                 /* swirl capture/carry: Ry step EVERY frame while marked
