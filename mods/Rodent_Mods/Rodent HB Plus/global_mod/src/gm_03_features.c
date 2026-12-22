@@ -810,6 +810,111 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0 SAWBRIDGE/BRIDGESPIN spinner (0x4D51E0): euler x/z in
+         * obj tail +0x1100/04, y from drawer [7] (fparam yaw in ctor
+         * +0x10E0 spin). Manual pose Rbase*Rspin; slot11 (0x439870)
+         * stands down for tilted spinners only. */
+        if (vt == 0x4D51E0) {
+            float pr0 = *(float *)((char *)obj + 0x1100);
+            float pr2 = *(float *)((char *)obj + 0x1104);
+            float pr1 = 0.0f, pang3;
+            int pdi;
+            for (pdi = 1; pdi < Gm_DrawerCount(ext, 11); pdi++) {
+                void *psl = Gm_DynSlotPtr(ext, 11, pdi);
+                if (psl && ((int *)psl)[2] == (int)obj) { pr1 = ((float *)psl)[7]; break; }
+            }
+            pang3 = *(float *)((char *)obj + 0x10E0);
+            if (pr0!=0.0f || pr1!=0.0f || pr2!=0.0f) {
+                char tbufP[256]; int tziP;
+                float tmxP, tmyP, tmzP;
+                for (tziP = 0; tziP < 256; tziP++) tbufP[tziP] = 0;
+                if (g_TimerInit) g_TimerInit(tbufP);
+                { float *tmP = (float *)(tbufP + 4);
+                  if (Gm_ComposeBaseMatrix(tmP, pr0, pr1, pr2)) {
+                      float taxP[3] = {0,0,1};
+                      static const float AXp[3] = {1,0,0};
+                      static const float AYp[3] = {0,1,0};
+                      static const float AZp[3] = {0,0,1};
+                      float tc0[3] = { tmP[0], tmP[4], tmP[8] };
+                      float tc1[3] = { tmP[1], tmP[5], tmP[9] };
+                      float tc2[3] = { tmP[2], tmP[6], tmP[10] };
+                      if (pr0!=0.0f) RotAboutAxis(taxP, AXp, pr0);
+                      if (pr1!=0.0f) RotAboutAxis(taxP, AYp, pr1);
+                      if (pr2!=0.0f) RotAboutAxis(taxP, AZp, pr2);
+                      RotAboutAxis(tc0, taxP, pang3); RotAboutAxis(tc1, taxP, pang3); RotAboutAxis(tc2, taxP, pang3);
+                      tmP[0]=tc0[0]; tmP[1]=tc1[0]; tmP[2]=tc2[0];
+                      tmP[4]=tc0[1]; tmP[5]=tc1[1]; tmP[6]=tc2[1];
+                      tmP[8]=tc0[2]; tmP[9]=tc1[2]; tmP[10]=tc2[2];
+                  } }
+                tmxP = *(float *)((char *)obj + 0x10D4);
+                tmyP = *(float *)((char *)obj + 0x10D8);
+                tmzP = *(float *)((char *)obj + 0x10DC);
+                if (g_GfxSetPosition) SetPos_Native(tbufP, tmxP, tmyP, tmzP);
+                { DWORD *tvtP = *(DWORD **)obj;
+                  if (tvtP && !IsBadReadPtr(tvtP, 0x60)) {
+                      void (__thiscall *t16p)(DWORD) = (void (__thiscall*)(DWORD))tvtP[0x16];
+                      void (__thiscall *t15p)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtP[0x15];
+                      if (t16p) t16p((DWORD)obj);
+                      if (t15p) t15p((DWORD)obj, tbufP);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbufP);
+                continue;
+            }
+        }
+        /* v1.1.0 JUDGE (0x4D52B8) / BELL (0x4D5330): euler drawer-only
+         * (type-12 slots). Static pose = Rbase (bell wobble rides
+         * +0x10E4 live swing; judge rise rides +0x10F4 flag state). */
+        if (vt == 0x4D52B8 || vt == 0x4D5330) {
+            float jr0 = 0.0f, jr1 = 0.0f, jr2 = 0.0f, jang2;
+            int jdi;
+            for (jdi = 1; jdi < Gm_DrawerCount(ext, 12); jdi++) {
+                void *jsl = Gm_DynSlotPtr(ext, 12, jdi);
+                if (jsl && ((int *)jsl)[2] == (int)obj) {
+                    float *jw = (float *)jsl;
+                    jr0 = jw[6]; jr1 = jw[7]; jr2 = jw[8];
+                    break;
+                }
+            }
+            jang2 = (vt == 0x4D5330) ? *(float *)((char *)obj + 0x10E4) : 0.0f;
+            if (jr0!=0.0f || jr1!=0.0f || jr2!=0.0f) {
+                char tbufJ[256]; int tziJ;
+                float tmxJ, tmyJ, tmzJ;
+                for (tziJ = 0; tziJ < 256; tziJ++) tbufJ[tziJ] = 0;
+                if (g_TimerInit) g_TimerInit(tbufJ);
+                { float *tmJ = (float *)(tbufJ + 4);
+                  if (Gm_ComposeBaseMatrix(tmJ, jr0, jr1, jr2)) {
+                      if (vt == 0x4D5330 && jang2!=0.0f) {
+                          float taxJ[3] = {0,0,1};
+                          static const float AXj[3] = {1,0,0};
+                          static const float AYj[3] = {0,1,0};
+                          static const float AZj[3] = {0,0,1};
+                          float tc0[3] = { tmJ[0], tmJ[4], tmJ[8] };
+                          float tc1[3] = { tmJ[1], tmJ[5], tmJ[9] };
+                          float tc2[3] = { tmJ[2], tmJ[6], tmJ[10] };
+                          if (jr0!=0.0f) RotAboutAxis(taxJ, AXj, jr0);
+                          if (jr1!=0.0f) RotAboutAxis(taxJ, AYj, jr1);
+                          if (jr2!=0.0f) RotAboutAxis(taxJ, AZj, jr2);
+                          RotAboutAxis(tc0, taxJ, jang2); RotAboutAxis(tc1, taxJ, jang2); RotAboutAxis(tc2, taxJ, jang2);
+                          tmJ[0]=tc0[0]; tmJ[1]=tc1[0]; tmJ[2]=tc2[0];
+                          tmJ[4]=tc0[1]; tmJ[5]=tc1[1]; tmJ[6]=tc2[1];
+                          tmJ[8]=tc0[2]; tmJ[9]=tc1[2]; tmJ[10]=tc2[2];
+                      }
+                      tmxJ = *(float *)((char *)obj + 0x10D4);
+                      tmyJ = *(float *)((char *)obj + 0x10D8);
+                      tmzJ = *(float *)((char *)obj + 0x10DC);
+                      if (g_GfxSetPosition) SetPos_Native(tbufJ, tmxJ, tmyJ, tmzJ);
+                      { DWORD *tvtJ = *(DWORD **)obj;
+                        if (tvtJ && !IsBadReadPtr(tvtJ, 0x60)) {
+                            void (__thiscall *t16j)(DWORD) = (void (__thiscall*)(DWORD))tvtJ[0x16];
+                            void (__thiscall *t15j)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvtJ[0x15];
+                            if (t16j) t16j((DWORD)obj);
+                            if (t15j) t15j((DWORD)obj, tbufJ);
+                        } }
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbufJ);
+                continue;
+            }
+        }
         /* v1.1.0 FALLOUT (0x4D55D8) + BLOCKDAWG (0x4D5638): euler is
          * drawer-only [6..8] (fallout alloc ends at +0x10E4; blockdawg
          * ctor fills tail). Pose pump composes Rbase*Rspin; path

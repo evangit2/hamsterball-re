@@ -1074,8 +1074,15 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10FC);
         if (mem) {
             obj = g_SpinnerLevelCtor(mem, (int)board, x, y, z, fparam);
+            /* v1.1.0: S1 euler x/z -> obj tail +0x1100/+0x1104 (ctor writes
+             * +0x10E0 speed, +0x10F0 100, +0x10F8 1.0; slot11 uses
+             * +0x1110/14). y rides drawer [7] (fparam yaw already in ctor). */
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x43D];
+            if (x2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1100, &x2, 4);
+                memcpy((char *)obj + 0x1104, &z2, 4);
+            }
             if (strstr(name, "1")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_1), (int)obj);
             if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
             if (strstr(name, "NEG")) o[0x43E] = 0xBF800000;
@@ -1132,9 +1139,16 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
             void *mem = g_operatorNew(0x10FC);
             if (mem) {
                 obj = g_SpinnerLevelCtor(mem, (int)board, x, y, z, fparam);
+            /* v1.1.0: S1 euler x/z -> obj tail +0x1100/+0x1104 (ctor writes
+             * +0x10E0 speed, +0x10F0 100, +0x10F8 1.0; slot11 uses
+             * +0x1110/14). y rides drawer [7] (fparam yaw already in ctor). */
                                DWORD *o = (DWORD *)obj;
                 renderOut = o[0x43D];
                 /* Vanilla BRIDGE has no 1/2 suffix — append to LIST_1 by default */
+                if (x2!=0.0f || z2!=0.0f) {
+                    memcpy((char *)obj + 0x1100, &x2, 4);
+                    memcpy((char *)obj + 0x1104, &z2, 4);
+                }
                 if (strstr(name, "2")) g_AthenaListAppend((void*)((char*)ext + UNI_LIST_2), (int)obj);
                 else g_AthenaListAppend((void*)((char*)ext + UNI_LIST_1), (int)obj);
                 if (strstr(name, "NEG")) o[0x43E] = 0xBF800000;
@@ -1240,6 +1254,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1100);
         if (mem) {
             obj = g_JudgeLevelCtor(mem, (int)board, x, y, z);
+            /* v1.1.0: euler drawer-only (ctor fills +0x10E0/E4/F4/F8/FC). */
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)ext + UNI_JUDGE_LIST), (int)obj);
             /* Native appends judges to board+0x4BBC (the live judge list,
              * walked by native scene code). Mirror it — ext-only judges
@@ -1308,6 +1323,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x10E8);
         if (mem) {
             obj = g_BellCtor(mem, (int)board, x, y, z);
+            /* v1.1.0: euler drawer-only (ctor alloc 0x10E8 ends at flags). */
             *(void **)((char *)ext + UNI_BELL_OBJ) = obj;
             /* Native stores the bell at board+0x4FD4. Expert slot-1 mirrors
              * stay off until the shared-code occupant issue is root-caused. */
