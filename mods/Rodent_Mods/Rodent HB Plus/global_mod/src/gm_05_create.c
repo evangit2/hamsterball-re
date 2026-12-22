@@ -1533,6 +1533,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1524);
         if (mem) {
             obj = g_GameLevelCtor(mem, (int)board, x, y, z, meshVal);
+            /* v1.1.0: S1 euler -> obj tail +0x1510/14/18 (ctor writes
+             * +0x1520 sound chan; slot11 0x43A700 uses +0x10E8/EC amps,
+             * +0x10F0/F4 phases, +0x1100 period, +0x1104/05 flags). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1510, &x2, 4);
+                memcpy((char *)obj + 0x1514, &y2, 4);
+                memcpy((char *)obj + 0x1518, &z2, 4);
+            }
             DWORD *o = (DWORD *)obj;
             renderOut = o[0x435];
             /* Per-wobbly constants — EXACT native replica (Wobbly_CreateDynamicObjects
@@ -1566,6 +1574,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1AE7C);
         if (mem) {
             obj = g_WavyCtor(mem, (int)board, x, y, z, "Levels\\Level7-Wavy1");
+            /* v1.1.0: S1 euler -> obj tail +0x1AA70/74/78 (ctor builds
+             * EH vectors at +0x1104/+0xDDB4/+0x1AA64; +0x1AA70 free).
+             * Wavy alloc is 0x1AE7C — tail is inside. */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1AA70, &x2, 4);
+                memcpy((char *)obj + 0x1AA74, &y2, 4);
+                memcpy((char *)obj + 0x1AA78, &z2, 4);
+            }
             if (g_WavyConfigure) g_WavyConfigure(obj, 0x1C, 0x41A00000, 0x40000000, 0xC0400000);
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             renderOut = ((DWORD*)obj)[0x435];

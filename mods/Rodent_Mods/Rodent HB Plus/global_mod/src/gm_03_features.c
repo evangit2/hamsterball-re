@@ -597,6 +597,70 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0 WOBBLY/WAVY (0x4D53F8/0x4D5458): euler in obj tail
+         * (Wobbly +0x1510/14/18, Wavy +0x1AA70/74/78). Native slot11
+         * (0x43A700/0x440390) drives rider tilt/phases in world axes;
+         * tilted platforms are reposed manually (Rbase * native tilt
+         * angles from +0x10F8/+0x10FC live values). Identity untouched. */
+        if (vt == 0x4D53F8 || vt == 0x4D5458) {
+            float wr0, wr1, wr2;
+            float wtiltY, wtiltZ;
+            char tbuf9[256]; int tzi9;
+            float tmx9, tmy9, tmz9;
+            if (vt == 0x4D53F8) {
+                wr0 = *(float *)((char *)obj + 0x1510);
+                wr1 = *(float *)((char *)obj + 0x1514);
+                wr2 = *(float *)((char *)obj + 0x1518);
+                tmx9 = *(float *)((char *)obj + 0x10D8);
+                tmy9 = *(float *)((char *)obj + 0x10DC);
+                tmz9 = *(float *)((char *)obj + 0x10E0);
+            } else {
+                wr0 = *(float *)((char *)obj + 0x1AA70);
+                wr1 = *(float *)((char *)obj + 0x1AA74);
+                wr2 = *(float *)((char *)obj + 0x1AA78);
+                tmx9 = *(float *)((char *)obj + 0x10E0);
+                tmy9 = *(float *)((char *)obj + 0x10E4);
+                tmz9 = *(float *)((char *)obj + 0x10E8);
+            }
+            wtiltY = *(float *)((char *)obj + 0x10F8);
+            wtiltZ = *(float *)((char *)obj + 0x10FC);
+            if (wr0!=0.0f || wr1!=0.0f || wr2!=0.0f) {
+                float *tm9;
+                for (tzi9 = 0; tzi9 < 256; tzi9++) tbuf9[tzi9] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf9);
+                tm9 = (float *)(tbuf9 + 4);
+                if (Gm_ComposeBaseMatrix(tm9, wr0, wr1, wr2)) {
+                    /* native tilt rides on top of the base orientation */
+                    float tax9[3] = {1,0,0};
+                    static const float AXw[3] = {1,0,0};
+                    static const float AYw[3] = {0,1,0};
+                    static const float AZw[3] = {0,0,1};
+                    float v0[3] = { tm9[0], tm9[4], tm9[8] };
+                    float v1[3] = { tm9[1], tm9[5], tm9[9] };
+                    float v2[3] = { tm9[2], tm9[6], tm9[10] };
+                    if (wr0!=0.0f) RotAboutAxis(tax9, AXw, wr0);
+                    if (wr1!=0.0f) RotAboutAxis(tax9, AYw, wr1);
+                    if (wr2!=0.0f) RotAboutAxis(tax9, AZw, wr2);
+                    RotAboutAxis(v0, tax9, wtiltY);
+                    RotAboutAxis(v1, tax9, wtiltY);
+                    RotAboutAxis(v2, tax9, wtiltY);
+                    tm9[0]=v0[0]; tm9[1]=v1[0]; tm9[2]=v2[0];
+                    tm9[4]=v0[1]; tm9[5]=v1[1]; tm9[6]=v2[1];
+                    tm9[8]=v0[2]; tm9[9]=v1[2]; tm9[10]=v2[2];
+                    (void)wtiltZ;
+                    if (g_GfxSetPosition) SetPos_Native(tbuf9, tmx9, tmy9, tmz9);
+                    { DWORD *tvt9 = *(DWORD **)obj;
+                      if (tvt9 && !IsBadReadPtr(tvt9, 0x60)) {
+                          void (__thiscall *t16w)(DWORD) = (void (__thiscall*)(DWORD))tvt9[0x16];
+                          void (__thiscall *t15w)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt9[0x15];
+                          if (t16w) t16w((DWORD)obj);
+                          if (t15w) t15w((DWORD)obj, tbuf9);
+                      } }
+                }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf9);
+                continue;
+            }
+        }
         /* v1.1.0 FALLOUT (0x4D55D8) + BLOCKDAWG (0x4D5638): euler is
          * drawer-only [6..8] (fallout alloc ends at +0x10E4; blockdawg
          * ctor fills tail). Pose pump composes Rbase*Rspin; path
