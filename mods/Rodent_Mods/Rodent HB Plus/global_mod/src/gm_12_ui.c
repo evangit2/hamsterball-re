@@ -540,10 +540,28 @@ static char g_musicTrack[MAX_STR_LEN];
 static unsigned char *g_musicTramp = NULL;
 typedef void *(__thiscall *MusicLoadAppend_t)(void *owner, char *path);
 typedef void (__thiscall *MusicAppendEntry_t)(void *chan, char *name, int hexv);
+/* MusicChannel handle helpers.
+ * Layout (binary-verified): +0x00 vtable(0x4D91D8), +0x04 owner,
+ * +0x08 BASS handle (MusicLoad result, 0x46A04F), +0x0C AthenaList of
+ * entries {name*, hex} (AppendEntry 0x46A0E0), +0x424 path copy,
+ * +0x528/+0x52C fade volume/step, +0x530/+0x531 fade flags.
+ * The exe resolves only five BASS entries (thunks 0x4794B0..0x4794C8:
+ * ErrorGetCode/MusicLoad/ChannelStop/ChannelSetAttributes/MusicPlayEx)
+ * — there is NO ChannelIsActive thunk, so liveness can't be probed.
+ * Instead we track ownership ourselves (below): a handle we started
+ * via Audio_PlayMusic is "playing"; anything else that calls
+ * PlayMusic with a different name supersedes it (existing logic).
+ * The restart bug was different — see Ui_MusicAltSelf. */
+static unsigned Ui_MusicHandle(void *ch) {
+    if (!ch || IsBadReadPtr(ch, 12)) return 0;
+    return *(unsigned *)((char *)ch + 8);
+}
 static void Ui_StopMusicChannel(void *ch) {
     /* Native channel stop (0x46A0D0): BASS_ChannelStop([chan+8]) via
-     * thunk. No fade: the callers that stop-before-play use this too. */
+     * thunk. No fade: the callers that stop-before-play use this too.
+     * Zero handle = never loaded / load failed: nothing to stop. */
     if (!ch || IsBadReadPtr(ch, 12)) return;
+    if (!Ui_MusicHandle(ch)) return;
     { typedef void (__thiscall *Stop_t)(void *o);
       Stop_t stopFn = (Stop_t)(g_moduleBase + 0x6A0D0);
       if (!IsBadReadPtr((void *)stopFn, 5)) stopFn(ch); }
@@ -573,14 +591,27 @@ void *Ui_MusicAltSelf(void *self, const char *name) { /* non-static: asm ref */
     Gm_LogSkip(lg);
     if (!g_musicChannel || !g_musicTrack[0] || !name[0] || name[0]=='(') return 0;
     if (my_stricmp(name, g_musicTrack) != 0) {
-        /* v39.77: any other track (Goal!, menu, next race) supersedes the
-         * override: stop + free it so it cannot play underneath. */
-        if (g_musicPlaying) {
-            wsprintfA(lg, "UiMusicAlt STOP override for '%s' (superseded by '%s')\r\n", g_musicTrack, name);
-            Gm_LogSkip(lg);
-            g_musicPlaying = 0;
-            Ui_FreeMusicChannel();
-        }
+        /* Any other track supersedes the override: stop it so it
+         * cannot play underneath. Stock callers stop their own
+         * channel before PlayMusic (0x46A0D0 at 0x41B480/0x422286),
+         * but that stop targets the JUKEBOX channel (gfx+0x53C) —
+         * never ours. So the stop must happen here, unconditionally
+         * on a name mismatch while armed, not only while we believe
+         * we're "playing": after Goal! the race track can be
+         * re-started by the racestate walk (0x41B130 -> stop jukebox
+         * -> PlayMusic(Game Over)) WITHOUT passing the race-track
+         * name through this hook again... except it does pass
+         * "Game Over" here, and the old code only stopped when
+         * g_musicPlaying was still 1 — which the Goal! supersede
+         * had already cleared — leaving the override handle running
+         * under the restart jingle. Restarting after touching the
+         * goal therefore heard goal music + race music together.
+         * Fix: on mismatch, ALWAYS stop the override handle (idempotent
+         * BASS_ChannelStop on a stopped handle is a no-op in BASS).
+         * Keep the channel object cached (Ui_FreeMusicChannel stops
+         * only; the v39.78 fix forbids deleting it). */
+        g_musicPlaying = 0;
+        Ui_FreeMusicChannel();
         return 0;
     }
     wsprintfA(lg, "UiMusicAlt HIT name='%s' -> override channel\r\n", name);
