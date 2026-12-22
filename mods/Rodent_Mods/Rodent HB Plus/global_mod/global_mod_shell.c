@@ -83,7 +83,8 @@ int Gm_LogKeep(const char *line)
      * failures, resolve misses, first-seen touches (once per board). */
     if (Gm_StrHas(line, "**CRASH**")) return 1;
     if (line[0] == '[' && (Gm_StrHas(line, "] log=") || Gm_StrHas(line, "] init bus=") ||
-        Gm_StrHas(line, "] frame installed") || Gm_StrHas(line, "hooks restored on dtor")))
+        Gm_StrHas(line, "] frame installed") || Gm_StrHas(line, "hooks restored on dtor") ||
+        Gm_StrHas(line, "[mods]")))
         return 1;
     if (Gm_StrHas(line, "LEVEL board=") || Gm_StrHas(line, "SUMMARY board=") ||
         Gm_StrHas(line, "DYN: stamp") || Gm_StrHas(line, "RACE content="))
@@ -157,6 +158,91 @@ void Gm_LogWrite(const char *msg, int len)
         WriteFile(h, msg, (DWORD)len, &w, NULL);
         CloseHandle(h);
     }
+}
+
+/* Active-mods census for the public log (bug reports must say which
+ * other mods were loaded). One shot from the first game_update, next to
+ * "frame installed": walk loaded modules, keep the *.dll entries that
+ * aren't the game's own (exe-adjacent kernel32/user32/system noise),
+ * sorted-free, capped. wlog gates it through Gm_LogKeep's "[mods]"
+ * allow. Names only (szModule) — paths don't vary per install. */
+static int gm_mod_is_game(const char *name)
+{
+    /* Case-insensitive compare against the stock shipped set. */
+    static const char *const gameMods[] = {
+        "Hamsterball.exe", "kernel32.dll", "user32.dll", "gdi32.dll",
+        "advapi32.dll", "shell32.dll", "ole32.dll", "oleaut32.dll",
+        "d3d8.dll", "d3d9.dll", "ddraw.dll", "dsound.dll", "dinput.dll",
+        "bass.dll", "bass_real.dll", "ntdll.dll", "kernelbase.dll",
+        "msvcrt.dll", "secur32.dll", "winmm.dll", "ws2_32.dll",
+        "rpcrt4.dll", "shlwapi.dll", "comdlg32.dll", "imm32.dll",
+        NULL
+    };
+    int i, j;
+    if (!name || !name[0]) return 1;
+    for (i = 0; gameMods[i]; i++) {
+        const char *a = name, *b = gameMods[i];
+        for (j = 0; a[j] && b[j]; j++) {
+            char ca = a[j], cb = b[j];
+            if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+            if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+            if (ca != cb) break;
+        }
+        if (!a[j] && !b[j]) return 1;
+    }
+    return 0;
+}
+
+static int gm_mod_ends_dll(const char *name)
+{
+    int n = 0, i;
+    static const char suf[4] = { '.', 'd', 'l', 'l' };
+    if (!name) return 0;
+    while (name[n]) n++;
+    if (n < 4) return 0;
+    name += n - 4;
+    for (i = 0; i < 4; i++) {
+        char c = name[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != suf[i]) return 0;
+    }
+    return 1;
+}
+
+static void gm_log_active_mods(void)
+{
+    HANDLE snap;
+    MODULEENTRY32 me;
+    char lb[512];
+    int n = 0, shown = 0, skipped = 0;
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
+    if (snap == (HANDLE)-1) {
+        wlog("[mods] census FAILED (snapshot)\r\n", 0);
+        return;
+    }
+    me.dwSize = sizeof(me);
+    n = wsprintfA(lb, "[mods] active:");
+    if (Module32First(snap, &me)) do {
+        const char *nm = me.szModule;
+        if (!nm[0] || !gm_mod_ends_dll(nm) || gm_mod_is_game(nm)) { skipped++; continue; }
+        if (shown >= 24) { skipped++; continue; }
+        { int j = 0;
+          while (nm[j] && n < 500) lb[n++] = nm[j++];
+          if (n < 500) lb[n++] = ','; }
+        shown++;
+    } while (Module32Next(snap, &me));
+    CloseHandle(snap);
+    if (shown == 0) {
+        n = wsprintfA(lb, "[mods] active: (none besides global_mod)");
+    } else {
+        if (skipped > 0 && n < 500) {
+            char tb[48]; int tn = wsprintfA(tb, " (+%d more)", skipped);
+            int j; for (j = 0; tb[j] && n < 500; j++) lb[n++] = tb[j];
+        }
+    }
+    if (n > 500) n = 500;
+    lb[n++] = '\r'; lb[n++] = '\n'; lb[n] = 0;
+    wlog(lb, n);
 }
 
 static void wlog(const char *msg, int len)
@@ -836,6 +922,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
         g_installed = 1;
         PatchThread(NULL);
         wlog("[gm] frame installed\r\n", 24);
+        /* Active-mods census (public log): which other mods were
+         * loaded this launch — first thing a bug report needs. Runs
+         * once, after installs, so loader-order is settled. */
+        gm_log_active_mods();
     }
     gm_throttle_board(gm_app_board());
     /* Menu-transition latch clear: retries can reuse the same board address,
