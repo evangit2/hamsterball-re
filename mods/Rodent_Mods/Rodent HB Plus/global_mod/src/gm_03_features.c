@@ -2256,10 +2256,13 @@ static void Feature_SwirlZones(void *board, int level) {
      * offset is rotated kinematically (native Dizzy blocks 4/5 constants).
      * Natively, Ball_Update (0x4061B5) zeroes the +0x778 flag block every
      * frame and the touch handlers re-set it only while touching, so the
-     * carry lasts exactly as long as the touch lasts. Drive it from the
-     * exact touched wheel/swirl when known (v1.1.2+ identity slot, below),
-     * else nearest center — either way within the 500u gate; no candidate
-     * in range clears the mark instead of leaving a stale carry armed. */
+     * carry lasts exactly as long as the touch lasts. TRUST THE GAME
+     * (v1.1.4): the touch stamps the exact wheel/swirl drawer idx on the
+     * ball (+0x77A/+0x77B) and the carry rotates about IT; no exact =>
+     * no carry (no nearest-center guess). A stale mark kills itself:
+     * Ball_Update's zero next frame, or here if its pick is out of range.
+     * The 500u range test is a sanity leash (a touched ball always sits
+     * on its wheel's rim) — it never selects which wheel carries. */
     if (Gm_DrawerCount(ext, 1) > 0 || Gm_DrawerCount(ext, 2) > 0) {
         int ci = g_AthenaListGetIterator((void *)((char *)board + UNI_BALL_LIST));
         *(int *)((char *)board + UNI_BALL_ITER + ci * 4) = 0;
@@ -2280,63 +2283,25 @@ static void Feature_SwirlZones(void *board, int level) {
                 float bx = *(float *)(carr + BALL_POS_X_OFS);
                 float by = *(float *)(carr + BALL_POS_Y_OFS);
                 float bz = *(float *)(carr + BALL_POS_Z_OFS);
-                /* nearest wheel drawer (0 = singleton ext pos) */
+                /* v1.1.4: NO nearest-center scan — the touch's exact
+                 * drawer idx (ball+0x77A/+0x77B) is the only input;
+                 * unset/invalid => no carry. nwx.. are the exact pick
+                 * (defaulted empty; filled by the exact blocks below). */
                 float nwx = 0, nwy = 0, nwz = 0; float nwd = 1e30f; int wfound = 0;
-                float nwr0 = 0.0f, nwr1 = 0.0f, nwr2 = 0.0f; /* nearest wheel S1 euler (v1.1.0) */
-                /* nearest swirl drawer (0 = singleton ext pos) */
+                float nwr0 = 0.0f, nwr1 = 0.0f, nwr2 = 0.0f; /* exact wheel S1 euler */
                 float nsx = 0, nsy = 0, nsz = 0; float nsd = 1e30f; int sfound = 0;
-                float nsr0 = 0.0f, nsr1 = 0.0f, nsr2 = 0.0f; /* nearest swirl S1 euler (v1.1.0) */
-                { int nwt = Gm_DrawerCount(ext, 1);
-                  if (nwt > 0 && hasW) {
-                      float cx = *(float*)((char*)ext + OFF_WHEEL_EMBED_X);
-                      float cy = *(float*)((char*)ext + OFF_WHEEL_EMBED_Y);
-                      float cz = *(float*)((char*)ext + OFF_WHEEL_EMBED_Z);
-                      { float dx = bx - cx, dy = by - cy, dz = bz - cz;
-                        float d2 = dx*dx + dy*dy + dz*dz;
-                        if (d2 < nwd) { nwd = d2; nwx = cx; nwy = cy; nwz = cz; wfound = 1;
-                            nwr0 = *(float*)((char*)ext + OFF_WATER_ROT_X);
-                            nwr1 = *(float*)((char*)ext + OFF_WATER_ROT_Y);
-                            nwr2 = *(float*)((char*)ext + OFF_WATER_ROT_Z); } }
-                      { int wi2; for (wi2 = 1; wi2 < nwt; wi2++) /* v39: no 64 clamp */ {
-                          void *sl2 = Gm_DynSlotPtr(ext, 1, wi2);
-                          if (!sl2) continue;
-                          { float cx2 = ((float*)sl2)[3], cy2 = ((float*)sl2)[4], cz2 = ((float*)sl2)[5];
-                            float dx = bx - cx2, dy = by - cy2, dz = bz - cz2;
-                            float d2 = dx*dx + dy*dy + dz*dz;
-                            if (d2 < nwd) { nwd = d2; nwx = cx2; nwy = cy2; nwz = cz2; wfound = 1;
-                                nwr0 = ((float*)sl2)[6]; nwr1 = ((float*)sl2)[7]; nwr2 = ((float*)sl2)[8]; } }
-                      } }
-                  } }
-                { int nst = Gm_DrawerCount(ext, 2);
-                  if (nst > 0 && hasS && !inTar) {
-                      float cx = *(float*)((char*)ext + OFF_SWIRL_POS_X);
-                      float cy = *(float*)((char*)ext + OFF_SWIRL_POS_Y);
-                      float cz = *(float*)((char*)ext + OFF_SWIRL_POS_Z);
-                      { float dx = bx - cx, dy = by - cy, dz = bz - cz;
-                        float d2 = dx*dx + dy*dy + dz*dz;
-                        if (d2 < nsd) { nsd = d2; nsx = cx; nsy = cy; nsz = cz; sfound = 1;
-                            nsr0 = *(float*)((char*)ext + UNI_SWIRL_ROT_X);
-                            nsr1 = *(float*)((char*)ext + UNI_SWIRL_ROT_Y);
-                            nsr2 = *(float*)((char*)ext + UNI_SWIRL_ROT_Z); } }
-                      { int si2; for (si2 = 1; si2 < nst && si2 < 64; si2++) {
-                          void *sl2 = Gm_DynSlotPtr(ext, 2, si2);
-                          if (!sl2) continue;
-                          { float cx2 = ((float*)sl2)[3], cy2 = ((float*)sl2)[4], cz2 = ((float*)sl2)[5];
-                            float dx = bx - cx2, dy = by - cy2, dz = bz - cz2;
-                            float d2 = dx*dx + dy*dy + dz*dz;
-                            if (d2 < nsd) { nsd = d2; nsx = cx2; nsy = cy2; nsz = cz2; sfound = 1;
-                                nsr0 = ((float*)sl2)[6]; nsr1 = ((float*)sl2)[7]; nsr2 = ((float*)sl2)[8]; } }
-                      } }
-                  } }
+                float nsr0 = 0.0f, nsr1 = 0.0f, nsr2 = 0.0f; /* exact swirl S1 euler */
+
                 /* v1.1.3 per-ball exact-wheel identity: the touch
                  * handler (shell N:WATERWHEEL) stashes the exact drawer
                  * idx in ball+0x77A (BALL_WHEEL_IDX_OFS). Ball_Update's
                  * per-frame zero kills it with the mark, so nothing to
                  * clean up here. While that wheel is in the 500u gate,
                  * carry about IT (no nearest-center flip between
-                 * overlapping wheels); unresolved (-1) falls back to
-                 * nearest. (Replaces the v1.1.2 board-global ext
-                 * singleton, which two balls fought over.) */
+                 * overlapping wheels); unresolved (-1) => no carry
+                 * (v1.1.4: nearest-center fallback removed). Replaces
+                 * the v1.1.2 board-global ext singleton, which two
+                 * balls fought over. */
                 if (hasW) {
                     int stickW = *(signed char *)((char *)carr + BALL_WHEEL_IDX_OFS);
                     if (stickW >= 0 && stickW < Gm_DrawerCount(ext, 1)) {
@@ -2408,8 +2373,8 @@ static void Feature_SwirlZones(void *board, int level) {
                  * (native 0x41E1C4), which only runs on UNMARKED balls).
                  * Angle follows App+0x23C like the visual: 0.5 normal,
                  * 0.25 practice (native 0x41DDD0/DA). */
-                /* v1.1.3 per-ball exact-swirl identity (ball+0x77B;
-                 * see wheel note above). */
+                /* v1.1.3 per-ball exact-swirl identity (ball+0x77B);
+                 * see wheel note above. v1.1.4: idx -1 => no carry. */
                 if (hasS && !inTar) {
                     int stickS = *(signed char *)((char *)carr + BALL_SWIRL_IDX_OFS);
                     if (stickS >= 0 && stickS < Gm_DrawerCount(ext, 2)) {

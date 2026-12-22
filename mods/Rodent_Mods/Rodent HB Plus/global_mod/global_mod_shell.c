@@ -2671,10 +2671,10 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                     /* v1.1.3 exact-wheel identity (wobbly pattern, per-ball):
                      * the host pair names the touched wheel exactly;
                      * stash its drawer idx in the ball (+0x77A) so the
-                     * per-frame carry in gm_03 rides THAT wheel instead
-                     * of nearest-center. Ball_Update zeroes the block
-                     * every frame; an unresolved touch leaves -1 and
-                     * the carry falls back to nearest. */
+                     * per-frame carry in gm_03 rides THAT wheel.
+                     * Ball_Update zeroes the block every frame; an
+                     * unresolved touch leaves -1 and the carry skips
+                     * (v1.1.4 trust-the-game: no nearest fallback). */
                     { int wex2 = gm_exact_obj(board, ext, 1, 0.0f, 0.0f, 0.0f, 0.0f, 1);
                       int widx = -1;
                       if (wex2) {
@@ -2809,7 +2809,7 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
                 if ((*(unsigned char *)((char *)ext + COLL_FLAG_SWIRL)) && my_stricmp(nm, "N:SWIRL") == 0) {
                     *(unsigned char *)((char *)lb + 0x779) = 1;
                     /* v1.1.3: exact-swirl identity into the ball (+0x77B;
-                     * see WATERWHEEL). */
+                     * see WATERWHEEL). Unresolved = -1 => no carry. */
                     { int sex2 = gm_exact_obj(board, ext, 2, 0.0f, 0.0f, 0.0f, 0.0f, 1);
                       int sidx = -1;
                       if (sex2) {

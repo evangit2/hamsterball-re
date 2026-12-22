@@ -484,8 +484,8 @@ void __thiscall UniversalDispatchCollision(void *board, int *ball, int *collPair
     if ((*(BYTE*)((char*)ext + COLL_FLAG_WATERWHEEL)) && my_strnicmp(name, "N:WATERWHEEL", 12) == 0) {
         *(BYTE *)((char *)ball + 0x778) = 1;
         /* v1.1.3 parity with the shell path: record the touched wheel's
-         * drawer idx on the ball (+0x77A); -1 = unresolved (nearest
-         * fallback in the gm_03 carry). */
+         * drawer idx on the ball (+0x77A); -1 = unresolved => no carry
+         * (v1.1.4 trust-the-game: no nearest fallback in gm_03). */
         { int wex6 = -1, di6;
           if (sceneObj) { di6 = Gm_ExactDrawerIndex(ext, 1, (int)sceneObj); if (di6 >= 0) wex6 = di6; }
           if (wex6 < 0 && meshObj) { di6 = Gm_ExactDrawerIndex(ext, 1, (int)meshObj); if (di6 >= 0) wex6 = di6; }
@@ -610,7 +610,8 @@ emb_done: ;
     /* ── Dizzy: N:SWIRL ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_SWIRL)) && my_stricmp(name, "N:SWIRL") == 0) {
         *(BYTE *)((char *)ball + 0x779) = 1;
-        /* v1.1.3 parity: exact swirl drawer idx on the ball (+0x77B). */
+        /* v1.1.3 parity: exact swirl drawer idx on the ball (+0x77B).
+         * Unresolved = -1 => no carry (v1.1.4). */
         { int sex6 = -1, di6;
           if (sceneObj) { di6 = Gm_ExactDrawerIndex(ext, 2, (int)sceneObj); if (di6 >= 0) sex6 = di6; }
           if (sex6 < 0 && meshObj) { di6 = Gm_ExactDrawerIndex(ext, 2, (int)meshObj); if (di6 >= 0) sex6 = di6; }
