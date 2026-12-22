@@ -56,6 +56,7 @@ typedef unsigned long long QWORD;
 void DebugLog(const char *msg);
 void SkyDiag(const char *msg);
 void ImpDiag(const char *msg);
+void Gm_FreeDynamic(void *ext); /* gm_11: cabinet teardown (fwd for SweepStaleExts) */
 
 /* Chapter 12 master-UI forward declarations (defined in gm_12_ui.c). */
 void Ui_RefreshAll(void);
@@ -575,7 +576,7 @@ static void BumperFreeEHV2(void *ext);
  * (chapter order: gm_00 before gm_11) so every ext-teardown path frees
  * it — it was leaked on every level load before v39. Magic-checked
  * inside, safe on never-stamped exts. */
-void Gm_FreeDynamic(void *ext); /* v39 fwd (def in gm_11) */
+/* Gm_FreeDynamic declared near DebugLog above (gm_11 def). */
 static void FreeBoardExt(void* board) {
     int i;
     for (i=0;i<MAX_EXT_MAP;i++) if (g_extMap[i].board == board) {
@@ -2191,17 +2192,9 @@ static void GenerateRaceFiles(void) {
     if (!g_raceFilesPath[0]) return;
     HANDLE hFile = CreateFileA(g_raceFilesPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile==INVALID_HANDLE_VALUE) return;
-    const char *header =
-        "# RaceFiles.txt — map each Race 1..15 to a .MESHWORLD file\r\n"
-        "# No renaming needed: edit the name on the right side.\r\n"
-        "# Display names (Warm-Up, Tower, ...) are the folder names:"
-        "#   Race 5: Tower  ->  Levels\\Tower\\Tower.MESHWORLD first,\r\n"
-        "#                        then Levels\\level4.MESHWORLD (vanilla).\r\n"
-        "# Bare names (Level1) and full paths (levels\\level1) also work.\r\n"
-        "# Folder form: levels\\<Name>\\<Name> is tried before flat levels\\<Name>.\r\n"
-        "# If neither file exists, the vanilla level for that race loads.\r\n"
-        "# Lines starting with # ; [ are ignored. Changes apply on next load.\r\n\r\n";
-    DWORD written; WriteFile(hFile, header, strlen(header), &written, NULL);
+    /* Generated file is bare mappings only (no comment header): one
+     * "Race N: <DisplayName>" line per race, CRLF-terminated. */
+    DWORD written; (void)written;
     InitRaceFilesDefaults();
     for (int i=1;i<=15;i++) {
         char line[256];

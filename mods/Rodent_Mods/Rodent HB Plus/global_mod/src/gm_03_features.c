@@ -1575,13 +1575,13 @@ static void Feature_Vacuum(void *board, int level) {
             static int vacTick[8] = {0};
             static int vacLastSt[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
             static DWORD vacLastCap[8] = {0,0,0,0,0,0,0,0};
-            static char vacBoard[8] = {0};
+            static DWORD vacBoard[8] = {0};
             static int vacPopTick[8] = {-10000,-10000,-10000,-10000,-10000,-10000,-10000,-10000};
             int curSt = *(int *)((char *)face + 0x30);
             DWORD curCap = *(DWORD *)((char *)face + 0x2C);
             int show = 0;
             if (i < 8) {
-                if ((char)board != vacBoard[i]) { vacBoard[i] = (char)board; vacTick[i] = 0; vacLastSt[i] = -1; vacLastCap[i] = 0; vacPopTick[i] = -10000; }
+                if ((DWORD)board != vacBoard[i]) { vacBoard[i] = (DWORD)board; vacTick[i] = 0; vacLastSt[i] = -1; vacLastCap[i] = 0; vacPopTick[i] = -10000; }
                 if (vacTick[i] < 180) show = 1;
                 else if (curSt != vacLastSt[i] || curCap != vacLastCap[i]) show = 1;
                 else if ((vacTick[i] % 600) == 0) show = 1;

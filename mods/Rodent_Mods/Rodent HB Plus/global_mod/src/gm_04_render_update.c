@@ -20,6 +20,7 @@ void ToobDiag(const char *line);
 void ImpDiag(const char *msg);
 void Gm_LogSkip(const char *line); /* game-dir global_mod.log "[created] ..." lines (gm_11) */
 void Pennant_LazyInit(void *board); /* gm_09: first-frame flag registration */
+void Pennant_TickWave(void *board); /* gm_09: per-tick pennant wave advance */
 static void *Gm_DynSlotPtr(void *ext, int type, int idx);
 static int Gm_DrawerCount(void *ext, int type);
 static void Feature_LifterLoop(void *board); /* gm_11: lifter motion-loop replica */
@@ -482,10 +483,8 @@ void UniversalRenderImpl(void *board, int unk) {
                    * corrupting the stack until AV (on-box 0001:0003535A).
                    * Hand-rolled asm matches native byte-for-byte:
                    * ECX=obj, call *fn, no stack args. */
-                  { char sm2[256];
-                    DWORD b4370 = BoardHasOffset(board, 0x4370, 4) ? *(DWORD *)((char *)board + 0x4370) : 0xDEAD;
-                    DWORD b4370v = (b4370 && b4370 != 0xDEAD && !IsBadReadPtr((void *)b4370, 4)) ? *(DWORD *)b4370 : 0;
-                    Gm_LogSkip(sm2); }
+                  { /* v1.0.0: dropped stale uninitialized-sm2 diag (read garbage
+                     * via strlen every frame); b4370 refill logic below stands alone. */ }
                   if (mfn) {
                       /* v39.26 SKY FIX (on-box verified fault): 0x4362D0's
                        * tail derefs *(board+0x4370) UNCONDITIONALLY

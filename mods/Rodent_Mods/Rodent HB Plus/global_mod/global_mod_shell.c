@@ -7,7 +7,7 @@
  * diffs are #ifdef'd.
  *
  * Frame v1: hooks install lazily from game_update, census runs, features
- * dormant (g_gmFeaturesOn=0), slot 29 stays native. Vanilla-identical
+ * awake (g_gmFeaturesOn=1, all families), slot 29 stays native. Vanilla-identical
  * play with the DLL loaded = the frame is proven.
  */
 #include "nocrt.h"
@@ -367,9 +367,10 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     /* Crash breadcrumb: first fault gets a **CRASH** block appended,
      * then the game's own dialog still runs. Registered before any
      * writer so a boot crash is still captured; removed in sc_dtor. */
-    if (!g_gmVeh) g_gmVeh = AddVectoredExceptionHandler(1, Gm_Veh);
+    if (!g_gmVeh) { g_gmVeh = AddVectoredExceptionHandler(1, Gm_Veh); InterlockedExchange(&g_gmCrashLogged, 0); }
     g_bus = hbus_init();
-    wlog("[BUS] log=global_mod.log globalmod HB+ trial v39.98 verbose=0\r\n", 66);
+    { static const char gm_banner[] = "[BUS] log=global_mod.log globalmod HB+ v1.0.0 verbose=0\r\n";
+      wlog(gm_banner, (int)sizeof(gm_banner) - 1); }
     {
         char lbuf[96];
         int n = wsprintfA(lbuf, "[BUS] init bus=0x%08X\r\n", (unsigned int)g_bus);
