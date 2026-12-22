@@ -495,6 +495,52 @@ static void Feature_TipperVisual(void *board, int level) {
                 continue;
             }
         }
+        /* v1.1.0: tilted bonks (Expert class 0x4D5120; euler in obj tail
+         * +0x1140/44/48) are posed manually below; identity keeps native
+         * slot11 (0x43F930 bob machine). NOTE: 0x4D5120 is also in the
+         * generic pump set further down — tilted check runs FIRST. */
+        if (vt == 0x4D5120) {
+            float br0 = *(float *)((char *)obj + 0x1140);
+            float br1 = *(float *)((char *)obj + 0x1144);
+            float br2 = *(float *)((char *)obj + 0x1148);
+            if (br0!=0.0f || br1!=0.0f || br2!=0.0f) {
+                char tbuf5[256]; int tzi5;
+                float bang = *(float *)((char *)obj + 0x1138);
+                float tmx5, tmy5, tmz5;
+                for (tzi5 = 0; tzi5 < 256; tzi5++) tbuf5[tzi5] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf5);
+                { float *tm5 = (float *)(tbuf5 + 4);
+                  if (Gm_ComposeBaseMatrix(tm5, br0, br1, br2)) {
+                      float tax5[3] = {0,0,1};
+                      static const float AXb[3] = {1,0,0};
+                      static const float AYb[3] = {0,1,0};
+                      static const float AZb[3] = {0,0,1};
+                      float tc0[3] = { tm5[0], tm5[4], tm5[8] };
+                      float tc1[3] = { tm5[1], tm5[5], tm5[9] };
+                      float tc2[3] = { tm5[2], tm5[6], tm5[10] };
+                      if (br0!=0.0f) RotAboutAxis(tax5, AXb, br0);
+                      if (br1!=0.0f) RotAboutAxis(tax5, AYb, br1);
+                      if (br2!=0.0f) RotAboutAxis(tax5, AZb, br2);
+                      RotAboutAxis(tc0, tax5, bang); RotAboutAxis(tc1, tax5, bang); RotAboutAxis(tc2, tax5, bang);
+                      tm5[0]=tc0[0]; tm5[1]=tc1[0]; tm5[2]=tc2[0];
+                      tm5[4]=tc0[1]; tm5[5]=tc1[1]; tm5[6]=tc2[1];
+                      tm5[8]=tc0[2]; tm5[9]=tc1[2]; tm5[10]=tc2[2];
+                  } }
+                tmx5 = *(float *)((char *)obj + 0x10D4);
+                tmy5 = *(float *)((char *)obj + 0x10D8);
+                tmz5 = *(float *)((char *)obj + 0x10DC);
+                if (g_GfxSetPosition) SetPos_Native(tbuf5, tmx5, tmy5, tmz5);
+                { DWORD *tvt5 = *(DWORD **)obj;
+                  if (tvt5 && !IsBadReadPtr(tvt5, 0x60)) {
+                      void (__thiscall *t16b)(DWORD) = (void (__thiscall*)(DWORD))tvt5[0x16];
+                      void (__thiscall *t15b)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt5[0x15];
+                      if (t16b) t16b((DWORD)obj);
+                      if (t15b) t15b((DWORD)obj, tbuf5);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf5);
+                continue;
+            }
+        }
         if (vt != 0x4D58F0 && vt != 0x4D5120 && vt != halfVtbl) continue;
         if (IsBadReadPtr((void *)vt, 0x30)) continue;
         upd = (void (__thiscall *)(void *))((DWORD *)vt)[11];

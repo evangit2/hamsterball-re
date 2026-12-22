@@ -965,6 +965,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1200);
         if (mem) {
             obj = g_BonkCtor(mem, (int)board, x, y, z);
+            /* v1.1.0: S1 euler -> obj tail +0x1140/44/48 (past slot11's
+             * +0x1138/3C state; alloc 0x1200). Pose pump stands tilted
+             * bonks down from native slot11 (world-axis bob). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1140, &x2, 4);
+                memcpy((char *)obj + 0x1144, &y2, 4);
+                memcpy((char *)obj + 0x1148, &z2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Single canonical bonk slot: board+0x540C (native Master
              * create fills it unconditionally at 0x4123C7; Expert's 0x436C
