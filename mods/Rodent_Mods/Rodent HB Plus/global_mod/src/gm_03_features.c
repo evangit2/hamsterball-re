@@ -545,6 +545,58 @@ static void Feature_TipperVisual(void *board, int level) {
          * Fan euler: x/z in obj tail +0x1118/1C, y from drawer [7]
          * (fparam yaw in ctor +0x10E0). Sawblade euler in tail
          * +0x1118/1C/20. Spin angles: fan +0x10E0 yaw, saw +0x10F0 spin. */
+        /* v1.1.0 SAW/SAW2 (Toob path saws, 0x4D5578/0x4D5CA0): blade pose
+         * only — SAWPATH travel stays axis-aligned (documented limit). */
+        if (vt == 0x4D5578 || vt == 0x4D5CA0) {
+            float sr0, sr1, sr2, sang;
+            if (vt == 0x4D5578) {
+                sr0 = *(float *)((char *)obj + 0x1110);
+                sr1 = *(float *)((char *)obj + 0x1114);
+                sr2 = *(float *)((char *)obj + 0x1118);
+                sang = *(float *)((char *)obj + 0x10F0);
+            } else {
+                sr0 = *(float *)((char *)obj + 0x1118);
+                sr1 = *(float *)((char *)obj + 0x111C);
+                sr2 = *(float *)((char *)obj + 0x1120);
+                sang = *(float *)((char *)obj + 0x10F0);
+            }
+            if (sr0!=0.0f || sr1!=0.0f || sr2!=0.0f) {
+                char tbuf7[256]; int tzi7;
+                float tmx7, tmy7, tmz7;
+                for (tzi7 = 0; tzi7 < 256; tzi7++) tbuf7[tzi7] = 0;
+                if (g_TimerInit) g_TimerInit(tbuf7);
+                { float *tm7 = (float *)(tbuf7 + 4);
+                  if (Gm_ComposeBaseMatrix(tm7, sr0, sr1, sr2)) {
+                      float tax7[3] = {0,0,1};
+                      static const float AXs7[3] = {1,0,0};
+                      static const float AYs7[3] = {0,1,0};
+                      static const float AZs7[3] = {0,0,1};
+                      float tc0[3] = { tm7[0], tm7[4], tm7[8] };
+                      float tc1[3] = { tm7[1], tm7[5], tm7[9] };
+                      float tc2[3] = { tm7[2], tm7[6], tm7[10] };
+                      if (sr0!=0.0f) RotAboutAxis(tax7, AXs7, sr0);
+                      if (sr1!=0.0f) RotAboutAxis(tax7, AYs7, sr1);
+                      if (sr2!=0.0f) RotAboutAxis(tax7, AZs7, sr2);
+                      RotAboutAxis(tc0, tax7, sang); RotAboutAxis(tc1, tax7, sang); RotAboutAxis(tc2, tax7, sang);
+                      tm7[0]=tc0[0]; tm7[1]=tc1[0]; tm7[2]=tc2[0];
+                      tm7[4]=tc0[1]; tm7[5]=tc1[1]; tm7[6]=tc2[1];
+                      tm7[8]=tc0[2]; tm7[9]=tc1[2]; tm7[10]=tc2[2];
+                  } }
+                tmx7 = *(float *)((char *)obj + 0x10DC);
+                tmy7 = *(float *)((char *)obj + 0x10E0);
+                tmz7 = *(float *)((char *)obj + 0x10E4);
+                if (g_GfxSetPosition) SetPos_Native(tbuf7, tmx7, tmy7, tmz7);
+                { DWORD *tvt7 = *(DWORD **)obj;
+                  if (tvt7 && !IsBadReadPtr(tvt7, 0x60)) {
+                      void (__thiscall *t16s)(DWORD) = (void (__thiscall*)(DWORD))tvt7[0x16];
+                      void (__thiscall *t15s)(DWORD, void*) = (void (__thiscall*)(DWORD,void*))tvt7[0x15];
+                      if (t16s) t16s((DWORD)obj);
+                      if (t15s) t15s((DWORD)obj, tbuf7);
+                  } }
+                if (g_TimerCleanup) g_TimerCleanup(tbuf7);
+                continue;
+            }
+        }
         if (vt == 0x4D5180 || vt == 0x4D5240) {
             float fr0, fr1, fr2, fang2;
             int fdi2;

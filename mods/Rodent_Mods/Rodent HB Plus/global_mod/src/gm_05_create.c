@@ -1413,6 +1413,15 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1110);
         if (mem) {
             obj = g_SawCtor(mem, (int)board, x, y, z, meshVal, pathObj);
+            /* v1.1.0: S1 euler -> obj tail +0x1110/14/18 (ctor writes
+             * +0x110C flag only there). NOTE: path (SAWPATH) is NOT
+             * rotated — a tilted saw still travels the axis-aligned
+             * path; only the blade pose tilts (pose pump). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1110, &x2, 4);
+                memcpy((char *)obj + 0x1114, &y2, 4);
+                memcpy((char *)obj + 0x1118, &z2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores the saw at board+0x4380 (read by E:BRANCH).
              * Mirror it (preload-gap pattern) — NEVER when the Expert
@@ -1436,6 +1445,14 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         void *mem = g_operatorNew(0x1118);
         if (mem) {
             obj = g_Saw2Ctor(mem, (int)board, x, y, z, meshVal, pathObj);
+            /* v1.1.0: S1 euler -> obj tail +0x1118/1C/20 (Saw2 ctor writes
+             * +0x1110 flag, +0x1114 1.0 — +0x1118 free). Path not rotated
+             * (same limit as SAW). */
+            if (x2!=0.0f || y2!=0.0f || z2!=0.0f) {
+                memcpy((char *)obj + 0x1118, &x2, 4);
+                memcpy((char *)obj + 0x111C, &y2, 4);
+                memcpy((char *)obj + 0x1120, &z2, 4);
+            }
             if (g_AthenaListAppend) g_AthenaListAppend((void*)((char*)board + UNI_OBJ_LIST), (int)obj);
             /* Native stores saw2 at board+0x4384 (read by E:ALERTSAW2).
              * Guarded like SAW: +4384 is the spinner list1 count when armed. */
