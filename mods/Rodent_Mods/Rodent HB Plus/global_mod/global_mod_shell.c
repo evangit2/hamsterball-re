@@ -111,9 +111,6 @@ int Gm_LogKeep(const char *line)
         Gm_StrHas(line, "no matching note") || Gm_StrHas(line, "hash published") ||
         Gm_StrHas(line, "suppressed pre-popup") || Gm_StrHas(line, "SAW%d-BREAK missing"))
         return 1;
-    if (Gm_StrHas(line, "HAMMERQUADS") || Gm_StrHas(line, "HAMMER entry") ||
-        Gm_StrHas(line, "HAMMER stage2") || Gm_StrHas(line, "BONK create"))
-        return 1;
     if (Gm_StrHas(line, "[gm] scene_end") || Gm_StrHas(line, "[gm] level_start") ||
         Gm_StrHas(line, "[touch] BOARD") || Gm_StrHas(line, "[touch] first-seen") ||
         Gm_StrHas(line, "[odd] revived") || Gm_StrHas(line, "[odd] LIMIT") ||
@@ -196,13 +193,9 @@ static LONG CALLBACK Gm_Veh(PEXCEPTION_POINTERS ep)
     DWORD *sp;
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     code = ep->ExceptionRecord->ExceptionCode;
-    /* Benign first-chance noise (debugger / guard-page probes): not a crash.
-     * 0xE06D7363 = MSVC C++ EH (throw/catch in game or runtime init);
-     * first-chance throws are routine and must not latch the primary
-     * slot — a real AV later in the session would be suppressed. */
+    /* Benign first-chance noise (debugger / guard-page probes): not a crash. */
     if (code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP ||
-        code == 0x406D1388 /* MS VC++ thread-name */ ||
-        code == 0xE06D7363 /* MSVC C++ exception (first-chance) */)
+        code == 0x406D1388 /* MS VC++ thread-name */)
         return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedExchange(&g_gmCrashLogged, 1)) return EXCEPTION_CONTINUE_SEARCH;
     ctx = ep->ContextRecord;
