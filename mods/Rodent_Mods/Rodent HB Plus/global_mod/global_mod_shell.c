@@ -1404,32 +1404,27 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
         int board = 0; void *ext = NULL;
         if (gm_touch_ctx(&board, &ext) &&
             (*(unsigned char *)((char *)ext + COLL_FLAG_MACE))) {
-            int count = *(int *)((char *)ext + UNI_MACE_COUNT);
-            int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_MACE_DATA) : NULL;
-            int maceDone = 0;
-            /* Exact first: the tap names the mace (gateless trigger).
-             * Ball-search around it is unchanged. */
-            {
-                int exo = gm_exact_obj(board, ext, 5, 0, 0, 0, 0, 1);
-                if (exo && gm_valid_ptr(exo) && !IsBadReadPtr((void *)exo, 0x10F8) &&
-                    *(int *)(exo + 0x10E8) != 0x42A00000 && *(int *)(exo + 0x10F4) == 0) {
-                    int eball = gm_obj_near_ball(board, exo, 150.0f);
-                    if (eball) {
-                        unsigned *evtbl = *(unsigned **)eball;
-                        if (evtbl && !IsBadReadPtr(evtbl, 0x40)) {
-                            void (__attribute__((thiscall)) *efn)(int *) =
-                                (void (__attribute__((thiscall)) *)(int *))evtbl[8];
-                            if (efn && (int)efn >= 0x401000 && (int)efn < 0x4D0000) {
-                                efn((int *)eball);
-                                { char lbx[80]; int nx = wsprintfA(lbx, "[tower] MACE exact obj=0x%X\r\n", (unsigned)exo); wlog(lbx, nx); maceDone = 1; }
-                            }
-                        }
+            /* v1.1.7 (user #5 verified in vanilla exe): N:MACE handler
+             * 0x40DF0D walks list 0x5000, matches item+0x10D4 == *collPair
+             * (sceneObj), gates +0x10E8 != 0x42A00000 && +0x10F4 == 0,
+             * then calls ball->vtable[8] on the REPORTED ball directly
+             * (0x40DF62: mov ecx,[esp+0x14] = *ball arg; call [eax+0x20]).
+             * No ball search, no proximity. Same here: exact mace +
+             * reported ball, membership-checked by gm_report_ball. */
+            int lb = gm_report_ball(board, (int)a);
+            int exo = gm_exact_obj(board, ext, 5, 0, 0, 0, 0, 1);
+            if (exo && lb && gm_valid_ptr(exo) && !IsBadReadPtr((void *)exo, 0x10F8) &&
+                *(int *)(exo + 0x10E8) != 0x42A00000 && *(int *)(exo + 0x10F4) == 0) {
+                unsigned *evtbl = *(unsigned **)lb;
+                if (evtbl && !IsBadReadPtr(evtbl, 0x40)) {
+                    void (__attribute__((thiscall)) *efn)(int *) =
+                        (void (__attribute__((thiscall)) *)(int *))evtbl[8];
+                    if (efn && (int)efn >= 0x401000 && (int)efn < 0x4D0000) {
+                        efn((int *)lb);
+                        { char lbx[80]; int nx = wsprintfA(lbx, "[tower] MACE exact obj=0x%X\r\n", (unsigned)exo); wlog(lbx, nx); }
                     }
                 }
             }
-            /* v1.1.5 trust-the-game: exact only (was: first mace with a
-             * ball within 150u). The 150u ball-search around the EXACT
-             * mace above is unchanged — it finds the ball, not the mace. */
         }
     }
     /* ── Rewired touch set, batch 2 (same blocks as gm_06, fed by reports).
