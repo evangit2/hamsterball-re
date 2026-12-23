@@ -1307,15 +1307,18 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
         int board = 0; void *ext = NULL;
         if (gm_touch_ctx(&board, &ext) &&
             (*(unsigned char *)((char *)ext + COLL_FLAG_OPENSESAME))) {
+            /* v1.1.6 (user #1): open ONLY the trapdoor touched (family 8
+             * = TRAPDOOR create type). Was: first drawbridge in list
+             * (shell) / every drawbridge (gm_06) — neither was the
+             * touched object. Unresolved = no open (next touch retries). */
             if (g_TrapdoorOpen) {
-                int count = *(int *)((char *)ext + UNI_DRAWBRIDGE_COUNT);
-                int item = 0;
-                if (count >= 1) {
-                    int *data = *(int **)((char *)ext + UNI_DRAWBRIDGE_DATA);
-                    if (data && !IsBadReadPtr(data, 4)) item = data[0];
+                int exo = gm_exact_obj(board, ext, 8, 0, 0, 0, 0, 1);
+                if (exo && gm_valid_ptr(exo) && !IsBadReadPtr((void *)exo, 0x1100)) {
+                    g_TrapdoorOpen(exo);
+                    { char lb[96]; int n2 = wsprintfA(lb, "[tower] OPENSESAME obj=0x%X\r\n", (unsigned)exo); wlog(lb, n2); }
+                } else if (gm_throttle(32)) {
+                    { char lb[64]; int n2 = wsprintfA(lb, "[tower] OPENSESAME miss (no exact trapdoor)\r\n"); wlog(lb, n2); }
                 }
-                if (g_TrapdoorOpen) g_TrapdoorOpen(item);
-                { char lb[64]; int n2 = wsprintfA(lb, "[tower] OPENSESAME\r\n"); wlog(lb, n2); }
             }
         }
     }

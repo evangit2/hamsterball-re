@@ -656,16 +656,23 @@ emb_done: ;
 
     /* ── Tower: E:OPENSESAME ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_OPENSESAME)) && my_stricmp(name, "E:OPENSESAME") == 0) {
+        /* v1.1.6 (user #1): open ONLY the trapdoor touched (identity via
+         * sceneObj/meshObj/+0x47C, family 8). Was: every drawbridge. */
         if (g_TrapdoorOpen) {
-            int count = *(int *)((char *)ext + UNI_DRAWBRIDGE_COUNT);
-            int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_DRAWBRIDGE_DATA) : NULL;
-            if (data && !IsBadReadPtr(data, count * 4)) {
-                int di;
-                for (di = 0; di < count; di++) {
-                    int item = data[di];
-                    if (!item || IsBadReadPtr((void *)item, 0x10E0)) continue;
-                    if (g_TrapdoorOpen) g_TrapdoorOpen(item);
+            int exo6 = -1, di6;
+            if (sceneObj) { di6 = Gm_ExactDrawerIndex(ext, 8, (int)sceneObj); if (di6 >= 0) exo6 = di6; }
+            if (exo6 < 0 && meshObj) { di6 = Gm_ExactDrawerIndex(ext, 8, (int)meshObj); if (di6 >= 0) exo6 = di6; }
+            if (exo6 < 0 && meshObj && !IsBadReadPtr((void *)meshObj, 0x480)) { di6 = Gm_ExactDrawerIndex(ext, 8, *(int *)((char *)meshObj + 0x47C)); if (di6 >= 0) exo6 = di6; }
+            if (exo6 >= 0) {
+                int superb = 0;
+                if (exo6 == 0) {
+                    DWORD *t0b = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                    superb = (int)t0b[8 * 4];
+                } else {
+                    void *sl6 = Gm_DynSlotPtr(ext, 8, exo6);
+                    if (sl6 && !IsBadReadPtr(sl6, 64)) superb = ((int *)sl6)[2];
                 }
+                if (superb && !IsBadReadPtr((void *)superb, 0x1100)) g_TrapdoorOpen(superb);
             }
         }
     }

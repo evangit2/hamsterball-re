@@ -148,21 +148,16 @@ static void Feature_BridgeAnimation(void *board, int level) {
                         cd[0] = *(float *)((char *)cb + 0x164) - *pivotX;
                         cd[1] = *(float *)((char *)cb + 0x168) - *pivotY;
                         cd[2] = *(float *)((char *)cb + 0x16C) - *pivotZ;
-                        /* FIX v13.8: the native clear (Ball_Update 0x4061B5)
-                         * runs inside the ball's own update; a mark can
-                         * outlive its touch whenever that update is skipped
-                         * (our rise runs as a feature, not inside the ball
-                         * update) — a stale-marked ball 200+ units away gets
-                         * swung in a huge arc (fling/teleport, then killplane
-                         * respawn). Gate on the ForEachBall radius (500,
-                         * 0x4CF3D8): too far to be on the deck means don't
-                         * carry, and clear the stale mark so one touch
-                         * doesn't doom every future rise. */
-                        { float d2 = cd[0]*cd[0] + cd[1]*cd[1] + cd[2]*cd[2];
-                          if (d2 > 250000.0f) {
-                            *(BYTE *)((char *)cb + 0x778) = 0;
-                            continue;
-                          } }
+                        /* v1.1.6: 500u leash REMOVED (user direction).
+                         * Native carry has no distance gate at all — a
+                         * marked ball rotates about the pivot at any
+                         * radius. The v13.8 fling that motivated the gate
+                         * came from the mark outliving its touch when
+                         * Ball_Update's zero was skipped; with the
+                         * mark now bounded by Ball_Update (and the
+                         * touch re-marking only on contact), trust it.
+                         * A genuinely far ball keeps its radius and
+                         * still gets the -0.5deg step — vanilla parity. */
                         /* (BRIDGECARRY per-frame log removed v13.13: file I/O on the
                          * game thread lagged the ride; carry verified working.) */
                         /* v13.9 MANUAL carry (pure C, exact): native ScaleZ output
@@ -2299,12 +2294,11 @@ static void Feature_SwirlZones(void *board, int level) {
                  * handler (shell N:WATERWHEEL) stashes the exact drawer
                  * idx in ball+0x77A (BALL_WHEEL_IDX_OFS). Ball_Update's
                  * per-frame zero kills it with the mark, so nothing to
-                 * clean up here. While that wheel is in the 500u gate,
-                 * carry about IT (no nearest-center flip between
-                 * overlapping wheels); unresolved (-1) => no carry
-                 * (v1.1.4: nearest-center fallback removed). Replaces
-                 * the v1.1.2 board-global ext singleton, which two
-                 * balls fought over. */
+                 * clean up here. Carry about THAT wheel at any radius
+                 * (v1.1.6: 500u leash removed — a far ball keeps its
+                 * radius and still gets the step, vanilla parity);
+                 * unresolved (-1) => no carry (v1.1.4). Replaces the
+                 * v1.1.2 board-global ext singleton. */
                 if (hasW) {
                     int stickW = *(signed char *)((char *)carr + BALL_WHEEL_IDX_OFS);
                     if (stickW >= 0 && stickW < Gm_DrawerCount(ext, 1)) {
@@ -2326,11 +2320,11 @@ static void Feature_SwirlZones(void *board, int level) {
                         }
                         { float sdx = bx - scx, sdy = by - scy, sdz = bz - scz;
                           sd2 = sdx*sdx + sdy*sdy + sdz*sdz; }
-                        if (sd2 <= 250000.0f) {
-                            nwx = scx; nwy = scy; nwz = scz;
-                            nwr0 = ser0; nwr1 = ser1; nwr2 = ser2;
-                            nwd = sd2; wfound = 1;
-                        }
+                        /* v1.1.6: no 500u leash — accept the exact wheel
+                         * at any radius (vanilla carry has no gate). */
+                        nwx = scx; nwy = scy; nwz = scz;
+                        nwr0 = ser0; nwr1 = ser1; nwr2 = ser2;
+                        nwd = sd2; wfound = 1;
                     }
                 }
                 wheel_carry_apply: ;
@@ -2340,7 +2334,7 @@ static void Feature_SwirlZones(void *board, int level) {
                  * the wheel's own axle (R_base * local Y) via Rodrigues —
                  * reduces to the constants above at identity. */
                 if (hasW) {
-                    if (!wfound || nwd > 250000.0f) { *(char *)(carr + 0x778) = 0; }
+                    if (!wfound) { *(char *)(carr + 0x778) = 0; }
                     else if (nwr0==0.0f && nwr1==0.0f && nwr2==0.0f) {
                         float ry = by - nwy, rz = bz - nwz;
                         *(float *)(carr + BALL_POS_Y_OFS) = nwy + 0.9999619f * ry + 0.0087265f * rz;
@@ -2377,7 +2371,8 @@ static void Feature_SwirlZones(void *board, int level) {
                  * Angle follows App+0x23C like the visual: 0.5 normal,
                  * 0.25 practice (native 0x41DDD0/DA). */
                 /* v1.1.3 per-ball exact-swirl identity (ball+0x77B);
-                 * see wheel note above. v1.1.4: idx -1 => no carry. */
+                 * see wheel note above. v1.1.4: idx -1 => no carry.
+                 * v1.1.6: no 500u leash (vanilla has no gate). */
                 if (hasS && !inTar) {
                     int stickS = *(signed char *)((char *)carr + BALL_SWIRL_IDX_OFS);
                     if (stickS >= 0 && stickS < Gm_DrawerCount(ext, 2)) {
@@ -2399,16 +2394,15 @@ static void Feature_SwirlZones(void *board, int level) {
                         }
                         { float sdx2 = bx - scx2, sdy2 = by - scy2, sdz2 = bz - scz2;
                           sd22 = sdx2*sdx2 + sdy2*sdy2 + sdz2*sdz2; }
-                        if (sd22 <= 250000.0f) {
-                            nsx = scx2; nsy = scy2; nsz = scz2;
-                            nsr0 = ser02; nsr1 = ser12; nsr2 = ser22;
-                            nsd = sd22; sfound = 1;
-                        }
+                        /* v1.1.6: accept at any radius (no leash). */
+                        nsx = scx2; nsy = scy2; nsz = scz2;
+                        nsr0 = ser02; nsr1 = ser12; nsr2 = ser22;
+                        nsd = sd22; sfound = 1;
                     }
                 }
                 swirl_carry_apply: ;
                 if (hasS && !inTar) {
-                    if (!sfound || nsd > 250000.0f) { *(char *)(carr + 0x779) = 0; }
+                    if (!sfound) { *(char *)(carr + 0x779) = 0; }
                     else {
                         float st, ct;
                         *(int *)(carr + 0x78C) = 5;
