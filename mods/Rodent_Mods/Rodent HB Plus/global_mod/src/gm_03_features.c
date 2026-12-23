@@ -1622,7 +1622,10 @@ void Feature_TurretPose(void *board)
     trx = *(float *)((char *)ext + UNI_TURRET_ROT_X);
     try_ = *(float *)((char *)ext + UNI_TURRET_ROT_Y);
     trz = *(float *)((char *)ext + UNI_TURRET_ROT_Z);
-    if (trx==0.0f && try_==0.0f && trz==0.0f) return; /* identity: baked pose */
+    /* v1.1.8: NO singleton bail — a flat drawer-0 must not suppress a
+     * later tilted turret's manual draw (per-drawer identity skip below
+     * already handles baked poses). Pre-1.1.8 this returned whenever
+     * the drawer-0 mirror was identity, freezing tilted drawer turrets. */
     if (*(BYTE*)((char*)board+0x874)) return;
     { /* Per-instance manual draws: singleton (idx0 table) + drawers.
        * Drawer slots carry pos/euler; singleton pos comes from its

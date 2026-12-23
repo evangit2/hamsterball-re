@@ -1226,78 +1226,34 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
         if (board) {
             void *ext = GetBoardExt((void *)board);
             if (ext && (*(unsigned char *)((char *)ext + COLL_FLAG_CATAPULTBOTTOM))) {
-                int count = *(int *)((char *)ext + UNI_CATAPULT_COUNT);
-                int *data = (count >= 1 && count < 64) ? *(int **)((char *)ext + UNI_CATAPULT_DATA) : NULL;
-                if (data && !IsBadReadPtr(data, count * 4)) {
-                    /* Live balls (loader ball may be a shadow — resolve). */
-                    int bcnt = 0, *bitems = NULL;
-                    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
-                        bcnt = *(int *)(board + 0x29D4 + 4);
-                        if (bcnt >= 1 && bcnt < 64)
-                            bitems = *(int **)(board + 0x29D4 + 0x40C);
-                    }
-                    if (bitems && !IsBadReadPtr(bitems, bcnt * 4)) {
-                        int ci, fired = 0;
-                        for (ci = 0; ci < count; ci++) {
-                            int item = data[ci];
-                            float cx, cy, cz;
-                            int bi, best = 0;
-                            float bestD2 = 3600.0f;
-                            if (!item || IsBadReadPtr((void *)item, 0x1108)) continue;
-                            if (IsBadReadPtr((void *)(item + 0x10D8), 12)) continue;
-                            cx = *(float *)(item + 0x10D8);
-                            cy = *(float *)(item + 0x10DC);
-                            cz = *(float *)(item + 0x10E0);
-                            for (bi = 0; bi < bcnt; bi++) {
-                                int bl = bitems[bi];
-                                if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
-                                {
-                                    float dx = *(float *)(bl + 0x164) - cx;
-                                    float dy = *(float *)(bl + 0x168) - cy;
-                                    float dz = *(float *)(bl + 0x16C) - cz;
-                                    float d2 = dx * dx + dz * dz;
-                                    if (dy > -80.0f && dy < 20.0f && d2 < bestD2) {
-                                        bestD2 = d2; best = bl;
-                                    }
-                                }
-                            }
-                            if (!best && count == 1) {
-                                /* Single catapult: whoever is live is the rider. */
-                                int bl = bitems[0];
-                                if (gm_valid_ptr(bl) && !IsBadReadPtr((void *)bl, 0x810)) best = bl;
-                            }
-                            /* First fire wins (ORIG fired only the
-                             * scene-matched catapult). */
-                            if (best && !fired && *(int *)(best + 0x808) < 1) {
-                                *(int *)(best + 0x808) = 1000;
-                                *(int **)(item + 0x10EC) = best;
-                                if (g_CatapultLaunch) g_CatapultLaunch((void *)item);
-                                fired = 1;
-                                {
-                                    int pw = CatapultGetPower((void *)item);
-                                    if (pw > 0) *(int *)(item + 0x10F4) = 50 * pw / 100;
-                                }
-                                {
-                                    int app = 0;
-                                    if (!IsBadReadPtr((void *)0x005341E0, 4)) {
-                                        app = *(int *)0x005341E0;
-                                        if (!gm_valid_ptr(app)) app = 0;
-                                    }
-                                    if (g_SoundPlayChannel && app) {
-                                        int ch = 0;
-                                        if (!IsBadReadPtr((void *)(app + 0x464), 4))
-                                            ch = *(int *)(app + 0x464);
-                                        if (ch) g_SoundPlayChannel(ch, 1.0f);
-                                    }
-                                }
-                                {
-                                    char lb[64];
-                                    int n2 = wsprintfA(lb, "[cat] ARMED by report\r\n");
-                                    wlog(lb, n2);
-                                }
-                            }
-                        }
-                    }
+                /* v1.1.8 (user: fix what you can): vanilla-verified in all
+                 * three dispatchers (Tower 0x40DCD0, Master 0x412CF5,
+                 * Impossible 0x41459D): gate ball+0x808<1, set =1000,
+                 * walk catapult list, match item+0x10D4 == *collPair
+                 * (sceneObj) EXACTLY, store reported ball at +0x10EC,
+                 * Launch, sound. No ball search, no proximity pick.
+                 * Was: first catapult with a ball within 60u window
+                 * (or sole catapult + any live ball) — wrong-launch on
+                 * close pairs. Now: exact catapult (family 4 host pair)
+                 * + reported ball (membership-checked). */
+                int lb = gm_report_ball(board, (int)a);
+                int exo = gm_exact_obj(board, ext, 4, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+                static int catMiss = 0;
+                if (exo && lb && gm_valid_ptr(exo) && !IsBadReadPtr((void *)exo, 0x1100) &&
+                    *(int *)((char *)exo + 0x10D4) && *(int *)((char *)lb + 0x808) < 1) {
+                    *(int *)((char *)lb + 0x808) = 1000;
+                    *(int **)((char *)exo + 0x10EC) = (int *)lb;
+                    if (g_CatapultLaunch) g_CatapultLaunch((void *)exo);
+                    { int pw = CatapultGetPower((void *)exo); if (pw > 0) *(int *)((char *)exo + 0x10F4) = 50 * pw / 100; }
+                    { int app2 = gm_app_raw();
+                      if (g_SoundPlayChannel && app2 && !IsBadReadPtr((void *)(app2 + 0x464), 4)) {
+                          int ch = *(int *)(app2 + 0x464);
+                          if (ch) g_SoundPlayChannel(ch, 1.0f);
+                      } }
+                    { char lb2b[80]; int n2 = wsprintfA(lb2b, "[cat] ARMED exact obj=0x%X\r\n", (unsigned)exo); wlog(lb2b, n2); }
+                } else if (gm_throttle(32)) {
+                    catMiss++;
+                    { char lb2b[96]; int n2 = wsprintfA(lb2b, "[cat] BOTTOM miss exo=0x%X lb=0x%X (#%d)\r\n", (unsigned)exo, (unsigned)lb, catMiss); wlog(lb2b, n2); }
                 }
             }
         }
