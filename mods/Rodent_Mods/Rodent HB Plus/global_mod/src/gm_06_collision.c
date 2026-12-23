@@ -1040,18 +1040,23 @@ emb_done: ;
 
     /* ── Expert: E:BELL ── */
     if ((*(BYTE*)((char*)ext + COLL_FLAG_BELL)) && my_strnicmp(name, "E:BELL", 6) == 0) {
-        if (g_BellActivate && *(int *)((char *)ext + UNI_BELL_OBJ)) g_BellActivate(*(int *)((char *)ext + UNI_BELL_OBJ));
-        /* Global Mod: extra bells (drawers #1+, own objs). */
-        { int nbl = Gm_DrawerCount(ext, 12);
-          if (nbl > 1 && g_BellActivate) {
-              int bi6;
-              for (bi6 = 1; bi6 < nbl && bi6 < 64; bi6++) {
-                  void *sl = Gm_DynSlotPtr(ext, 12, bi6);
-                  if (!sl) continue;
-                  { int bo = (int)((DWORD *)sl)[2];
-                    if (bo && !IsBadReadPtr((void *)bo, 4)) g_BellActivate(bo); }
+        /* v1.1.5 trust-the-game: ring the TOUCHED bell only (was:
+         * singleton + every drawer). sceneObj/meshObj name it. */
+        { int belo6 = -1, di6;
+          if (sceneObj) { di6 = Gm_ExactDrawerIndex(ext, 12, (int)sceneObj); if (di6 >= 0) belo6 = di6; }
+          if (belo6 < 0 && meshObj) { di6 = Gm_ExactDrawerIndex(ext, 12, (int)meshObj); if (di6 >= 0) belo6 = di6; }
+          if (belo6 >= 0 && g_BellActivate) {
+              int bo6 = 0;
+              if (belo6 == 0) {
+                  DWORD *t0b = (DWORD *)((char *)ext + GM_DYN_IDX0_BASE);
+                  bo6 = (int)t0b[12 * 4];
+              } else {
+                  void *sl6 = Gm_DynSlotPtr(ext, 12, belo6);
+                  if (sl6 && !IsBadReadPtr(sl6, 64)) bo6 = ((int *)sl6)[2];
               }
-          } }
+              if (bo6 && !IsBadReadPtr((void *)bo6, 4)) g_BellActivate((void *)bo6);
+          }
+        }
         if (app) {
             int gameMode = *(int *)(app + 0x220);
             int pidxB = ball[6];

@@ -1642,6 +1642,9 @@ void Feature_TurretPose(void *board)
               px = ((float *)t0)[10 * 4 + 1];
               py = ((float *)t0)[10 * 4 + 2];
               pz = ((float *)t0)[10 * 4 + 3];
+              /* v1.1.5: idx0 euler = what create mirrored (trx.. = the
+               * drawer-0 gate mirrors; if a second tilted turret ran
+               * first, census gate keeps the mirror = first turret). */
               e0 = trx; e1 = try_; e2 = trz;
           } else {
               void *slot = Gm_DynSlotPtr(ext, 10, idx);

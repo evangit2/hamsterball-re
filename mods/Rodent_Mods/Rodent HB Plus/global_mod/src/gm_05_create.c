@@ -965,7 +965,11 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
                  * Render pose is reposed per-frame by Feature_TurretPose
                  * (native draw has no turret-block pose; stand object is
                  * static after create — verified slot11 = ret 0). */
-                if (ext) {
+                /* v1.1.5: singleton mirror drawer-0-only (type-10 census
+                 * gate, same as WATERWHEEL/WINDMILL class). Second tilted
+                 * turret keeps its tilt in its drawer; unposed first-
+                 * frame draws of later turrets fall back to baked pose. */
+                if (ext && !(Gm_DynCounts(ext) && Gm_DynCounts(ext)[10] > 0)) {
                     *(float *)((char *)ext + UNI_TURRET_ROT_X) = x2;
                     *(float *)((char *)ext + UNI_TURRET_ROT_Y) = y2;
                     *(float *)((char *)ext + UNI_TURRET_ROT_Z) = z2;
