@@ -1512,6 +1512,15 @@ static int IsS1CollisionEnabled(void *board, const char *eventName);
 #define REND_GLASS_TRANSP2  0xA89C
 #define REND_GLASS_FLAG1    0xA8A0  /* byte */
 #define REND_GLASS_FLAG2    0xA8A1  /* byte */
+/* Per-pane presence (1 iff a SMASHER1/2 S1 was seen at create or in the
+ * file scan). Render gates on this, not COLL_FLAG_GLASS: a level can carry
+ * N:GLASS/N:TENBONUS tags (glass collision) with no SMASHER S1s, and the
+ * pane draws unconditional on stock glass (0x417C00 path) would then render
+ * zeros at the world origin. ext is HEAP_ZERO_MEMORY per board, so 0 =
+ * absent. Writes: gm_05 SMASHER1/2 create, gm_07 FillGlassSmasherDat.
+ * 0xA8A2/0xA8A3 are free (FLAG2 ends at 0xA8A2, next define starts 0xA8A4). */
+#define REND_GLASS_HAVE1    0xA8A2  /* byte: SMASHER1 present */
+#define REND_GLASS_HAVE2    0xA8A3  /* byte: SMASHER2 present */
 /* v1.1.0: smasher S1 euler mirrors (render composes Rbase in the
  * 0x417C00 replica when nonzero). Inside collision-names range
  * (0xA8D4+0x1000) — see note: names are capped at 128 slots; glass
@@ -1803,40 +1812,20 @@ static int GetCurrentLevel(void *board) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Content identity — which stock level FILE is loaded, NEVER which slot.
- * A file-swapped level (Tower in Warm-Up's slot, custom in any slot) carries
- * its own identity. Board CLASS (GetCurrentLevel, vtable) answers memory
- * layout; this answers file content. Stored per-board at UNI_CONTENT_FILE
- * (set here from the resolved path) + global for ctor-time (pre-ext) use.
+ * Content identity — REMOVED (user directive): the mod must NOT recognize
+ * stock races. Every level, stock or custom, is ContentId 0 ("custom") and
+ * takes the universal path. Recognizing stock files re-enabled native-
+ * profile forks (e.g. Master catapult +0x1100 via the stock scanner) that
+ * made identical S1s fling differently by filename. ContentIdFromPath is
+ * kept as a stub returning 0 so all stamps/log sites stay valid; UI folder
+ * lookup (gm_12) keys off the slot instead (Ui_SlotFolder(slot)).
  * ═══════════════════════════════════════════════════════════════════════════ */
-int g_loadingContentId = 0; /* set per load in UniversalConstructor */
+int g_loadingContentId = 0; /* always 0: every level is custom */
 int g_lastAppParam = 0; /* app captured in UniversalBoardCtorLogic (board+0x878 is 0 on native-ctor boards) */
 
 static int ContentIdFromPath(const char *path) {
-    /* basename, lowercase, no extension → stock race number */
-    static const char *names[16] = { "", "level1", "levelcascade", "level2",
-        "level3", "level4", "levelup", "leveldark", "level5", "level6",
-        "level8", "level7", "levelglass", "level9", "level10", "levelimpossible" };
-    static const char *folders[16] = { "", "warm-up", "beginner", "intermediate",
-        "dizzy", "tower", "up", "neon", "expert", "odd",
-        "toob", "wobbly", "glass", "sky", "master", "impossible" };
-    char base[64];
-    int n = 0, i;
-    const char *p;
-    if (!path || !*path) return 0;
-    p = path;
-    { const char *s = path; while (*s) { if (*s == '\\' || *s == '/') p = s + 1; s++; } }
-    while (*p && *p != '.' && n < 63) {
-        char c = *p++;
-        if (c >= 'A' && c <= 'Z') c += 32;
-        base[n++] = c;
-    }
-    base[n] = '\0';
-    for (i = 1; i <= 15; i++)
-        if (my_stricmp(base, names[i]) == 0) return i;
-    for (i = 1; i <= 15; i++)
-        if (my_stricmp(base, folders[i]) == 0) return i;
-    return 0;
+    (void)path;
+    return 0; /* no stock recognition: all levels are custom */
 }
 
 static int ContentFileId(void *ext) {
@@ -2016,38 +2005,38 @@ static int RaceFileExists(const char *base) {
     return 0;
 }
 
+/* Foldered resolution (user rule): a bare name under levels\ ALWAYS means
+ * levels\<Name>\<Name>. Flat spellings are never a primary target;
+ * Gm_FallbackVanilla owns the flat vanilla path. Explicit multi-component
+ * paths (levels\Pack\File, custom\file) pass through unchanged. */
 static void ResolveRacePath(char *out, const char *in) {
-    // in is normalized like "levels\\LoopyRace" or "levels\\Pack\\File" or "custom\\file"
-    // If in is "levels\\<Name>" with no further slash, try "levels\\<Name>\\<Name>" first.
     const char *prefix = "levels\\";
     int preLen = 7;
-    if (my_strnicmp(in, prefix, preLen)==0) {
-        const char *rest = in + preLen;
+    const char *rest = 0;
+    char sep = '\\';
+    if (my_strnicmp(in, prefix, preLen)==0) { rest = in + preLen; sep = '\\'; }
+    else if (my_strnicmp(in, "levels/", 7)==0) { rest = in + 7; sep = '/'; }
+    if (rest && rest[0]) {
         int hasSep2=0; for (int i=0;rest[i];i++) if (rest[i]=='\\' || rest[i]=='/') hasSep2=1;
-        if (!hasSep2 && rest[0]) {
+        if (!hasSep2) {
             char doubled[MAX_PATH];
-            my_strncpy(doubled, in, MAX_PATH);
-            strncat(doubled, "\\", MAX_PATH-strlen(doubled)-1);
-            strncat(doubled, rest, MAX_PATH-strlen(doubled)-1);
-            if (RaceFileExists(doubled)) { my_strncpy(out, doubled, MAX_PATH); return; }
-        }
-    } else if (my_strnicmp(in, "levels/", 7)==0) {
-        const char *rest = in + 7;
-        int hasSep2=0; for (int i=0;rest[i];i++) if (rest[i]=='\\' || rest[i]=='/') hasSep2=1;
-        if (!hasSep2 && rest[0]) {
-            char doubled[MAX_PATH];
-            my_strncpy(doubled, in, MAX_PATH);
-            strncat(doubled, "/", MAX_PATH-strlen(doubled)-1);
-            strncat(doubled, rest, MAX_PATH-strlen(doubled)-1);
-            if (RaceFileExists(doubled)) { my_strncpy(out, doubled, MAX_PATH); return; }
+            int dl;
+            my_strncpy(doubled, in, MAX_PATH); doubled[MAX_PATH-1] = '\0';
+            dl = (int)strlen(doubled);
+            if (dl + 1 + (int)strlen(rest) < MAX_PATH) {
+                doubled[dl] = sep; doubled[dl+1] = '\0';
+                strncat(doubled, rest, MAX_PATH-strlen(doubled)-1);
+            }
+            my_strncpy(out, doubled, MAX_PATH);
+            return;
         }
     }
-    // No doubling or doubled file not found -> use in as-is
     my_strncpy(out, in, MAX_PATH);
 }
 
-/* Vanilla fallback: if the resolved race path does not exist on disk,
- * fall back to that race's vanilla meshPath. Returns 1 if swapped. */
+/* Vanilla fallback (the ONLY flat path): if the foldered race path does
+ * not exist on disk, fall back to that slot's flat vanilla meshPath.
+ * Returns 1 if swapped. */
 static int Gm_FallbackVanilla(int raceIndex, char *resolved) {
     extern void Gm_LogSkip(const char *line);
     const char *van;
