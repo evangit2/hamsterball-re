@@ -6,6 +6,29 @@ build is the live one. Source chapters live in `src/` (single TU,
 included by `global_mod_shell.c`); HB+-only adaptations are marked
 `GM_HBPLUS` / `HB+`.
 
+## Builds: public (v1.0.0) vs experimental (v1.1.x)
+
+Two lines of this mod exist side by side. Do not mix them up.
+
+| | Public — v1.0.0 | Experimental — v1.1.x |
+|---|---|---|
+| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.1.0 banner string; tags up to v1.1.8) |
+| Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.1.0` |
+| Audience | players / shipped installs | development / testing |
+| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8) |
+
+Rules:
+
+- Fixes that must reach players land on **both** lines (port the commit;
+  keep each line's version number — public stays v1.0.0).
+- New features land on **experimental first**; promote to public only by
+  explicit port. Never merge experimental wholesale into public.
+- Shared so far (both lines): no stock recognition
+  (`ContentIdFromPath` always 0 — every level is custom/universal) and
+  foldered resolution (bare names always mean `Levels\<Name>\<Name>`;
+  flat paths only via vanilla fallback; bus overrides resolve exactly
+  like RaceFiles entries).
+
 ## Policy (2026-12-07)
 - `g_gmFeaturesOn = 1`: all feature flags set, update/create/render
   behaviors awake.
