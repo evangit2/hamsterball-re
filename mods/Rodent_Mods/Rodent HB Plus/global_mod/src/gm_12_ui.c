@@ -427,24 +427,14 @@ void Ui_RefreshAll(void) {
         else {
             if (!rp || !*rp) { g_uiValid[slot] = 0; continue; }
             ResolveRacePath(resolved, rp);
+            Gm_FallbackVanilla(slot, resolved);
         }
         Ui_DirFromPath(resolved, dir);
         for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
         if (!Ui_LoadFile(dir, &u)) {
-            /* v39.69: flat RaceFiles (levels\level4) -> dir is levels\, but
-             * per-folder UI lives in Levels\<SlotFolder>\. Retry there
-             * (best-effort both casings) before declaring the slot unloaded. */
-            const char *sf = Ui_SlotFolder(ovrRes[0] ? ContentIdFromPath(ovrRes) : slot);
-            if (!sf || !sf[0]) sf = Ui_SlotFolder(slot);
-            int loaded = 0;
-            if (sf && sf[0]) {
-                char dir2[MAX_PATH];
-                wsprintfA(dir2, "Levels\\%s\\", sf);
-                loaded = Ui_LoadFile(dir2, &u);
-                if (!loaded) { wsprintfA(dir2, "levels\\%s\\", sf); loaded = Ui_LoadFile(dir2, &u); }
-                if (loaded) my_strncpy(dir, dir2, MAX_PATH);
-            }
-            if (!loaded) { g_uiValid[slot] = 0; g_hasUIText[slot] = 0; continue; }
+            /* Foldered rule: UI lives next to the resolved level file only.
+             * Missing -> slot unloaded (vanilla UI). No folder guessing. */
+            g_uiValid[slot] = 0; g_hasUIText[slot] = 0; continue;
         }
         g_uiCache[slot] = u; g_uiValid[slot] = 1;
         if (u.hasCam) { char lg[200]; wsprintfA(lg, "UiRefresh slot %d camMilli=%d parsed\r\n", slot, (int)(u.cam*10000.0f)); Gm_LogSkip(lg); }
@@ -790,43 +780,14 @@ static int Ui_SlotDir(int slot, char *dirOut) {
       if (!resolved[0]) {
           if (!rp || !*rp) { char lg[200]; wsprintfA(lg, "UiSlotDir slot %d: NO RaceFiles entry\r\n", slot); Gm_LogSkip(lg); return 0; }
           ResolveRacePath(resolved, rp);
+          Gm_FallbackVanilla(slot, resolved);
       }
     }
     Ui_DirFromPath(resolved, dirOut);
     { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d rp='%s' resolved='%s' dir='%s'\r\n", slot, rp, resolved, dirOut); Gm_LogSkip(lg); }
     if (!dirOut[0]) return 0;
-    /* If resolved dir is flat levels\ (or bare), prefer slot folder when it
-     * exists (mirrors Gm_TryRaceFolder). Probe with a level-file sentinel:
-     * LevelFeatures.txt is the per-folder marker; fall back to dir itself. */
-    {
-        const char *sf = Ui_SlotFolder(slot);
-        { int cid2 = ContentIdFromPath(resolved);
-          /* resolved here is the EFFECTIVE path; when it differs from the
-           * slot RaceFiles path its folder is the content folder. The
-           * flat-probe below only fires for flat dirs, where cid2 names
-           * the content race -- prefer it over the slot folder. */
-          const char *cf = Ui_SlotFolder(cid2);
-          if (cf && cf[0]) sf = cf; }
-        if (sf && sf[0]) {
-            char probe[MAX_PATH];
-            int L = strlen(dirOut);
-            int flat = (L <= 8); /* "levels\" / "Levels\" / "" */
-            if (flat) {
-                char dir2[MAX_PATH];
-                wsprintfA(dir2, "Levels\\%s\\", sf);
-                my_strncpy(probe, dir2, MAX_PATH);
-                { int Lp = strlen(probe); const char *fn = "LevelFeatures.txt"; int j;
-                  for (j = 0; fn[j] && Lp + 1 < MAX_PATH; j++, Lp++) probe[Lp] = fn[j]; probe[Lp] = 0; }
-                if (Ui_FileExists(probe)) { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, fallback hit '%s'\r\n", slot, dir2); Gm_LogSkip(lg); my_strncpy(dirOut, dir2, MAX_PATH); return 1; }
-                wsprintfA(dir2, "levels\\%s\\", sf);
-                my_strncpy(probe, dir2, MAX_PATH);
-                { int Lp = strlen(probe); const char *fn = "LevelFeatures.txt"; int j;
-                  for (j = 0; fn[j] && Lp + 1 < MAX_PATH; j++, Lp++) probe[Lp] = fn[j]; probe[Lp] = 0; }
-                if (Ui_FileExists(probe)) { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, fallback hit '%s'\r\n", slot, dir2); Gm_LogSkip(lg); my_strncpy(dirOut, dir2, MAX_PATH); return 1; }
-                { char lg[500]; wsprintfA(lg, "UiSlotDir slot %d: flat dir, slot-folder fallback MISS (sf='%s')\r\n", slot, sf); Gm_LogSkip(lg); }
-            }
-        }
-    }
+    /* Foldered rule: resolved dir IS the level folder (flat only after
+     * vanilla fallback). No slot/content folder guessing. */
     return 1;
 }
 
@@ -948,25 +909,8 @@ void Ui_ApplyRace(void *board, int raceIndex) {
                     for (int k2 = 0; k2 < (int)sizeof(UiData); k2++) ((char*)&effUi)[k2] = 0;
                     if (Ui_LoadFile(dir0, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
                 }
-                { int cid = ContentIdFromPath(effPath);
-                  /* v39.91: slot-keyed cache no longer trusted for content
-                   * (menus are permuted too). Parse content folder file
-                   * directly; cid cache only as last resort when the
-                   * slot cache holds THIS content (no remap elsewhere). */
-                  if (cid >= 1 && cid <= 15 && cid != raceIndex) {
-                      const char *cf = Ui_SlotFolder(cid);
-                      if (cf && cf[0]) {
-                          char dirC[MAX_PATH];
-                          wsprintfA(dirC, "Levels\\%s\\", cf);
-                          for (int k3 = 0; k3 < (int)sizeof(UiData); k3++) ((char*)&effUi)[k3] = 0;
-                          if (Ui_LoadFile(dirC, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
-                          wsprintfA(dirC, "levels\\%s\\", cf);
-                          for (int k3 = 0; k3 < (int)sizeof(UiData); k3++) ((char*)&effUi)[k3] = 0;
-                          if (Ui_LoadFile(dirC, &effUi)) { u = &effUi; uiSlot = 0; goto ui_apply; }
-                      }
-                  }
-                  if (cid >= 1 && cid <= 15 && cid != raceIndex && g_uiValid[cid]) {
-                      u = &g_uiCache[cid]; uiSlot = cid; goto ui_apply; } }
+                /* Foldered rule: effective file's folder already tried above;
+                   miss -> slot cache (vanilla UI). No content-folder guess. */
             }
         }
     }
