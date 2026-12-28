@@ -2124,6 +2124,11 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         return;
     }
 
+    /* v1.3.0 level mods: custom S1 create-refs. A loaded level DLL
+     * may claim any name global_mod doesn't own (builtins returned
+     * above). First claim wins; out-params already set by the DLL. */
+    if (GmLevel_Create(board, ext, name, s1data, out1, out2)) return;
+
     /* Unknown object — no-op, but label it (entry log at fn top already
      * printed the full name; this marks the fallthrough as a deliberate
      * skip so future S1 additions are diagnosable, not silent). */

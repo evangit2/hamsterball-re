@@ -72,6 +72,21 @@ void Ui_EnsureFresh(void);
 void Ui_SetRaceColors(float *banner, int hasB, float *name, int hasN);
 void Ui_ClearRaceColors(void);
 void Ui_SetHudText(float *rgb, int has);
+/* v1.3.0 level-mod relay fwd decls (defined in gm_12_ui.c, called
+ * from the shell callbacks + gm_05 create fallthrough). */
+void GmLevel_Scan(const char *levelDir);
+void GmLevel_RelayEvent(void *ball, const char *name, void *board);
+void GmLevel_RelayBall(void *ball);
+void GmLevel_RelayGameUpdate(void);
+void GmLevel_RelayRender(void *a, float *b);
+void GmLevel_RelayButtonToggle(const char *id, int state);
+void GmLevel_RelaySliderChange(const char *id, float value);
+void GmLevel_RelayCycleChange(const char *id, const char *val);
+void GmLevel_RelayTextRender(void);
+void GmLevel_RelayBallBump(void *a, void *b);
+void GmLevel_RelayLevelStart(void);
+void GmLevel_RelaySceneEnd(void);
+int GmLevel_Create(void *board, void *ext, char *name, int *s1data, void *out1, void *out2);
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)

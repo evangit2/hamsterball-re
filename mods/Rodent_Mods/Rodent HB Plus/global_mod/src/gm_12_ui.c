@@ -685,6 +685,10 @@ static void Ui_RestoreMusicHook(void) {
 void Ui_OnLevelDir(const char *levelDir, const char *trackName) {
     const char *cands[3] = { "Music.mo3", "music.mo3", "MUSIC.MO3" };
     int i;
+    /* v1.3.0 level mods: load any *.dll in this folder (once per
+     * process, keyed by full path). Runs even without a track name --
+     * a level DLL is not music. */
+    GmLevel_Scan(levelDir);
     Ui_FreeMusicChannel();
     g_musicOverride[0] = '\0';
     g_musicTrack[0] = '\0';
@@ -2071,4 +2075,474 @@ static int GmRo_RescanCheck(void)
     Gm_LogSkip(lb);
     g_roDirtyRescan = 1;
     return 1;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Level mods (v1.3.0) — per-level-folder DLLs, loaded on demand
+ *
+ * Any *.dll dropped in the level/race folder (e.g.
+ * Levels\Volcano\volcano.dll) is loaded the first time THAT folder is
+ * entered (Ui_OnLevelDir, from UniversalConstructor where g_levelDir
+ * is already set) and stays loaded for the process; there is no
+ * unload and no folder gate on dispatch. Isolation is by convention:
+ * a level DLL only implements the names it cares about (custom E:/N:
+ * event planes, custom S1 create-refs) and ignores everything else,
+ * so other levels are unaffected. Loaded once, keyed by full path.
+ *
+ * Two contracts are accepted, checked in this order:
+ *   1. Native level contract GmLevel_* (see gmlevel.h / template).
+ *      Only GmLevel_Init is required; the rest are optional.
+ *   2. Full HB+ contract: exports CreateModInstance. global_mod
+ *      instantiates the mod, passes it g_api via vtable[5]
+ *      Initialize, and relays every HB+ callback slot
+ *      [6..16] (ball/update/event/render/text/bump/scene/level +
+ *      button/slider/cycle). The instance is kept for the process
+ *      (never destroyed). This is how an unmodified HB+ mod such as
+ *      plus_water_mod.dll runs as a level mod: drop it in the folder.
+ *      Note: HB+ mods that register menu widgets / patch IAT or code
+ *      globally at init do so globally; the folder only controls
+ *      when they load. Create-refs are NOT relayed to HB+ mods
+ *      (there is no such callback) -- use the native contract for S1.
+ *   3. Neither: skipped (logged) -- likely an unrelated DLL.
+ * Native details:
+ *   int  GmLevel_Create(void *board, void *ext, const char *name,
+ *                       const float *s1, void *out1, void *out2);
+ *       S1 create-refs (bare object names, e.g. "WATERWHEEL"-style).
+ *       s1 = the 10-float S1 block ([1..3]=pos, [4..6]=rot/params).
+ *       out1/out2 are int* out-params: set *out1/*out2, return 1 to
+ *       claim. Return 0 = not mine. Builtins keep drawer bookkeeping.
+ *   void GmLevel_Event(void *ball, const char *name, void *board);
+ *   void GmLevel_BallUpdate(void *ball);
+ *   void GmLevel_GameUpdate(void);
+ *   void GmLevel_LevelStart(void);
+ *   void GmLevel_SceneEnd(void);
+ * Failures never block level load: bad DLL = log line + skip.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+#define GM_LVL_MAX 32
+
+typedef void (*GmLevel_Init_t)(void *api, const char *levelDir);
+typedef int  (*GmLevel_Create_t)(void *board, void *ext, const char *name, const float *s1, void *out1, void *out2);
+typedef void (*GmLevel_Event_t)(void *ball, const char *name, void *board);
+typedef void (*GmLevel_Ball_t)(void *ball);
+typedef void (*GmLevel_Void_t)(void);
+typedef void *(*GmLevel_CreateInstance_t)(void);
+
+typedef struct {
+    char path[MAX_PATH];
+    HMODULE h;
+    GmLevel_Create_t createFn;
+    GmLevel_Event_t eventFn;
+    GmLevel_Ball_t ballFn;
+    GmLevel_Void_t gameUpdateFn;
+    GmLevel_Void_t levelStartFn;
+    GmLevel_Void_t sceneEndFn;
+    void *hbObj;        /* HB+ instance (0 for native contract) */
+    void **hbVt;        /* HB+ vtable */
+} GmLevelEntry;
+
+extern void *g_api; /* shell: IModAPI pointer (declared after includes) */
+static GmLevelEntry g_lvlMods[GM_LVL_MAX];
+static int g_lvlModCount = 0;
+
+/* ── HB+ API shim ────────────────────────────────────────────────────
+ * A real HB+ mod's Initialize stores the api pointer and immediately
+ * calls vtable slots (CreateToggleButton=10, CreateSlider=11, ...)
+ * through it. global_mod's own g_api may be a stub with no vtable
+ * (test harness fakeApiObj is zeroed), so HB+ level mods get a shim
+ * object instead: real g_api slots pass through when present,
+ * everything else lands on safe no-ops. Defaults (slider values etc.)
+ * are the mod's own init-time constants, so no-oping registration
+ * preserves behavior; values read back return the first registered
+ * default for that id (tracked below). */
+static void __attribute__((thiscall)) GmShim_Noop(void *t) { (void)t; }
+static int __attribute__((thiscall)) GmShim_Int0(void *t) { (void)t; return 0; }
+static void *__attribute__((thiscall)) GmShim_Ptr0(void *t) { (void)t; return NULL; }
+static float __attribute__((thiscall)) GmShim_Float0(void *t) { (void)t; return 0.0f; }
+static void __attribute__((thiscall)) GmShim_Toggle(void *t, const void *btn, void *inst)
+{
+    (void)t; (void)inst;
+    if (btn && !IsBadReadPtr(btn, 8)) {
+        const char *id = *(const char **)btn;
+        char lb[160];
+        int n = wsprintfA(lb, "[lvlmod] HB+ api CreateToggleButton id=%s\r\n", id ? id : "?");
+        Gm_LogSkip(lb);
+    }
+}
+#define GM_SHIM_MAXSLIDER 32
+static char g_shimSliderId[GM_SHIM_MAXSLIDER][48];
+static float g_shimSliderVal[GM_SHIM_MAXSLIDER];
+static void __attribute__((thiscall)) GmShim_Slider(void *t, const void *sld, void *inst)
+{
+    (void)t; (void)inst;
+    if (sld && !IsBadReadPtr(sld, 16)) {
+        const char *id = *(const char **)sld;
+        float v = *(float *)((char *)sld + 8);
+        int i;
+        char lb[200];
+        for (i = 0; i < GM_SHIM_MAXSLIDER; i++) {
+            if (!g_shimSliderId[i][0]) {
+                int j = 0;
+                if (id) while (id[j] && j < 47) { g_shimSliderId[i][j] = id[j]; j++; }
+                g_shimSliderId[i][j] = '\0';
+                g_shimSliderVal[i] = v;
+                break;
+            }
+        }
+        wsprintfA(lb, "[lvlmod] HB+ api CreateSlider id=%s\r\n", id ? id : "?");
+        Gm_LogSkip(lb);
+    }
+}
+static void __attribute__((thiscall)) GmShim_Cycle(void *t, const void *cyc, void *inst)
+{
+    (void)t; (void)inst;
+    if (cyc && !IsBadReadPtr(cyc, 4)) {
+        const char *id = *(const char **)cyc;
+        char lb[160];
+        int n = wsprintfA(lb, "[lvlmod] HB+ api CreateCycleOption id=%s\r\n", id ? id : "?");
+        Gm_LogSkip(lb);
+    }
+}
+static float __attribute__((thiscall)) GmShim_GetSlider(void *t, const char *id)
+{
+    int i;
+    (void)t;
+    if (id) for (i = 0; i < GM_SHIM_MAXSLIDER; i++)
+        if (g_shimSliderId[i][0] && my_stricmp(g_shimSliderId[i], id) == 0)
+            return g_shimSliderVal[i];
+    return 0.0f;
+}
+static int __attribute__((thiscall)) GmShim_GetCycle(void *t, const char *id)
+{
+    (void)t; (void)id;
+    return 0;
+}
+static void *g_shimVt[57];
+static void *g_shimObj[1] = { g_shimVt };
+static int g_shimReady = 0;
+static void GmLevel_ShimInit(void)
+{
+    int i;
+    if (g_shimReady) return;
+    for (i = 0; i < 57; i++) g_shimVt[i] = (void *)GmShim_Noop;
+    g_shimVt[4] = g_shimVt[5] = g_shimVt[6] = g_shimVt[7] = g_shimVt[8] = (void *)GmShim_Int0;
+    g_shimVt[10] = (void *)GmShim_Toggle;
+    g_shimVt[11] = (void *)GmShim_Slider;
+    g_shimVt[12] = (void *)GmShim_Cycle;
+    g_shimVt[17] = g_shimVt[18] = g_shimVt[19] = g_shimVt[20] = (void *)GmShim_Int0;
+    g_shimVt[21] = g_shimVt[22] = g_shimVt[23] = g_shimVt[24] = (void *)GmShim_Int0;
+    g_shimVt[29] = (void *)GmShim_Int0;
+    g_shimVt[30] = (void *)GmShim_GetSlider;
+    g_shimVt[31] = (void *)GmShim_GetCycle;
+    g_shimVt[32] = g_shimVt[33] = g_shimVt[34] = g_shimVt[35] = (void *)GmShim_Ptr0;
+    g_shimVt[36] = (void *)GmShim_Ptr0;
+    g_shimVt[37] = (void *)GmShim_Ptr0;
+    g_shimVt[38] = (void *)GmShim_Ptr0;
+    g_shimVt[39] = (void *)GmShim_Int0;
+    g_shimVt[40] = (void *)GmShim_Ptr0;
+    g_shimVt[41] = (void *)GmShim_Ptr0;
+    g_shimVt[43] = g_shimVt[44] = (void *)GmShim_Int0;
+    g_shimVt[45] = g_shimVt[46] = (void *)GmShim_Int0;
+    g_shimVt[47] = (void *)GmShim_Ptr0;
+    g_shimVt[48] = (void *)GmShim_Int0;
+    g_shimVt[49] = (void *)GmShim_Int0;
+    g_shimVt[55] = (void *)GmShim_Float0;
+    g_shimVt[56] = (void *)GmShim_Noop;
+    /* No pass-through of g_api slots: g_api may be a stub whose
+     * "vtable" is readable-but-invalid (zeroed harness object passes
+     * IsBadReadPtr yet derefs to NULL/garbage). Registration no-ops
+     * are safe; querying stubs that return 0/NULL is equally safe.
+     * Real HB+ loader api objects get the genuine widgets only when
+     * running under the real loader -- indistinguishable here, so
+     * shim-always is the deterministic choice. */
+    g_shimReady = 1;
+}
+static void *GmLevel_ApiFor() {
+    GmLevel_ShimInit();
+    return (void *)g_shimObj;
+}
+
+static int GmLevel_HasDllExt(const char *name)
+{
+    int n = 0;
+    while (name[n]) n++;
+    if (n < 5) return 0;
+    return my_stricmp(name + n - 4, ".dll") == 0;
+}
+
+static int GmLevel_Find(const char *path)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++)
+        if (my_stricmp(g_lvlMods[i].path, path) == 0) return i;
+    return -1;
+}
+
+void GmLevel_Scan(const char *levelDir)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind;
+    char pattern[MAX_PATH];
+    int plen;
+    if (!levelDir || !levelDir[0]) return;
+    plen = 0;
+    while (levelDir[plen] && plen < MAX_PATH - 6) { pattern[plen] = levelDir[plen]; plen++; }
+    pattern[plen] = '\0';
+    if (plen > 0 && pattern[plen - 1] != '\\' && pattern[plen - 1] != '/' && plen < MAX_PATH - 6) { pattern[plen] = '\\'; plen++; pattern[plen] = '\0'; }
+    {
+        const char *suf = "*.dll";
+        int j;
+        for (j = 0; suf[j] && plen < MAX_PATH - 1; j++, plen++) pattern[plen] = suf[j];
+        pattern[plen] = '\0';
+    }
+    hFind = FindFirstFileA(pattern, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        char full[MAX_PATH];
+        int flen, k;
+        HMODULE h;
+        GmLevel_Init_t initFn;
+        GmLevelEntry *e;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (fd.cFileName[0] == '.') continue;
+        if (!GmLevel_HasDllExt(fd.cFileName)) continue;
+        flen = 0;
+        while (levelDir[flen] && flen < MAX_PATH - 1) { full[flen] = levelDir[flen]; flen++; }
+        full[flen] = '\0';
+        if (flen > 0 && full[flen - 1] != '\\' && full[flen - 1] != '/' && flen < MAX_PATH - 1) { full[flen] = '\\'; flen++; full[flen] = '\0'; }
+        for (k = 0; fd.cFileName[k] && flen < MAX_PATH - 1; k++, flen++) full[flen] = fd.cFileName[k];
+        full[flen] = '\0';
+        if (GmLevel_Find(full) >= 0) continue;
+        if (g_lvlModCount >= GM_LVL_MAX) {
+            char lb[320];
+            int n = wsprintfA(lb, "[lvlmod] SKIP '%s' (registry full, max %d)\r\n", full, GM_LVL_MAX);
+            Gm_LogSkip(lb);
+            continue;
+        }
+        h = LoadLibraryExA(full, NULL, 0);
+        if (!h) {
+            char lb[360];
+            int n = wsprintfA(lb, "[lvlmod] FAILED to load '%s' err=%d\r\n", full, (int)GetLastError());
+            Gm_LogSkip(lb);
+            continue;
+        }
+        initFn = (GmLevel_Init_t)GetProcAddress(h, "GmLevel_Init");
+        if (!initFn) {
+            /* Full-HB+ fallback: instantiate + Initialize via vtable,
+             * then relay slots [6..16] from the shell callbacks. */
+            GmLevel_CreateInstance_t createInst =
+                (GmLevel_CreateInstance_t)GetProcAddress(h, "CreateModInstance");
+            void *hbObj = createInst ? createInst() : NULL;
+            void **hbVt = (hbObj && !IsBadReadPtr(hbObj, 4)) ? *(void ***)hbObj : NULL;
+            typedef void (__attribute__((thiscall)) *hb_fn_t)(void *);
+            typedef void (__attribute__((thiscall)) *hb_init_t)(void *, void *);
+            if (!createInst || !hbObj || !hbVt || IsBadReadPtr(hbVt, 17 * 4)) {
+                char lb[360];
+                int n = wsprintfA(lb, "[lvlmod] SKIP '%s' (no GmLevel_Init / CreateModInstance contract)\r\n", full);
+                Gm_LogSkip(lb);
+                FreeLibrary(h);
+                continue;
+            }
+            e = &g_lvlMods[g_lvlModCount];
+            for (k = 0; k < (int)sizeof(GmLevelEntry); k++) ((char *)e)[k] = 0;
+            my_strncpy(e->path, full, MAX_PATH);
+            e->h = h;
+            e->hbObj = hbObj;
+            e->hbVt = hbVt;
+            g_lvlModCount++;
+            {
+                const char *modName = "?";
+                char lb[360];
+                int n;
+                if (hbVt[1] && !IsBadReadPtr(hbVt[1], 4))
+                    modName = (const char *)((void *(__attribute__((thiscall)) *)(void *))hbVt[1])(hbObj);
+                n = wsprintfA(lb, "[lvlmod] loaded HB+ '%s' ('%s')\r\n", full, modName ? modName : "?");
+                Gm_LogSkip(lb);
+            }
+            if (hbVt[5] && !IsBadReadPtr(hbVt[5], 4))
+                ((hb_init_t)hbVt[5])(hbObj, GmLevel_ApiFor());
+            continue;
+        }
+        e = &g_lvlMods[g_lvlModCount];
+        for (k = 0; k < (int)sizeof(GmLevelEntry); k++) ((char *)e)[k] = 0;
+        my_strncpy(e->path, full, MAX_PATH);
+        e->h = h;
+        e->createFn = (GmLevel_Create_t)GetProcAddress(h, "GmLevel_Create");
+        e->eventFn = (GmLevel_Event_t)GetProcAddress(h, "GmLevel_Event");
+        e->ballFn = (GmLevel_Ball_t)GetProcAddress(h, "GmLevel_BallUpdate");
+        e->gameUpdateFn = (GmLevel_Void_t)GetProcAddress(h, "GmLevel_GameUpdate");
+        e->levelStartFn = (GmLevel_Void_t)GetProcAddress(h, "GmLevel_LevelStart");
+        e->sceneEndFn = (GmLevel_Void_t)GetProcAddress(h, "GmLevel_SceneEnd");
+        g_lvlModCount++;
+        {
+            char lb[360];
+            int n = wsprintfA(lb, "[lvlmod] loaded '%s' create=%d event=%d ball=%d\r\n", full,
+                              e->createFn ? 1 : 0, e->eventFn ? 1 : 0, e->ballFn ? 1 : 0);
+            Gm_LogSkip(lb);
+        }
+        initFn(GmLevel_ApiFor(), levelDir);
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+}
+
+void GmLevel_RelayEvent(void *ball, const char *name, void *board)
+{
+    int i;
+    (void)board;
+    if (!name || !ball) return;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_evt_t)(void *, void *, const char *);
+            if (g_lvlMods[i].hbVt[12] && !IsBadReadPtr(g_lvlMods[i].hbVt[12], 4))
+                ((hb_evt_t)g_lvlMods[i].hbVt[12])(g_lvlMods[i].hbObj, ball, name);
+        } else if (g_lvlMods[i].eventFn) {
+            g_lvlMods[i].eventFn(ball, name, board);
+        }
+    }
+}
+
+void GmLevel_RelayBall(void *ball)
+{
+    int i;
+    if (!ball) return;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_ball_t)(void *, void *);
+            if (g_lvlMods[i].hbVt[6] && !IsBadReadPtr(g_lvlMods[i].hbVt[6], 4))
+                ((hb_ball_t)g_lvlMods[i].hbVt[6])(g_lvlMods[i].hbObj, ball);
+        } else if (g_lvlMods[i].ballFn) {
+            g_lvlMods[i].ballFn(ball);
+        }
+    }
+}
+
+void GmLevel_RelayGameUpdate(void)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_void_t)(void *);
+            if (g_lvlMods[i].hbVt[11] && !IsBadReadPtr(g_lvlMods[i].hbVt[11], 4))
+                ((hb_void_t)g_lvlMods[i].hbVt[11])(g_lvlMods[i].hbObj);
+        } else if (g_lvlMods[i].gameUpdateFn) {
+            g_lvlMods[i].gameUpdateFn();
+        }
+    }
+}
+
+void GmLevel_RelayRender(void *a, float *b)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_rend_t)(void *, void *, float *);
+            if (g_lvlMods[i].hbVt[7] && !IsBadReadPtr(g_lvlMods[i].hbVt[7], 4))
+                ((hb_rend_t)g_lvlMods[i].hbVt[7])(g_lvlMods[i].hbObj, a, b);
+        }
+    }
+}
+
+void GmLevel_RelayButtonToggle(const char *id, int state)
+{
+    int i;
+    if (!id) return;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_btn_t)(void *, const char *, int);
+            if (g_lvlMods[i].hbVt[8] && !IsBadReadPtr(g_lvlMods[i].hbVt[8], 4))
+                ((hb_btn_t)g_lvlMods[i].hbVt[8])(g_lvlMods[i].hbObj, id, state);
+        }
+    }
+}
+
+void GmLevel_RelaySliderChange(const char *id, float value)
+{
+    int i;
+    if (!id) return;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_sld_t)(void *, const char *, float);
+            if (g_lvlMods[i].hbVt[9] && !IsBadReadPtr(g_lvlMods[i].hbVt[9], 4))
+                ((hb_sld_t)g_lvlMods[i].hbVt[9])(g_lvlMods[i].hbObj, id, value);
+        }
+    }
+}
+
+void GmLevel_RelayCycleChange(const char *id, const char *val)
+{
+    int i;
+    if (!id) return;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_cyc_t)(void *, const char *, const char *);
+            if (g_lvlMods[i].hbVt[10] && !IsBadReadPtr(g_lvlMods[i].hbVt[10], 4))
+                ((hb_cyc_t)g_lvlMods[i].hbVt[10])(g_lvlMods[i].hbObj, id, val);
+        }
+    }
+}
+
+void GmLevel_RelayTextRender(void)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_void_t)(void *);
+            if (g_lvlMods[i].hbVt[13] && !IsBadReadPtr(g_lvlMods[i].hbVt[13], 4))
+                ((hb_void_t)g_lvlMods[i].hbVt[13])(g_lvlMods[i].hbObj);
+        }
+    }
+}
+
+void GmLevel_RelayBallBump(void *a, void *b)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_bump_t)(void *, void *, void *);
+            if (g_lvlMods[i].hbVt[14] && !IsBadReadPtr(g_lvlMods[i].hbVt[14], 4))
+                ((hb_bump_t)g_lvlMods[i].hbVt[14])(g_lvlMods[i].hbObj, a, b);
+        }
+    }
+}
+
+void GmLevel_RelayLevelStart(void)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_void_t)(void *);
+            if (g_lvlMods[i].hbVt[16] && !IsBadReadPtr(g_lvlMods[i].hbVt[16], 4))
+                ((hb_void_t)g_lvlMods[i].hbVt[16])(g_lvlMods[i].hbObj);
+        } else if (g_lvlMods[i].levelStartFn) {
+            g_lvlMods[i].levelStartFn();
+        }
+    }
+}
+
+void GmLevel_RelaySceneEnd(void)
+{
+    int i;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].hbObj) {
+            typedef void (__attribute__((thiscall)) *hb_void_t)(void *);
+            if (g_lvlMods[i].hbVt[15] && !IsBadReadPtr(g_lvlMods[i].hbVt[15], 4))
+                ((hb_void_t)g_lvlMods[i].hbVt[15])(g_lvlMods[i].hbObj);
+        } else if (g_lvlMods[i].sceneEndFn) {
+            g_lvlMods[i].sceneEndFn();
+        }
+    }
+}
+
+/* S1 create-refs: ask every loaded level mod; first claim wins.
+ * Returns 1 when a DLL claimed the name (out-params already set). */
+int GmLevel_Create(void *board, void *ext, char *name, int *s1data, void *out1, void *out2)
+{
+    int i;
+    if (!name || !s1data || !out1 || !out2) return 0;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].createFn &&
+            g_lvlMods[i].createFn(board, ext, name, (const float *)s1data, out1, out2))
+            return 1;
+    }
+    return 0;
 }

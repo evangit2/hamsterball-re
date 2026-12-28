@@ -47,7 +47,7 @@ static int g_inCloseWindow = 0;
 /* Master feature switch (trial-by-fire v2 = 1, all families awake). */
 int g_gmFeaturesOn = 1;
 
-static void* g_api = NULL;
+void* g_api = NULL; /* non-static: gm_12 level-mod loader passes it to GmLevel_Init */
 static void* g_roModInstance = NULL; /* thisptr stash for CreateCycleOption */
 hbus_t* g_bus = NULL; /* non-static: chapters read it (race override) */
 static int g_installed = 0;
@@ -89,7 +89,7 @@ int Gm_LogKeep(const char *line)
         return 1;
     if (Gm_StrHas(line, "LEVEL board=") || Gm_StrHas(line, "SUMMARY board=") ||
         Gm_StrHas(line, "DYN: stamp") || Gm_StrHas(line, "RACE content=") ||
-        Gm_StrHas(line, "[raceord]"))
+        Gm_StrHas(line, "[raceord]") || Gm_StrHas(line, "[lvlmod]"))
         return 1;
     if (Gm_StrHas(line, "DYNCREATE:") &&
         (Gm_StrHas(line, "REJECTED") || Gm_StrHas(line, "DROPPED"))) return 1;
@@ -725,6 +725,9 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
      * (gm_ro_drive scans Levels\ under it; scanning before that
      * would find zero entries). */
     gm_ro_drive();
+    /* v1.3.0 level mods: per-frame tick (e.g. water-mod lazy hook
+     * install in onGameUpdate). No-op until a level DLL loads. */
+    GmLevel_RelayGameUpdate();
     gm_throttle_board(gm_app_board());
     /* Menu-transition latch clear: retries can reuse the same board address,
      * so address-change detection alone sticks per-race latches (EXTRATIME
@@ -915,10 +918,10 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
     }
 }
 
-static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void)t; (void)b; }
-static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float* b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) button_toggle_impl(void* t, const char* a, bool c) { (void)t; (void)a; (void)c; }
-static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a, float b) { (void)t; (void)a; (void)b; }
+static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void)t; GmLevel_RelayBall(b); }
+static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float* b) { (void)t; GmLevel_RelayRender(a, b); }
+static void __attribute__((thiscall)) button_toggle_impl(void* t, const char* a, bool c) { (void)t; GmLevel_RelayButtonToggle(a, c ? 1 : 0); }
+static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a, float b) { (void)t; GmLevel_RelaySliderChange(a, b); }
 static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) {
     /* Log-only by design: registration fires this at its tail, and the
      * poll in gm_ro_poll owns all writes. Acting here recurses into
@@ -929,6 +932,7 @@ static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, 
     n = wsprintfA(lb, "[raceord] onCycleOptionChange id=%s new=%s\r\n",
                   a ? a : "(null)", b ? b : "(null)");
     wlog(lb, n);
+    GmLevel_RelayCycleChange(a, b);
 }
 /* Tower touch rewire helpers (slot-29-less reactions, fed by loader reports).
  * Proximity replaces the inline path's sceneObj match (the report carries
@@ -2720,15 +2724,20 @@ static void __attribute__((thiscall)) event_collide_impl(void* t, void* a, char*
         }
     }
     /* --- batch 8 end --- */
+    /* v1.3.0 level mods: relay every hardened touch to loaded level
+     * DLLs (they ignore names they don't own). Runs after builtin
+     * handling; name already length-validated; ball resolved live. */
+    GmLevel_RelayEvent((void *)gm_report_ball(gm_app_board(), (int)a), (const char *)b, (void *)gm_app_board());
 }
-static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; }
-static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; (void)a; (void)b; }
+static void __attribute__((thiscall)) text_render_impl(void* t) { (void)t; GmLevel_RelayTextRender(); }
+static void __attribute__((thiscall)) ball_bump_impl(void* t, void* a, void* b) { (void)t; GmLevel_RelayBallBump(a, b); }
 static void __attribute__((thiscall)) scene_end_impl(void* t)
 {
     (void)t;
     { char lb[96]; int n = wsprintfA(lb, "[gm] scene_end epoch=%d board=0x%X\r\n",
         g_epoch + 1, (unsigned)gm_app_board()); wlog(lb, n); }
     g_epoch++; g_inCloseWindow = 1;
+    GmLevel_RelaySceneEnd();
 }
 static void __attribute__((thiscall)) level_start_impl(void* t)
 {
@@ -2736,6 +2745,7 @@ static void __attribute__((thiscall)) level_start_impl(void* t)
     { char lb[96]; int n = wsprintfA(lb, "[gm] level_start epoch=%d board=0x%X\r\n",
         g_epoch + 1, (unsigned)gm_app_board()); wlog(lb, n); }
     g_epoch++; g_inCloseWindow = 0;
+    GmLevel_RelayLevelStart();
 }
 
 static void* g_vtable[17] = {

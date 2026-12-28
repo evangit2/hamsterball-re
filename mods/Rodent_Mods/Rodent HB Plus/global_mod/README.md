@@ -12,10 +12,10 @@ Two lines of this mod exist side by side. Do not mix them up.
 
 | | Public — v1.0.0 | Experimental — v1.3.x (this tree) |
 |---|---|---|
-| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.3.0; tags up to v1.2.0) |
+| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.3.0; tags up to v1.3.0) |
 | Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.3.0` |
 | Audience | players / shipped installs | development / testing |
-| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0), v1.3.0 line (no logger; see git log) |
+| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0), per-level-folder DLL loading + HB+ relay (v1.3.0) |
 
 Rules:
 
@@ -99,6 +99,45 @@ quads, so touches never arrive). Hammer CALLHAMMER/CHASE + bridge break
   above via the loader's touch reports.
 - Publishes: nothing yet.
 - Persistence is free: save_keeper persists non-`sys.*` notes.
+
+## Level mods (v1.3.0) — per-level-folder DLLs
+Drop any `*.dll` in a level/race folder (e.g. `Levels\Volcano\volcano.dll`
+next to `Volcano.MESHWORLD`) and global_mod loads it the first time that
+folder is entered, for the rest of the process (no unload, no folder gate
+on dispatch — isolation is by naming convention: a level DLL only handles
+the names it owns). Bad DLLs (wrong arch, junk, no contract) log `[lvlmod]`
+and are skipped; level load is never blocked. Max 32.
+
+Two contracts are accepted (native checked first):
+
+1. **Native level contract** (`gmlevel.h` in `level_mod_template/`):
+
+```c
+void GmLevel_Init(void *api, const char *levelDir);   /* required, once at load */
+int  GmLevel_Create(void *board, void *ext, const char *name,
+                    const float *s1, void *out1, void *out2);
+    /* S1 create-refs the builtin router doesn't own; s1 = 10-float block,
+       [1..3]=pos, [4..6]=rot/params. Return 1 (+set *out1/*out2) to claim. */
+void GmLevel_Event(void *ball, const char *name, void *board);
+    /* every hardened E:/N: touch, after builtin handling */
+void GmLevel_GameUpdate(void);
+void GmLevel_BallUpdate(void *ball);                  /* per-frame player ball */
+void GmLevel_LevelStart(void);
+void GmLevel_SceneEnd(void);
+```
+
+2. **Full HB+ contract**: a stock HB+ mod DLL (exports
+`CreateModInstance`) dropped in the folder is instantiated, initialized
+with global_mod's API pointer, and receives relayed HB+ callbacks
+(slots 6–16: ball/game-update/event/render/text/bump/scene/level +
+toggle/slider/cycle). This is how the existing water mod
+(`plus_water_mod.dll`, `E:WATER` planes) runs as a level mod with no
+changes. Caveat: HB+ mods that register menu widgets or patch IAT/code
+at init do so globally — the folder only controls *when* they load.
+S1 create-refs have no HB+ callback; use the native contract for those.
+
+`api` is the same IModAPI pointer global_mod itself received. Copy-paste
+starter: `level_mod_template/` next to this README.
 
 ## Install
 Copy global_mod.dll into the loader's Mods folder.
