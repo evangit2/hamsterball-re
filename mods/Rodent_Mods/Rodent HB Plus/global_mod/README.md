@@ -12,10 +12,10 @@ Two lines of this mod exist side by side. Do not mix them up.
 
 | | Public — v1.0.0 | Experimental — v1.3.x |
 |---|---|---|
-| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.3.0; tags up to v1.2.0) |
+| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.3.0; tags up to v1.3.0) |
 | Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.3.0` |
 | Audience | players / shipped installs | development / testing |
-| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0), v1.3.0 line |
+| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0), per-level-folder DLL loading + HB+ relay (v1.3.0) |
 
 Rules:
 
