@@ -6,16 +6,16 @@ build is the live one. Source chapters live in `src/` (single TU,
 included by `global_mod_shell.c`); HB+-only adaptations are marked
 `GM_HBPLUS` / `HB+`.
 
-## Builds: public (v1.0.0) vs experimental (v1.2.x) — THIS TREE IS EXPERIMENTAL
+## Builds: public (v1.0.0) vs experimental (v1.3.x) — THIS TREE IS EXPERIMENTAL
 
 Two lines of this mod exist side by side. Do not mix them up.
 
-| | Public — v1.0.0 | Experimental — v1.2.x (this tree) |
+| | Public — v1.0.0 | Experimental — v1.3.x (this tree) |
 |---|---|---|
-| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.2.0; tags up to v1.1.8, next v1.2.0) |
-| Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.2.0` |
+| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.3.0; tags up to v1.2.0) |
+| Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.3.0` |
 | Audience | players / shipped installs | development / testing |
-| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0) |
+| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0), v1.3.0 line (no logger; see git log) |
 
 Rules:
 
