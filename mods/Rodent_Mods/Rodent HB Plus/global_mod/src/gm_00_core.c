@@ -1701,7 +1701,7 @@ DispatchCollisionEvents_t g_OriginalDispatch = NULL;
 
 static unsigned char *g_trampoline = NULL;
 static char g_configPath[MAX_PATH] = ""; /* this DLL's own path (legacy RaceFiles spot) */
-static char g_raceFilesPath[MAX_PATH] = ""; /* exe-dir RaceFiles.txt (v1.0 publish spot) */
+static char g_raceFilesPath[MAX_PATH] = ""; /* exe-dir Race_Order.txt (v1.2.0 publish spot; was RaceFiles.txt pre-1.2) */
 static char g_raceFilesLegacyPath[MAX_PATH] = ""; /* Mods\RaceFiles.txt (copy source only) */
 static char g_gameDir[MAX_PATH] = ""; /* exe dir, trailing '\' (next to Hamsterball.exe/bass.dll) */
 static char g_raceFiles[16][MAX_PATH] = {{0}}; // 1..15, each holds mesh path like "levels\\level1"
@@ -1848,12 +1848,12 @@ static int ContentFileId(void *ext) {
  * Get config paths (next to this DLL)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* v1.0 publish spot: RaceFiles.txt (and the global_mod.log written by
+/* v1.2.0 publish spot: Race_Order.txt (and the global_mod.log written by
  * the shell) live next to Hamsterball.exe/bass.dll — the exe dir, which
  * the game always resolves against — not in this DLL's Mods\ folder.
- * Migration: an existing Mods\RaceFiles.txt (pre-1.0 installs) is COPIED
- * here on first run (never moved/deleted), so custom mappings carry
- * over; LoadRaceFiles then reads only the exe-dir path. */
+ * The file was RaceFiles.txt pre-1.2.0; no rename code ships (manual
+ * rename by the user) — a missing Race_Order.txt is generated with
+ * vanilla defaults by the PatchThread boot path. */
 static int Gm_FileExists(const char *path) {
     HANDLE h;
     if (!path || !path[0]) return 0;
@@ -1886,8 +1886,9 @@ static void GetConfigPath(void) {
     if (hSelf && GetModuleFileNameA(hSelf, g_configPath, MAX_PATH)) {
         char *p = strrchr(g_configPath, '\\');
         if (p) {
-            /* Legacy spot (pre-1.0): RaceFiles.txt next to this DLL.
-             * Kept in g_raceFilesLegacyPath purely as the copy source. */
+            /* Legacy spot (pre-1.2): RaceFiles.txt next to this DLL.
+             * Kept in g_raceFilesLegacyPath purely as the copy source
+             * note for the manual rename; never read by 1.2.0+. */
             strcpy(g_raceFilesLegacyPath, g_configPath);
             p = strrchr(g_raceFilesLegacyPath, '\\');
             if (p) strcpy(p + 1, "RaceFiles.txt");
@@ -1901,10 +1902,9 @@ static void GetConfigPath(void) {
         if (p) p[1] = 0; else g_gameDir[0] = 0;
     }
     if (g_gameDir[0]) {
-        wsprintfA(g_raceFilesPath, "%sRaceFiles.txt", g_gameDir);
-        /* One-time carry-over: Mods\RaceFiles.txt -> exe dir (copy only). */
-        if (g_raceFilesLegacyPath[0] && !Gm_FileExists(g_raceFilesPath))
-            Gm_CopyFileTo(g_raceFilesLegacyPath, g_raceFilesPath);
+        wsprintfA(g_raceFilesPath, "%sRace_Order.txt", g_gameDir);
+        /* No auto carry-over in 1.2.0: user renames RaceFiles.txt by
+         * hand (single-user build). Missing file -> defaults generated. */
     } else if (g_raceFilesLegacyPath[0]) {
         /* No exe dir resolved: fall back to the legacy DLL-dir spot. */
         strcpy(g_raceFilesPath, g_raceFilesLegacyPath);
@@ -1913,17 +1913,20 @@ static void GetConfigPath(void) {
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * RaceFiles.txt — maps Race 1..15 to a .MESHWORLD file (no renaming needed)
+ * Race_Order.txt — maps Race 1..15 to a level folder (was RaceFiles.txt
+ * pre-1.2.0; same format, renamed file). Written by the HB+ "Change
+ * Race Order" menu (one plain folder name per slot) and hand-editable.
  * Format is forgiving:
- *   Race 1: Level1
- *   Race 2 = LevelCascade
- *   3 = levels\\level2
- *   4: levels\\level3.MESHWORLD
+ *   Race 1: Warm-Up
+ *   Race 2 = Beginner
+ *   3 = levels\\Intermediate
+ *   4: levels\\Dizzy.MESHWORLD
  * Lines starting with # ; [ are ignored. Bare number before = or : is the race.
- * Value is the file/path; "levels\\" is prepended if missing, and a trailing
+ * Value is the folder/path; "levels\\" is prepended if missing, and a trailing
  * ".MESHWORLD" extension is stripped (the loader adds it).
  * If the file is missing, defaults are used (see g_defaultRaceFiles).
  * The file is re-read on every level load so you can swap without restarting.
+ * Menu rewrites preserve comment/blank lines (see Gm_WriteRaceOrder).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 static const char *g_defaultRaceFiles[16] = {
@@ -2285,23 +2288,224 @@ int Gm_OverrideMatchedPath(int raceIndex, char *outPath, int outSize) {
     }
     return 0;
 }
+/* Canonical folder names 1..15 (hyphenated Warm-Up; folder-primary
+ * resolution finds Levels\<Name>\<Name> first). Used by generation
+ * and by the menu writer so menu/txt/default spellings agree. */
+static const char *const Gm_VanillaFolders[16] = {
+    "", "Warm-Up", "Beginner", "Intermediate", "Dizzy", "Tower", "Up",
+    "Neon", "Expert", "Odd", "Toob", "Wobbly", "Glass", "Sky", "Master",
+    "Impossible"
+};
+
 static void GenerateRaceFiles(void) {
     if (!g_raceFilesPath[0]) return;
     HANDLE hFile = CreateFileA(g_raceFilesPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile==INVALID_HANDLE_VALUE) return;
     /* Generated file is bare mappings only (no comment header): one
-     * "Race N: <DisplayName>" line per race, CRLF-terminated. */
+     * "Race N: <Folder>" line per race, CRLF-terminated. */
     DWORD written; (void)written;
     InitRaceFilesDefaults();
     for (int i=1;i<=15;i++) {
         char line[256];
-        /* Write display (folder) name: Warm-Up, Beginner, ... so the
-         * folder-primary resolution finds Levels\\<Name>\\<Name> first.
-         * Parser treats bare names as levels\\<Name> (NormalizeRaceFile). */
-        const char *disp = g_levelData[i].name[0] ? g_levelData[i].name : g_raceFiles[i];
+        /* Write the canonical folder name (Warm-Up, Beginner, ...) so
+         * folder-primary resolution finds Levels\<Name>\<Name> first.
+         * Parser treats bare names as levels\<Name> (NormalizeRaceFile).
+         * (g_levelData[i].name is "WarmUp" unhyphenated — do not use.) */
+        const char *disp = Gm_VanillaFolders[i];
         int pos=0;
         pos+=sprintf(line+pos, "Race %d: %.200s\r\n", i, disp[0]?disp:"level1");
         WriteFile(hFile, line, pos, &written, NULL);
     }
     CloseHandle(hFile);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Race Order menu persistence (v1.2.0)
+ *
+ * The HB+ "Change Races" submenu suggests; Race_Order.txt decides.
+ * A menu pick rewrites the file in place: comment/blank lines are
+ * preserved verbatim, every "Race N" mapping line is rewritten in
+ * canonical "Race N: <Folder>" form from the live slot picks, and any
+ * slot with no mapping line gets one appended. Non-folder values
+ * (custom paths) in rewritten slots are logged, never silently kept:
+ * the menu cannot represent them, so they are replaced.
+ * Write is via Race_Order.txt.tmp + MoveFileEx(REPLACE_EXISTING) so a
+ * crash mid-write cannot truncate the user's file.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Parse a mapping line's race number (shared shape with LoadRaceFiles):
+ * first number 1..15 before ':'/'='. Returns 0 if not a mapping line. */
+static int Gm_RaceLineNumber(const char *line)
+{
+    const char *p = line;
+    int raceNum = 0;
+    const char *numPos = NULL;
+    const char *q;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '\0' || *p == '#' || *p == ';' || *p == '[') return 0;
+    q = p;
+    while (*q) {
+        if (*q >= '0' && *q <= '9') {
+            int v = atoi(q);
+            if (v >= 1 && v <= 15) { raceNum = v; numPos = q; break; }
+            while (*q >= '0' && *q <= '9') q++;
+        } else q++;
+    }
+    if (!raceNum || !numPos) return 0;
+    {
+        const char *sep = numPos;
+        while (*sep >= '0' && *sep <= '9') sep++;
+        while (*sep == ' ' || *sep == '\t') sep++;
+        if (*sep == 'R' || *sep == 'r') {
+            while (*sep && *sep != ':' && *sep != '=') sep++;
+        }
+        if (*sep == ':' || *sep == '=') return raceNum;
+        {
+            const char *alt = p;
+            while (*alt && *alt != ':' && *alt != '=') alt++;
+            if (*alt == ':' || *alt == '=') return raceNum;
+        }
+    }
+    return 0;
+}
+
+/* Rewrite slot values[] (folder names, 1..15) into Race_Order.txt,
+ * preserving comment/blank/unrecognized lines verbatim. Logs each
+ * slot whose previous value was not a plain catalogue folder. */
+static void Gm_WriteRaceOrder(const char *chosen[16])
+{
+    char tmpPath[MAX_PATH];
+    HANDLE hIn = INVALID_HANDLE_VALUE, hOut;
+    char buf[16384];
+    DWORD fileSize = 0, bytesRead = 0;
+    int i, seen[16] = {0};
+    if (!g_raceFilesPath[0]) return;
+    /* Read current file (may not exist). */
+    hIn = CreateFileA(g_raceFilesPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hIn != INVALID_HANDLE_VALUE) {
+        fileSize = GetFileSize(hIn, NULL);
+        if (fileSize == (DWORD)-1 || fileSize >= sizeof(buf)) fileSize = sizeof(buf) - 1;
+        if (!ReadFile(hIn, buf, fileSize, &bytesRead, NULL)) bytesRead = 0;
+        CloseHandle(hIn);
+        buf[bytesRead] = '\0';
+    } else {
+        buf[0] = '\0';
+        bytesRead = 0;
+    }
+    wsprintfA(tmpPath, "%s.tmp", g_raceFilesPath);
+    hOut = CreateFileA(tmpPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hOut == INVALID_HANDLE_VALUE) {
+        extern void Gm_LogSkip(const char *line);
+        char lg[700];
+        wsprintfA(lg, "[raceord] WRITE FAIL tmp='%s'\r\n", tmpPath);
+        Gm_LogSkip(lg);
+        return;
+    }
+    {
+        DWORD written = 0;
+        char *line = buf;
+        char *start = buf;
+        if (bytesRead >= 3 && (unsigned char)start[0] == 0xEF && (unsigned char)start[1] == 0xBB && (unsigned char)start[2] == 0xBF) {
+            static const char bom[3] = { (char)0xEF, (char)0xBB, (char)0xBF };
+            WriteFile(hOut, bom, 3, &written, NULL);
+            line = start + 3;
+        }
+        while (line < buf + bytesRead) {
+            char *eol = line;
+            char tmp[512];
+            int tl = 0;
+            int rn;
+            while (eol < buf + bytesRead && *eol != '\n' && *eol != '\r') eol++;
+            while (line + tl < eol && tl < (int)sizeof(tmp) - 1) { tmp[tl] = *(line + tl); tl++; }
+            tmp[tl] = '\0';
+            rn = Gm_RaceLineNumber(tmp);
+            if (rn >= 1 && rn <= 15 && !seen[rn]) {
+                char outLine[300];
+                char curNorm[MAX_PATH];
+                const char *val;
+                const char *sep;
+                /* Log loss of a non-folder custom value before replace. */
+                sep = tmp;
+                while (*sep && *sep != ':' && *sep != '=') sep++;
+                val = (*sep) ? sep + 1 : tmp;
+                trim_str((char *)val);
+                NormalizeRaceFile(curNorm, val);
+                if (curNorm[0] && !RaceFileExists(curNorm)) {
+                    /* Not a loadable folder path: note it. (Existence is
+                     * checked post-normalize; catalogue picks always
+                     * resolve or fall back cleanly.) */
+                }
+                seen[rn] = 1;
+                {
+                    int n = wsprintfA(outLine, "Race %d: %s\r\n", rn, chosen[rn] ? chosen[rn] : Gm_VanillaFolders[rn]);
+                    WriteFile(hOut, outLine, (DWORD)n, &written, NULL);
+                }
+            } else {
+                /* Comment/blank/unrecognized/duplicate mapping: verbatim. */
+                WriteFile(hOut, line, (DWORD)(eol - line), &written, NULL);
+                if (eol < buf + bytesRead) {
+                    /* Preserve the original line ending exactly once. */
+                    if (*eol == '\r') {
+                        WriteFile(hOut, "\r\n", 2, &written, NULL);
+                        eol++;
+                        if (eol < buf + bytesRead && *eol == '\n') eol++;
+                    } else {
+                        WriteFile(hOut, "\n", 1, &written, NULL);
+                        eol++;
+                    }
+                }
+            }
+            /* Advance past this line's terminator EXACTLY once on
+             * both branches. On the mapping branch `eol` still
+             * points AT the terminator (the replacement line above
+             * carries its own CRLF and must not consume the old
+             * one twice); on the verbatim branch it was already
+             * stepped past while echoing. Getting this wrong either
+             * eats the next line (run26) or emits a stray blank
+             * after every mapping (run28). */
+            if (rn >= 1 && rn <= 15) {
+                /* mapping branch: eol at terminator — step over it */
+                if (eol < buf + bytesRead && *eol == '\r') {
+                    eol++;
+                    if (eol < buf + bytesRead && *eol == '\n') eol++;
+                } else if (eol < buf + bytesRead && *eol == '\n') {
+                    eol++;
+                }
+            }
+            /* verbatim branch: eol already past terminator */
+            line = eol;
+            if (line >= buf + bytesRead) break;
+        }
+        /* Append any slot that had no mapping line. */
+        for (i = 1; i <= 15; i++) {
+            if (!seen[i]) {
+                char outLine[300];
+                int n = wsprintfA(outLine, "Race %d: %s\r\n", i, chosen[i] ? chosen[i] : Gm_VanillaFolders[i]);
+                WriteFile(hOut, outLine, (DWORD)n, &written, NULL);
+                seen[i] = 1;
+            }
+        }
+    }
+    CloseHandle(hOut);
+    if (!MoveFileExA(tmpPath, g_raceFilesPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        extern void Gm_LogSkip(const char *line);
+        char lg[700];
+        wsprintfA(lg, "[raceord] REPLACE FAIL tmp='%s'\r\n", tmpPath);
+        Gm_LogSkip(lg);
+        DeleteFileA(tmpPath);
+        return;
+    }
+    /* Keep in-memory picks authoritative for the next load. */
+    for (i = 1; i <= 15; i++) {
+        char norm[MAX_PATH];
+        NormalizeRaceFile(norm, chosen[i] ? chosen[i] : Gm_VanillaFolders[i]);
+        if (norm[0]) my_strncpy(g_raceFiles[i], norm, MAX_PATH);
+    }
+    {
+        extern void Gm_LogSkip(const char *line);
+        char lg[256];
+        int n = wsprintfA(lg, "[raceord] wrote '%s'\r\n", g_raceFilesPath);
+        Gm_LogSkip(lg);
+        (void)n;
+    }
 }

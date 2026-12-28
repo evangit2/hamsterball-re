@@ -6,16 +6,16 @@ build is the live one. Source chapters live in `src/` (single TU,
 included by `global_mod_shell.c`); HB+-only adaptations are marked
 `GM_HBPLUS` / `HB+`.
 
-## Builds: public (v1.0.0) vs experimental (v1.1.x) — THIS TREE IS EXPERIMENTAL
+## Builds: public (v1.0.0) vs experimental (v1.2.x) — THIS TREE IS EXPERIMENTAL
 
 Two lines of this mod exist side by side. Do not mix them up.
 
-| | Public — v1.0.0 | Experimental — v1.1.x (this tree) |
+| | Public — v1.0.0 | Experimental — v1.2.x (this tree) |
 |---|---|---|
-| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.1.0 banner string; tags up to v1.1.8) |
-| Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.1.0` |
+| Git | branch `release-1.0`, tag `v1.0.0`, worktree kept permanently (do not delete) | `master` (v1.2.0; tags up to v1.1.8, next v1.2.0) |
+| Banner | `globalmod HB+ v1.0.0` | `globalmod HB+ v1.2.0` |
 | Audience | players / shipped installs | development / testing |
-| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8) |
+| Features | stable set as of v1.0.0 + foldered resolution & no-stock-recognition (see below) | everything public **plus** tilted-object poses (v1.1.0), singleton-mirror fix (v1.1.1), exact wheel/swirl stickiness (v1.1.2–v1.1.3), trust-the-game rider carry (v1.1.4–v1.1.5), OPENSESAME touched-only (v1.1.6), MACE exact (v1.1.7), turret/catapult exact-only (v1.1.8), Change Races menu + `Race_Order.txt` (v1.2.0) |
 
 Rules:
 
@@ -27,7 +27,7 @@ Rules:
   (`ContentIdFromPath` always 0 — every level is custom/universal) and
   foldered resolution (bare names always mean `Levels\<Name>\<Name>`;
   flat paths only via vanilla fallback; bus overrides resolve exactly
-  like RaceFiles entries).
+  like `Race_Order.txt` entries).
 
 ## Policy (2026-12-07)
 - `g_gmFeaturesOn = 1`: all feature flags set, update/create/render
@@ -109,13 +109,18 @@ ties a log to the exact DLL that produced it (the hbtest slots carry a
 stale v1.0.0 build; logs from it are NOT this build).<br>
 Both files publish next to Hamsterball.exe / bass.dll (the exe dir),
 not in Mods\: `global_mod.log` (truncated per launch) and
-`RaceFiles.txt` (auto-generated with defaults on first run; a pre-1.0
-`Mods\RaceFiles.txt` is copied over once, never moved or deleted).
+`Race_Order.txt` (v1.2.0+; auto-generated with defaults on first run).
+The file was `RaceFiles.txt` before v1.2.0: rename it by hand — this
+build ships no rename/migration code, and a missing `Race_Order.txt`
+is simply regenerated with vanilla defaults. Hand-editing works
+exactly as before (`Race N: <Folder>` lines, re-read on every load);
+the HB+ "Change Races" submenu (Options → MODDED OPTIONS) only
+suggests picks and rewrites this file in place, preserving comments.
 The level_randomizer handoff is bus-only (no txt): it publishes
 `race.<slot>.content` + `race.<slot>.pathhash` LEVELs and global_mod
 verifies the reconstructed canonical path by hash. Custom/secret picks
 are declined (loud `[raceovr] DECLINED` log) — express them via
-RaceFiles.txt.
+`Race_Order.txt`. Bus overrides beat both the menu and the txt.
 
 ## Build
 ./build.sh (chapters as C in one TU + C shell + nocrt; MinGW 17-entry

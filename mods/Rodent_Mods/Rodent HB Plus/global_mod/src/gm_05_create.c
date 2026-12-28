@@ -2079,6 +2079,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + REND_GLASS_S1_RZ) = z2;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP1) = 0;
         *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
+        *(char *)((char *)ext + REND_GLASS_HAVE1) = 1;
         /* SEPARATED: no board write at create. Ext mirrors are the
          * glass source; gm_04 refills the native pane slots right
          * before the 0x417C00 delegate each frame (native reads them
@@ -2100,6 +2101,7 @@ void __thiscall UniversalCreateDynamicObjectsImpl(void *board, char *name, void 
         *(float *)((char *)ext + REND_GLASS_S2_RZ) = z2;
         *(DWORD *)((char *)ext + REND_GLASS_TRANSP2) = 0xC2B40000; /* -90.0f */
         *(char *)((char *)ext + REND_GLASS_FLAG2) = 0;
+        *(char *)((char *)ext + REND_GLASS_HAVE2) = 1;
         /* SEPARATED: no board write at create (see SMASHER1). */
         if (ext) Gm_CreateSlot(board, ext, 14, x, y, z, x2, y2, z2, obj, name);
         *(int*)out1 = 0; *(int*)out2 = 0;

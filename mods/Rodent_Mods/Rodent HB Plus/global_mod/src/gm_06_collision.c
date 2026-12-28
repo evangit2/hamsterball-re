@@ -190,8 +190,14 @@ static void FireBranchTeleport(void *board, int *ball, const char *branchName, i
     int i;
     for (i = 1; i <= 5; i++) {
         char posKey[64], vecKey[64];
-        sprintf(posKey, "%s-POS%.2d", branchName, i);
-        sprintf(vecKey, "%s-VECTOR%.2d", branchName, i);
+        /* Bounded: branchName comes from the touched S1 name (authorable,
+         * unbounded); gm_sprintf is unbounded, so truncate first.
+         * "BRANCH(B)-VECTOR05" is the longest real key (18 chars). */
+        int blen = branchName ? (int)strlen(branchName) : 0;
+        if (blen > 48) blen = 48;
+        { char bn[49]; int bi; for (bi = 0; bi < blen; bi++) bn[bi] = branchName[bi]; bn[blen] = 0;
+          sprintf(posKey, "%s-POS%.2d", bn, i);
+          sprintf(vecKey, "%s-VECTOR%.2d", bn, i); }
 
         float pos[3] = {0,0,0};
         float vec[3] = {0,0,0};

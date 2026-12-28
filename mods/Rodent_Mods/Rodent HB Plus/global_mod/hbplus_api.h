@@ -25,6 +25,19 @@ struct HBPlusAPI {
         ((fn_t)hbplus_vtable(ptr, 11))(ptr, &slider, modInstance);
     }
 
+    /* Slots 12/13/31 verified live by the race-order spike
+     * (pf_gm_test, Dec 2026): submenu + cycles render, Enter cycles,
+     * onCycleOptionChange fires, GetCycleOptionState tracks. */
+    void CreateCycleOption(const CustomCycleOption& cycle, void* modInstance) {
+        typedef void (__attribute__((thiscall)) *fn_t)(void*, const void*, void*);
+        ((fn_t)hbplus_vtable(ptr, 12))(ptr, &cycle, modInstance);
+    }
+
+    void CreateSubmenu(const CustomSubmenu& submenu) {
+        typedef void (__attribute__((thiscall)) *fn_t)(void*, const void*);
+        ((fn_t)hbplus_vtable(ptr, 13))(ptr, &submenu);
+    }
+
     Ball* GetPlayer() {
         typedef void* (__attribute__((thiscall)) *fn_t)(void*);
         return (Ball*)((fn_t)hbplus_vtable(ptr, 32))(ptr);
@@ -77,6 +90,11 @@ struct HBPlusAPI {
     float GetSliderState(const char* id) {
         typedef float (__attribute__((thiscall)) *fn_t)(void*, const char*);
         return ((fn_t)hbplus_vtable(ptr, 30))(ptr, id);
+    }
+
+    int GetCycleOptionState(const char* id) {
+        typedef int (__attribute__((thiscall)) *fn_t)(void*, const char*);
+        return ((fn_t)hbplus_vtable(ptr, 31))(ptr, id);
     }
 };
 

@@ -1812,3 +1812,263 @@ __attribute__((naked)) static void Hook_MenuName(void) {
         "jmpl *_g_colorFn\n\t"
         ::: "memory");
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Race Order menu (v1.2.0) — "Change Races" submenu
+ *
+ * HB+ widgets, driven from the shell (single TU: this chapter is
+ * included by global_mod_shell.c, so these statics are visible there;
+ * the shell owns the API pointer + registration/polling). This
+ * chapter owns the catalogue + persistence glue:
+ *
+ *   - Scan <exe>\Levels\* once at registration: 15 vanilla folders
+ *     always (Display Name / Name Color from <Folder>\LevelFeatures.txt
+ *     when present, else folder name + white), then extras that contain
+ *     <Folder>\<Folder>.MESHWORLD, sorted A-Z.
+ *   - Per-slot rotation: slot s options start at the entry the txt
+ *     currently picks for s (seeded at registration by
+ *     GmRo_SeedFromTxt), wrapping so the predecessor is last.
+ *     Unmapped/non-folder txt values fall back to slot identity.
+ *   - Menu picks rewrite Race_Order.txt via Gm_WriteRaceOrder
+ *     (comment-preserving, tmp+replace) in gm_00_core.c. The txt is
+ *     the source of truth for loading; bus override still beats it.
+ *   - Loader borrows option strings (spike-verified): entries live
+ *     in this static array and are NEVER rewritten after first
+ *     registration. Rescans append into free slots only.
+ *   - Colours are FIXED white per user decision (re-register colour
+ *     trick proven broken in spike-2: it resets the loader index).
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+#define GM_RO_MAX_ENTRIES 64
+#define GM_RO_MAX_NAME 128
+
+typedef struct {
+    char folder[MAX_PATH];      /* folder name, verbatim case */
+    char display[GM_RO_MAX_NAME]; /* Display Name or folder name */
+    float r, g, b;              /* parsed Name Color (unused: white) */
+    int vanillaIdx;             /* 1..15 or 0 for extra */
+} GmRoEntry;
+
+static GmRoEntry g_roEntries[GM_RO_MAX_ENTRIES];
+static int g_roEntryCount = 0;
+static int g_roRotBase[16];     /* entry idx shown at loader idx 0 */
+static int g_roRotBaseInit = 0;
+static const char* g_roText[16][GM_RO_MAX_ENTRIES];
+static const char* g_roFolder[16][GM_RO_MAX_ENTRIES];
+static char g_roRegisteredFolders[GM_RO_MAX_ENTRIES][MAX_PATH];
+static int g_roRegisteredCount = 0;
+static int g_roDirtyRescan = 0;
+
+static int GmRo_FindEntry(const char* folder)
+{
+    int i;
+    for (i = 0; i < g_roEntryCount; i++)
+        if (my_stricmp(g_roEntries[i].folder, folder) == 0) return i;
+    return -1;
+}
+static int GmRo_VanillaIndex(const char* folder)
+{
+    int i;
+    for (i = 1; i <= 15; i++)
+        if (my_stricmp(folder, Gm_VanillaFolders[i]) == 0) return i;
+    return 0;
+}
+static void GmRo_BuildRotations(void)
+{
+    int s, k, idx;
+    if (!g_roRotBaseInit) {
+        for (s = 1; s <= 15; s++) g_roRotBase[s] = s - 1;
+        g_roRotBaseInit = 1;
+    }
+    for (s = 1; s <= 15; s++) {
+        for (k = 0; k < g_roEntryCount; k++) {
+            idx = (g_roRotBase[s] + k) % g_roEntryCount;
+            g_roText[s][k] = g_roEntries[idx].display;
+            g_roFolder[s][k] = g_roEntries[idx].folder;
+        }
+    }
+}
+/* Fresh heap pointer arrays for the loader (borrowed forever; leaked
+ * on purpose — re-registration each pass needs its own array). */
+static const char** GmRo_LiveArray(int slot, int folderSide)
+{
+    const char** arr = (const char**)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                               sizeof(const char*) * (g_roEntryCount + 1));
+    int k;
+    if (!arr) return folderSide ? g_roFolder[slot] : g_roText[slot];
+    for (k = 0; k < g_roEntryCount; k++)
+        arr[k] = folderSide ? g_roFolder[slot][k] : g_roText[slot][k];
+    arr[g_roEntryCount] = NULL;
+    return arr;
+}
+static void GmRo_SnapshotRegistered(void)
+{
+    int i;
+    g_roRegisteredCount = g_roEntryCount;
+    for (i = 0; i < g_roEntryCount; i++)
+        my_strncpy(g_roRegisteredFolders[i], g_roEntries[i].folder, MAX_PATH);
+    g_roDirtyRescan = 0;
+}
+/* One catalogue scan into `out` (count returned). Never touches the
+ * registered entries. Vanilla always in; extras need <F>\<F>.MESHWORLD. */
+static int GmRo_ScanInto(GmRoEntry* out, int maxEntries)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind;
+    char pattern[MAX_PATH];
+    char extras[GM_RO_MAX_ENTRIES][MAX_PATH];
+    int extraN = 0;
+    int count = 0;
+    int i;
+    if (!g_gameDir[0]) return 0;
+    for (i = 1; i <= 15 && count < maxEntries; i++) {
+        GmRoEntry* e = &out[count];
+        UiData u;
+        char dir[MAX_PATH];
+        int k;
+        my_strncpy(e->folder, Gm_VanillaFolders[i], MAX_PATH);
+        my_strncpy(e->display, Gm_VanillaFolders[i], GM_RO_MAX_NAME);
+        e->r = e->g = e->b = 1.0f;
+        e->vanillaIdx = i;
+        wsprintfA(dir, "%sLevels\\%s\\", g_gameDir, e->folder);
+        for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
+        if (Ui_LoadFile(dir, &u)) {
+            if (u.hasDisplay && u.display[0]) my_strncpy(e->display, u.display, GM_RO_MAX_NAME);
+            if (u.hasNameColor) { e->r = u.nameColor[0]; e->g = u.nameColor[1]; e->b = u.nameColor[2]; }
+        }
+        count++;
+    }
+    wsprintfA(pattern, "%sLevels\\*", g_gameDir);
+    hFind = FindFirstFileA(pattern, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            char mp[MAX_PATH];
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (fd.cFileName[0] == '.') continue;
+            if (GmRo_VanillaIndex(fd.cFileName)) continue;
+            {
+                int dup = 0, q;
+                for (q = 0; q < count; q++)
+                    if (my_stricmp(out[q].folder, fd.cFileName) == 0) { dup = 1; break; }
+                if (dup) continue;
+            }
+            if (extraN >= GM_RO_MAX_ENTRIES - 15) continue;
+            wsprintfA(mp, "%sLevels\\%s\\%s.MESHWORLD", g_gameDir, fd.cFileName, fd.cFileName);
+            if (!Ui_FileExists(mp)) continue;
+            my_strncpy(extras[extraN], fd.cFileName, MAX_PATH);
+            extraN++;
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+    {
+        int a, b;
+        for (a = 0; a < extraN; a++) for (b = a + 1; b < extraN; b++) {
+            if (my_stricmp(extras[b], extras[a]) < 0) {
+                char tmp[MAX_PATH];
+                int k;
+                for (k = 0; k < MAX_PATH; k++) { tmp[k] = extras[a][k]; extras[a][k] = extras[b][k]; extras[b][k] = tmp[k]; }
+            }
+        }
+    }
+    for (i = 0; i < extraN && count < maxEntries; i++) {
+        GmRoEntry* e = &out[count];
+        UiData u;
+        char dir[MAX_PATH];
+        int k;
+        my_strncpy(e->folder, extras[i], MAX_PATH);
+        my_strncpy(e->display, extras[i], GM_RO_MAX_NAME);
+        e->r = e->g = e->b = 1.0f;
+        e->vanillaIdx = 0;
+        wsprintfA(dir, "%sLevels\\%s\\", g_gameDir, e->folder);
+        for (k = 0; k < (int)sizeof(UiData); k++) ((char*)&u)[k] = 0;
+        if (Ui_LoadFile(dir, &u)) {
+            if (u.hasDisplay && u.display[0]) my_strncpy(e->display, u.display, GM_RO_MAX_NAME);
+            if (u.hasNameColor) { e->r = u.nameColor[0]; e->g = u.nameColor[1]; e->b = u.nameColor[2]; }
+        }
+        count++;
+    }
+    return count;
+}
+/* Seed per-slot rotation bases from the current txt picks (g_raceFiles
+ * after LoadRaceFiles): each slot starts at its txt folder when that
+ * folder is in the catalogue, else at slot identity. */
+static void GmRo_SeedFromTxt(void)
+{
+    int s;
+    LoadRaceFiles();
+    for (s = 1; s <= 15; s++) {
+        int base = s - 1;
+        const char* raw = g_raceFiles[s];
+        if (raw && raw[0]) {
+            const char* last = raw;
+            const char* q;
+            char leaf[MAX_PATH];
+            int li = 0;
+            for (q = raw; *q; q++) if (*q == '\\' || *q == '/') last = q + 1;
+            while (last[li] && li < MAX_PATH - 1) { leaf[li] = last[li]; li++; }
+            leaf[li] = '\0';
+            {
+                int fi = GmRo_FindEntry(leaf);
+                if (fi >= 0) base = fi;
+            }
+        }
+        g_roRotBase[s] = base;
+    }
+    g_roRotBaseInit = 1;
+    GmRo_BuildRotations();
+}
+/* Throttled rescan core (called by the shell every ~300 frames):
+ * fresh temp catalogue, SET compare vs snapshot; appends genuinely
+ * new folders into free registered slots, flags dirty for re-register.
+ * Registered strings are never rewritten. Returns 1 if dirty. */
+static GmRoEntry g_roTemp[GM_RO_MAX_ENTRIES];
+static int GmRo_RescanCheck(void)
+{
+    int tcount = GmRo_ScanInto(g_roTemp, GM_RO_MAX_ENTRIES);
+    int i, changed = 0, appended = 0;
+    char lb[700];
+    int n;
+    if (tcount != g_roRegisteredCount) changed = 1;
+    else {
+        for (i = 0; i < tcount && !changed; i++) {
+            int q, found = 0;
+            for (q = 0; q < g_roRegisteredCount; q++)
+                if (my_stricmp(g_roTemp[i].folder, g_roRegisteredFolders[q]) == 0) { found = 1; break; }
+            if (!found) changed = 1;
+        }
+    }
+    if (!changed) return 0;
+    n = wsprintfA(lb, "[raceord] rescan CHANGED temp=%d registered=%d\r\n", tcount, g_roRegisteredCount);
+    Gm_LogSkip(lb);
+    for (i = 0; i < tcount; i++) {
+        int q, found = 0;
+        for (q = 0; q < g_roRegisteredCount; q++)
+            if (my_stricmp(g_roTemp[i].folder, g_roRegisteredFolders[q]) == 0) { found = 1; break; }
+        if (!found) {
+            n = wsprintfA(lb, "[raceord] rescan NEW folder='%s'\r\n", g_roTemp[i].folder);
+            Gm_LogSkip(lb);
+            if (g_roEntryCount < GM_RO_MAX_ENTRIES) {
+                g_roEntries[g_roEntryCount] = g_roTemp[i]; /* struct copy, NEW slot only */
+                g_roEntryCount++;
+                appended++;
+            }
+        }
+    }
+    /* Refresh snapshot with appended folders so next tick is calm. */
+    {
+        int i2, q2;
+        for (i2 = 0; i2 < tcount && g_roRegisteredCount < GM_RO_MAX_ENTRIES; i2++) {
+            int seen = 0;
+            for (q2 = 0; q2 < g_roRegisteredCount; q2++)
+                if (my_stricmp(g_roTemp[i2].folder, g_roRegisteredFolders[q2]) == 0) { seen = 1; break; }
+            if (!seen) {
+                my_strncpy(g_roRegisteredFolders[g_roRegisteredCount], g_roTemp[i2].folder, MAX_PATH);
+                g_roRegisteredCount++;
+            }
+        }
+    }
+    n = wsprintfA(lb, "[raceord] rescan appended=%d entries=%d\r\n", appended, g_roEntryCount);
+    Gm_LogSkip(lb);
+    g_roDirtyRescan = 1;
+    return 1;
+}

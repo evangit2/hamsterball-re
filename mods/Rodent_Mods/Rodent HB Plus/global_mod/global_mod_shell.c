@@ -48,6 +48,7 @@ static int g_inCloseWindow = 0;
 int g_gmFeaturesOn = 1;
 
 static void* g_api = NULL;
+static void* g_roModInstance = NULL; /* thisptr stash for CreateCycleOption */
 hbus_t* g_bus = NULL; /* non-static: chapters read it (race override) */
 static int g_installed = 0;
 
@@ -87,7 +88,8 @@ int Gm_LogKeep(const char *line)
         Gm_StrHas(line, "[mods]")))
         return 1;
     if (Gm_StrHas(line, "LEVEL board=") || Gm_StrHas(line, "SUMMARY board=") ||
-        Gm_StrHas(line, "DYN: stamp") || Gm_StrHas(line, "RACE content="))
+        Gm_StrHas(line, "DYN: stamp") || Gm_StrHas(line, "RACE content=") ||
+        Gm_StrHas(line, "[raceord]"))
         return 1;
     if (Gm_StrHas(line, "DYNCREATE:") &&
         (Gm_StrHas(line, "REJECTED") || Gm_StrHas(line, "DROPPED"))) return 1;
@@ -146,15 +148,46 @@ void Gm_ResolveLogPath(void)
       g_logPath[last + 1 + m] = 0; }
 }
 
+/* FNV-1a (basis 2166136261, prime 16777619) — the same hash the
+ * race-override contract uses; here it fingerprints THIS dll's image
+ * so every log line can be tied to an exact build. */
+static unsigned Gm_ImgHash(void)
+{
+    unsigned h = 2166136261u;
+    HMODULE hm = NULL;
+    const unsigned char *p, *end;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)&Gm_LogWrite, &hm) || !hm) return 0;
+    p = (const unsigned char *)hm;
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || !mbi.RegionSize) return 0;
+    end = p + mbi.RegionSize;
+    while (p < end) { h ^= *p++; h *= 16777619u; }
+    return h;
+}
+static char g_imgHashLine[96] = "";
 /* Ungated append primitive (VEH crash block + kept lines). */
 void Gm_LogWrite(const char *msg, int len)
 {
     HANDLE h;
     if (!msg || len <= 0) return;
+    if (!g_imgHashLine[0]) {
+        char hb[96];
+        int hn = wsprintfA(hb, "[BUS] image fnv1a=0x%08X (global_mod build fingerprint)\r\n",
+                           (unsigned)Gm_ImgHash());
+        if (hn > 0) {
+            int i;
+            for (i = 0; i < hn && i < (int)sizeof(g_imgHashLine) - 1; i++)
+                g_imgHashLine[i] = hb[i];
+            g_imgHashLine[i] = 0;
+        }
+    }
     h = CreateFileA(g_logPath, FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
+        if (g_imgHashLine[0]) { WriteFile(h, g_imgHashLine, (DWORD)strlen(g_imgHashLine), &w, NULL); g_imgHashLine[0] = 0; }
         WriteFile(h, msg, (DWORD)len, &w, NULL);
         CloseHandle(h);
     }
@@ -299,10 +332,21 @@ static LONG CALLBACK Gm_Veh(PEXCEPTION_POINTERS ep)
       if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                              (LPCSTR)eip, &hm) && hm) {
-          MEMORY_BASIC_INFORMATION mbi;
           base = (DWORD)hm;
-          if (VirtualQuery((LPCVOID)base, &mbi, sizeof(mbi)) && mbi.RegionSize)
-              len = (DWORD)mbi.RegionSize;
+          /* SizeOfImage from the PE optional header — the true module
+           * size. VirtualQuery on the base only reports the first
+           * region (0x1000 for a dll header page), which made every
+           * crash look like it faulted in a 4K module. */
+          if (!IsBadReadPtr((void *)base, 0x40)) {
+              DWORD pe = *(DWORD *)(base + 0x3C);
+              if (pe && pe < 0x10000 && !IsBadReadPtr((void *)(base + pe + 0x50), 4))
+                  len = *(DWORD *)(base + pe + 0x50);
+          }
+          if (!len) {
+              MEMORY_BASIC_INFORMATION mbi;
+              if (VirtualQuery((LPCVOID)base, &mbi, sizeof(mbi)) && mbi.RegionSize)
+                  len = (DWORD)mbi.RegionSize;
+          }
       } }
     n += wsprintfA(buf + n, "\r\n**CRASH** code=0x%08X EIP=0x%08X", (unsigned)code, (unsigned)eip);
     if (base) n += wsprintfA(buf + n, " mod=0x%08X off=0x%X", (unsigned)base, (unsigned)(eip - base));
@@ -356,6 +400,7 @@ static const char* __attribute__((thiscall)) get_contributors(void* t) { (void)t
 static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
     *(void**)((char*)thisptr + 4) = modApi;
     g_api = modApi;
+    g_roModInstance = thisptr;
     /* Fresh log per launch: truncate whatever a previous launch left
      * behind, then append from here on. Done once, before any writer
      * runs this session; a reload re-inits and truncates again. */
@@ -369,7 +414,7 @@ static void __attribute__((thiscall)) init_impl(void* thisptr, void* modApi) {
      * writer so a boot crash is still captured; removed in sc_dtor. */
     if (!g_gmVeh) { g_gmVeh = AddVectoredExceptionHandler(1, Gm_Veh); InterlockedExchange(&g_gmCrashLogged, 0); }
     g_bus = hbus_init();
-    { static const char gm_banner[] = "[BUS] log=global_mod.log globalmod HB+ v1.1.0 verbose=0\r\n";
+    { static const char gm_banner[] = "[BUS] log=global_mod.log globalmod HB+ v1.2.0 verbose=0\r\n";
       wlog(gm_banner, (int)sizeof(gm_banner) - 1); }
     {
         char lbuf[96];
@@ -407,55 +452,9 @@ static int g_extimeDone = 0;
  * address; the epoch tells a new race from a stale latch. */
 int g_epoch = 0; /* non-static: chapters epoch-key one-shots (v39.92) */
 
-/* Object<->ball proximity using the object's live position triples (tries
- * both known dynamic-object layouts: +0x10D4 and +0x10E0). The touching
- * ball is on the plate, so a generous window is safe and absorbs pivot-vs-
- * head offsets on swinging objects. Returns the ball or 0. */
-static int gm_obj_near_ball(int board, int obj, float maxR)
-{
-    float ox = 0, oy = 0, oz = 0;
-    int off, bi, bcnt = 0, *bitems = NULL;
-    if (!board || !gm_valid_ptr(obj) || IsBadReadPtr((void *)obj, 0x1108))
-        return 0;
-    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
-        bcnt = *(int *)(board + 0x29D4 + 4);
-        if (bcnt >= 1 && bcnt < 64) {
-            bitems = *(int **)(board + 0x29D4 + 0x40C);
-            if (!bitems || IsBadReadPtr(bitems, bcnt * 4)) { bcnt = 0; bitems = NULL; }
-        } else { bcnt = 0; }
-    }
-    if (!bitems) return 0;
-    for (off = 0; off < 2; off++) {
-        int base = (off == 0) ? 0x10D4 : 0x10E0;
-        float bestD2;
-        int best = 0;
-        if (IsBadReadPtr((void *)(obj + base), 12)) continue;
-        ox = *(float *)(obj + base);
-        oy = *(float *)(obj + base + 4);
-        oz = *(float *)(obj + base + 8);
-        if (ox > 20000.0f || ox < -20000.0f) continue;
-        if (oy > 20000.0f || oy < -20000.0f) continue;
-        if (oz > 20000.0f || oz < -20000.0f) continue;
-        bestD2 = maxR * maxR;
-        for (bi = 0; bi < bcnt; bi++) {
-            int bl = bitems[bi];
-            if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
-            {
-                float dx = *(float *)(bl + 0x164) - ox;
-                float dy = *(float *)(bl + 0x168) - oy;
-                float dz = *(float *)(bl + 0x16C) - oz;
-                float d2 = dx * dx + dz * dz;
-                /* dy window covers stand-on-top (+26 ball radius) with
-                 * margin: plate S1 y is the surface, ball center above. */
-                if (dy > -80.0f && dy < 60.0f && d2 < bestD2) {
-                    bestD2 = d2; best = bl;
-                }
-            }
-        }
-        if (best) return best;
-    }
-    return 0;
-}
+/* gm_obj_near_ball removed (v1.1.9): proximity-guess helper, dead since the
+ * v1.1.7/v1.1.8 trust-the-game refactor (MACE/catapult are exact-only).
+ * Do not resurrect guessed-ball logic; use the reported ball. */
 
 /* Log throttle: first call per board per bit. */
 static int g_thrBoard = 0;
@@ -549,6 +548,165 @@ static const char *g_base_ROTATOR[] = { "ROTATOR" };
 static const char *g_base_GEAR[] = { "GEAR", "BIGGEAR" };
 static const char *g_famS1_15[] = { "NEONPLATFORM", "ROTATOR", "GEAR", "BIGGEAR", "SPEEDCYLINDER", "TIMEBUTTON", "LIFTER", "DFLOOR", "TRODE", "BLOCKDAWG", "FALLOUT" };
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Race Order menu (v1.2.0) — shell driver
+ *
+ * Registration is deferred to first game_update with a live API
+ * vtable (fake-API harness guard, same as speedcyl_sticky/no_cache),
+ * with modInstance=thisptr (cycles dereference it; NULL crashes).
+ * The menu only SUGGESTS: picks rewrite Race_Order.txt (txt decides;
+ * bus override still beats both). Polling GetCycleOptionState drives
+ * writes; the callback only logs (registration fires it at its tail,
+ * so it must never act). Rescan every ~300 frames (~5s), set-compare,
+ * append-only adoption (catalogue in gm_12_ui.c).
+ * ═══════════════════════════════════════════════════════════════════════════ */
+static int g_roRegistered = 0;
+static int g_roRegCount = 0;
+static DWORD g_roFrame = 0;
+static DWORD g_roLastScanFrame = 0;
+static int g_roLastIdx[16];
+static int g_roLastKnown[16];
+
+static int gm_api_vtable_ok(void)
+{
+    void** vt;
+    if (!g_api || IsBadReadPtr(g_api, 4)) return 0;
+    vt = *(void***)g_api;
+    if (!vt || IsBadReadPtr(vt, 40 * sizeof(void*))) return 0;
+    return 1;
+}
+static void* gm_vt(int index)
+{
+    void** vt = *(void***)g_api;
+    return vt[index];
+}
+static void gm_ro_register_slot(int s, const char* why)
+{
+    /* Packed mirrors of HamsterballAPI.h (pack(1)): verify offsets:
+     * Cycle: id0 display4 options8 count12 color16 submenu20 (36B).
+     * Submenu: id0 display4 color8 parent24 (28B). */
+    typedef struct { const char* id; const char* displayText; const char** options;
+                     int optionCount; float r, g, b, a; const char* submenuID; } GmRoCycle;
+    typedef void (__attribute__((thiscall)) *cyc_fn)(void*, const void*, void*);
+    static char idStore[16][32];
+    static char labStore[16][32];
+    GmRoCycle cyc;
+    char lb[512];
+    int n;
+    wsprintfA(idStore[s], "gm.race%d", s);
+    wsprintfA(labStore[s], "Race %d", s); /* loader appends ": " itself (run26 screenshot: "Race 1::") */
+    cyc.id = idStore[s];
+    cyc.displayText = labStore[s];
+    cyc.options = GmRo_LiveArray(s, 0);
+    cyc.optionCount = g_roEntryCount;
+    cyc.r = cyc.g = cyc.b = cyc.a = 1.0f; /* FIXED white (spike-2) */
+    cyc.submenuID = "GM_RACEORDER";
+    ((cyc_fn)gm_vt(12))(g_api, &cyc, g_roModInstance);
+    n = wsprintfA(lb, "[raceord] CreateCycleOption slot=%d id=%s why=%s firstText=%s\r\n",
+                  s, cyc.id, why ? why : "?", cyc.options[0]);
+    wlog(lb, n);
+}
+static void gm_ro_register_all(const char* why)
+{
+    typedef struct { const char* id; const char* displayText; float r, g, b, a; const char* parentID; } GmRoSub;
+    typedef void (__attribute__((thiscall)) *sub_fn)(void*, const void*);
+    GmRoSub sub;
+    char lb[512];
+    int n, s;
+    g_roRegCount++;
+    GmRo_BuildRotations();
+    sub.id = "GM_RACEORDER";
+    sub.displayText = "Change Races";
+    sub.r = sub.g = sub.b = sub.a = 1.0f;
+    sub.parentID = "MAIN";
+    ((sub_fn)gm_vt(13))(g_api, &sub);
+    n = wsprintfA(lb, "[raceord] CreateSubmenu pass=%d why=%s\r\n", g_roRegCount, why ? why : "?");
+    wlog(lb, n);
+    for (s = 1; s <= 15; s++) gm_ro_register_slot(s, why);
+    GmRo_SnapshotRegistered();
+    g_roRegistered = 1;
+}
+static void gm_ro_poll(void)
+{
+    typedef int (__attribute__((thiscall)) *get_fn)(void*, const char*);
+    const char* chosen[16];
+    int s, changed = 0;
+    char lb[512];
+    int n;
+    for (s = 1; s <= 15; s++) {
+        char id[32];
+        int idx;
+        wsprintfA(id, "gm.race%d", s);
+        idx = ((get_fn)gm_vt(31))(g_api, id);
+        if (!g_roLastKnown[s] || idx != g_roLastIdx[s]) {
+            if (g_roLastKnown[s]) {
+                n = wsprintfA(lb, "[raceord] poll slot=%d idx %d->%d text=%s folder=%s\r\n",
+                              s, g_roLastIdx[s], idx,
+                              (idx >= 0 && idx < g_roEntryCount) ? g_roText[s][idx] : "?",
+                              (idx >= 0 && idx < g_roEntryCount) ? g_roFolder[s][idx] : "?");
+                wlog(lb, n);
+                changed = 1;
+            }
+            g_roLastIdx[s] = idx;
+            g_roLastKnown[s] = 1;
+        }
+        chosen[s] = (idx >= 0 && idx < g_roEntryCount) ? g_roFolder[s][idx] : g_roFolder[s][0];
+    }
+    if (changed) {
+        Gm_WriteRaceOrder(chosen);
+        n = wsprintfA(lb, "[raceord] txt rewritten after cycle change (pass=%d)\r\n", g_roRegCount);
+        wlog(lb, n);
+        /* NO re-register here: spike-2 proved it resets the loader
+         * index and flips the visible text. Colours stay white. */
+    }
+}
+static void gm_ro_drive(void)
+{
+    g_roFrame++;
+    if (!g_api) return;
+    if (!g_roRegistered && gm_api_vtable_ok()) {
+        g_roEntryCount = GmRo_ScanInto(g_roEntries, GM_RO_MAX_ENTRIES);
+        {
+            char lb[256];
+            int n = wsprintfA(lb, "[raceord] scan entries=%d\r\n", g_roEntryCount);
+            wlog(lb, n);
+        }
+        GmRo_SeedFromTxt();
+        gm_ro_register_all("first");
+        {
+            typedef int (__attribute__((thiscall)) *get_fn)(void*, const char*);
+            int s;
+            for (s = 1; s <= 15; s++) {
+                char id[32];
+                wsprintfA(id, "gm.race%d", s);
+                g_roLastIdx[s] = ((get_fn)gm_vt(31))(g_api, id);
+                g_roLastKnown[s] = 1;
+            }
+        }
+        g_roLastScanFrame = g_roFrame;
+    }
+    if (g_roRegistered) {
+        gm_ro_poll();
+        if (g_roFrame - g_roLastScanFrame >= 300) {
+            g_roLastScanFrame = g_roFrame;
+            if (GmRo_RescanCheck()) {
+                GmRo_BuildRotations();
+                gm_ro_register_all("rescan-change");
+                {
+                    typedef int (__attribute__((thiscall)) *get_fn)(void*, const char*);
+                    int s;
+                    for (s = 1; s <= 15; s++) {
+                        char id[32];
+                        wsprintfA(id, "gm.race%d", s);
+                        g_roLastIdx[s] = ((get_fn)gm_vt(31))(g_api, id);
+                        g_roLastKnown[s] = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 static void __attribute__((thiscall)) game_update_impl(void* t) {
     (void)t;
@@ -562,6 +720,11 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
          * once, after installs, so loader-order is settled. */
         gm_log_active_mods();
     }
+    /* Race Order menu driver: registered lazily from here so
+     * PatchThread has already resolved g_gameDir via GetConfigPath
+     * (gm_ro_drive scans Levels\ under it; scanning before that
+     * would find zero entries). */
+    gm_ro_drive();
     gm_throttle_board(gm_app_board());
     /* Menu-transition latch clear: retries can reuse the same board address,
      * so address-change detection alone sticks per-race latches (EXTRATIME
@@ -756,7 +919,17 @@ static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void
 static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float* b) { (void)t; (void)a; (void)b; }
 static void __attribute__((thiscall)) button_toggle_impl(void* t, const char* a, bool c) { (void)t; (void)a; (void)c; }
 static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a, float b) { (void)t; (void)a; (void)b; }
-static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) { (void)t; (void)a; (void)b; }
+static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) {
+    /* Log-only by design: registration fires this at its tail, and the
+     * poll in gm_ro_poll owns all writes. Acting here recurses into
+     * the loader's insert (spike-proven hazard). */
+    char lb[512];
+    int n;
+    (void)t;
+    n = wsprintfA(lb, "[raceord] onCycleOptionChange id=%s new=%s\r\n",
+                  a ? a : "(null)", b ? b : "(null)");
+    wlog(lb, n);
+}
 /* Tower touch rewire helpers (slot-29-less reactions, fed by loader reports).
  * Proximity replaces the inline path's sceneObj match (the report carries
  * no scene object): the touching ball is on the plate, so nearest-in-window
@@ -772,34 +945,7 @@ static int gm_touch_ctx(int *boardOut, void **extOut)
     return 1;
 }
 
-static int gm_ball_near(int board, float x, float y, float z)
-{
-    if (!IsBadReadPtr((void *)(board + 0x29D4), 0x410)) {
-        int bcnt = *(int *)(board + 0x29D4 + 4);
-        int *bitems;
-        if (bcnt >= 1 && bcnt < 64) {
-            int bi, best = 0;
-            float bestD2 = 3600.0f;
-            bitems = *(int **)(board + 0x29D4 + 0x40C);
-            if (!bitems || IsBadReadPtr(bitems, bcnt * 4)) return 0;
-            for (bi = 0; bi < bcnt; bi++) {
-                int bl = bitems[bi];
-                if (!gm_valid_ptr(bl) || IsBadReadPtr((void *)bl, 0x810)) continue;
-                {
-                    float dx = *(float *)(bl + 0x164) - x;
-                    float dy = *(float *)(bl + 0x168) - y;
-                    float dz = *(float *)(bl + 0x16C) - z;
-                    float d2 = dx * dx + dz * dz;
-                    if (dy > -80.0f && dy < 20.0f && d2 < bestD2) {
-                        bestD2 = d2; best = bl;
-                    }
-                }
-            }
-            return best;
-        }
-    }
-    return 0;
-}
+/* gm_ball_near removed (v1.1.9): same dead proximity-guess helper as above. */
 
 static int gm_item_pos(int item, float *x, float *y, float *z)
 {

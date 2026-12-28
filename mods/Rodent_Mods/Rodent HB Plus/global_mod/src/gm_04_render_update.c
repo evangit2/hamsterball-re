@@ -321,7 +321,10 @@ void UniversalRenderImpl(void *board, int unk) {
         /* Native tail only on non-mashup boards: it reads pane pos/timer
          * from board slots (0x436C..0x438D) which mashup families own.
          * On mashups the ext-sourced replica below draws both panes. */
-        if (dbCount == 0) {
+        if (dbCount == 0 && (*(BYTE *)((char *)ext + REND_GLASS_HAVE1) || *(BYTE *)((char *)ext + REND_GLASS_HAVE2))) {
+            /* Any-pane-present gate: native 0x417C00 draws BOTH panes
+             * from board slots (zeros when no SMASHERs -> origin pane).
+             * With neither S1 present, stay on the base render. */
             Render_t fnNative = (Render_t)(g_moduleBase + 0x17C00);
             if (fnNative) fnNative(board, unk);
             else g_RenderDynamicObjects(board, unk);
@@ -356,6 +359,10 @@ void UniversalRenderImpl(void *board, int unk) {
             T57A40 fInit = (T57A40)(g_moduleBase + 0x57A40);
             int i;
             for (i = 0; i < 2; i++) {
+                /* Presence gate (see glass_render): no SMASHER S1 for
+                 * this pane => skip; ext pos is 0 and would draw at the
+                 * world origin. */
+                if (!*(BYTE *)((char *)ext + (i ? REND_GLASS_HAVE2 : REND_GLASS_HAVE1))) continue;
                 /* Ext-sourced inputs (mashup-safe; HEAD replica read
                  * board slots, valid only where refill ran). */
                 float px = *(float *)((char *)ext + (i ? REND_GLASS_S2_X : REND_GLASS_S1_X));
@@ -935,6 +942,12 @@ void UniversalRenderImpl(void *board, int unk) {
             T57A40 fInit = (T57A40)(g_moduleBase + 0x57A40);
             int i;
             for (i = 0; i < 2; i++) {
+                /* Presence gate: pane draws only when its SMASHER S1 exists.
+                 * No SMASHER => ext pos stays 0 and an unconditional draw
+                 * renders the pane at the world origin (user report:
+                 * glass tags, no smashers). Per-pane, so one-sided
+                 * custom levels keep the other pane. */
+                if (!*(BYTE *)((char *)ext + (i ? REND_GLASS_HAVE2 : REND_GLASS_HAVE1))) continue;
                 float px = *(float *)((char *)ext + (i ? REND_GLASS_S2_X : REND_GLASS_S1_X));
                 float py = *(float *)((char *)ext + (i ? REND_GLASS_S2_Y : REND_GLASS_S1_Y));
                 float pz = *(float *)((char *)ext + (i ? REND_GLASS_S2_Z : REND_GLASS_S1_Z));

@@ -1039,6 +1039,8 @@ static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld) {
             *(DWORD *)((char *)ext + REND_GLASS_TRANSP1) = 0;
         if (ExtHasOffset(ext, REND_GLASS_FLAG1, 1))
             *(char *)((char *)ext + REND_GLASS_FLAG1) = 0;
+        if (ExtHasOffset(ext, REND_GLASS_HAVE1, 1))
+            *(char *)((char *)ext + REND_GLASS_HAVE1) = 1;
     }
     if (FindS1Position(meshWorld, "SMASHER2", p)) {
         if (ExtHasOffset(ext, REND_GLASS_S2_X, 12)) {
@@ -1050,6 +1052,8 @@ static void FillGlassSmasherDat(void *board, void *ext, void *meshWorld) {
             *(DWORD *)((char *)ext + REND_GLASS_TRANSP2) = 0xC2B40000;
         if (ExtHasOffset(ext, REND_GLASS_FLAG2, 1))
             *(char *)((char *)ext + REND_GLASS_FLAG2) = 0;
+        if (ExtHasOffset(ext, REND_GLASS_HAVE2, 1))
+            *(char *)((char *)ext + REND_GLASS_HAVE2) = 1;
     }
 }
 /* Glass triggers presence (S6-driven, no S1 needed): stock Glass carries
