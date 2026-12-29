@@ -728,6 +728,9 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
     /* v1.3.0 level mods: per-frame tick (e.g. water-mod lazy hook
      * install in onGameUpdate). No-op until a level DLL loads. */
     GmLevel_RelayGameUpdate();
+    /* v1.3.x CreateEx instances: advance spin state once per
+     * game-update frame (render tick draws it). */
+    GmLevel_RelayUpdateTick((void *)gm_app_board());
     gm_throttle_board(gm_app_board());
     /* Menu-transition latch clear: retries can reuse the same board address,
      * so address-change detection alone sticks per-race latches (EXTRATIME
@@ -919,7 +922,7 @@ static void __attribute__((thiscall)) game_update_impl(void* t) {
 }
 
 static void __attribute__((thiscall)) ball_update_impl(void* t, void* b) { (void)t; GmLevel_RelayBall(b); }
-static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float* b) { (void)t; GmLevel_RelayRender(a, b); }
+static void __attribute__((thiscall)) render_apply_impl(void* t, void* a, float* b) { (void)t; GmLevel_RelayRender(a, b); GmLevel_RelayRenderTick((void *)gm_app_board()); }
 static void __attribute__((thiscall)) button_toggle_impl(void* t, const char* a, bool c) { (void)t; GmLevel_RelayButtonToggle(a, c ? 1 : 0); }
 static void __attribute__((thiscall)) slider_change_impl(void* t, const char* a, float b) { (void)t; GmLevel_RelaySliderChange(a, b); }
 static void __attribute__((thiscall)) cycle_change_impl(void* t, const char* a, const char* b) {

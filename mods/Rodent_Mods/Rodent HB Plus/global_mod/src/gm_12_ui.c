@@ -2116,6 +2116,11 @@ static int GmRo_RescanCheck(void)
  *   void GmLevel_GameUpdate(void);
  *   void GmLevel_LevelStart(void);
  *   void GmLevel_SceneEnd(void);
+ * Extended create (v1.3.x): GmLevel_CreateEx adds per-instance
+ * update/render ticks: updateTick(board,ext) per game-update frame
+ * (advance state), renderTick(board,ext) per render frame (draw).
+ * Ticks are registered only when CreateEx claims the ref; they run
+ * on every board (DLLs self-gate on ext state they own).
  * Failures never block level load: bad DLL = log line + skip.
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -2123,6 +2128,8 @@ static int GmRo_RescanCheck(void)
 
 typedef void (*GmLevel_Init_t)(void *api, const char *levelDir);
 typedef int  (*GmLevel_Create_t)(void *board, void *ext, const char *name, const float *s1, void *out1, void *out2);
+typedef void (*GmLevel_Tick_t)(void *board, void *ext);
+typedef int  (*GmLevel_CreateEx_t)(void *board, void *ext, const char *name, const float *s1, void *out1, void *out2, GmLevel_Tick_t *updateTick, GmLevel_Tick_t *renderTick);
 typedef void (*GmLevel_Event_t)(void *ball, const char *name, void *board);
 typedef void (*GmLevel_Ball_t)(void *ball);
 typedef void (*GmLevel_Void_t)(void);
@@ -2132,6 +2139,7 @@ typedef struct {
     char path[MAX_PATH];
     HMODULE h;
     GmLevel_Create_t createFn;
+    GmLevel_CreateEx_t createExFn;
     GmLevel_Event_t eventFn;
     GmLevel_Ball_t ballFn;
     GmLevel_Void_t gameUpdateFn;
@@ -2144,6 +2152,27 @@ typedef struct {
 extern void *g_api; /* shell: IModAPI pointer (declared after includes) */
 static GmLevelEntry g_lvlMods[GM_LVL_MAX];
 static int g_lvlModCount = 0;
+
+/* Registered per-instance ticks from GmLevel_CreateEx claims.
+ * A claim stores one {update,render} pair; ticks dispatch to every
+ * registered pair each frame (DLLs self-gate on own ext state). */
+typedef struct { GmLevel_Tick_t upd; GmLevel_Tick_t rend; } GmLevelTicks;
+#define GM_LVL_MAX_TICKS 32
+static GmLevelTicks g_lvlTicks[GM_LVL_MAX_TICKS];
+static int g_lvlTickCount = 0;
+static void GmLevel_AddTicks(GmLevel_Tick_t upd, GmLevel_Tick_t rend)
+{
+    if (!upd && !rend) return;
+    if (g_lvlTickCount >= GM_LVL_MAX_TICKS) {
+        char lb[160];
+        int n = wsprintfA(lb, "[lvlmod] tick registry full, dropping pair\r\n");
+        Gm_LogSkip(lb);
+        return;
+    }
+    g_lvlTicks[g_lvlTickCount].upd = upd;
+    g_lvlTicks[g_lvlTickCount].rend = rend;
+    g_lvlTickCount++;
+}
 
 /* ── HB+ API shim ────────────────────────────────────────────────────
  * A real HB+ mod's Initialize stores the api pointer and immediately
@@ -2368,6 +2397,7 @@ void GmLevel_Scan(const char *levelDir)
         my_strncpy(e->path, full, MAX_PATH);
         e->h = h;
         e->createFn = (GmLevel_Create_t)GetProcAddress(h, "GmLevel_Create");
+        e->createExFn = (GmLevel_CreateEx_t)GetProcAddress(h, "GmLevel_CreateEx");
         e->eventFn = (GmLevel_Event_t)GetProcAddress(h, "GmLevel_Event");
         e->ballFn = (GmLevel_Ball_t)GetProcAddress(h, "GmLevel_BallUpdate");
         e->gameUpdateFn = (GmLevel_Void_t)GetProcAddress(h, "GmLevel_GameUpdate");
@@ -2376,8 +2406,8 @@ void GmLevel_Scan(const char *levelDir)
         g_lvlModCount++;
         {
             char lb[360];
-            int n = wsprintfA(lb, "[lvlmod] loaded '%s' create=%d event=%d ball=%d\r\n", full,
-                              e->createFn ? 1 : 0, e->eventFn ? 1 : 0, e->ballFn ? 1 : 0);
+            int n = wsprintfA(lb, "[lvlmod] loaded '%s' create=%d createEx=%d event=%d ball=%d\r\n", full,
+                              e->createFn ? 1 : 0, e->createExFn ? 1 : 0, e->eventFn ? 1 : 0, e->ballFn ? 1 : 0);
             Gm_LogSkip(lb);
         }
         initFn(GmLevel_ApiFor(), levelDir);
@@ -2534,15 +2564,59 @@ void GmLevel_RelaySceneEnd(void)
 }
 
 /* S1 create-refs: ask every loaded level mod; first claim wins.
- * Returns 1 when a DLL claimed the name (out-params already set). */
-int GmLevel_Create(void *board, void *ext, char *name, int *s1data, void *out1, void *out2)
+ * Extended contract first: CreateEx receives pointers to our
+ * tick out-params and the DLL writes its tick fns there when it
+ * claims. Then the plain Create. Returns 1 when a DLL claimed
+ * the name (out-params already set). */
+int GmLevel_CreateEx(void *board, void *ext, char *name, const float *s1, void *out1, void *out2)
 {
     int i;
-    if (!name || !s1data || !out1 || !out2) return 0;
+    if (!name || !s1 || !out1 || !out2) return 0;
+    for (i = 0; i < g_lvlModCount; i++) {
+        if (g_lvlMods[i].createExFn) {
+            GmLevel_Tick_t upd = NULL, rend = NULL;
+            if (g_lvlMods[i].createExFn(board, ext, name, s1, out1, out2, &upd, &rend)) {
+                if (upd || rend) GmLevel_AddTicks(upd, rend);
+                return 1;
+            }
+        }
+    }
     for (i = 0; i < g_lvlModCount; i++) {
         if (g_lvlMods[i].createFn &&
-            g_lvlMods[i].createFn(board, ext, name, (const float *)s1data, out1, out2))
+            g_lvlMods[i].createFn(board, ext, name, s1, out1, out2))
             return 1;
     }
     return 0;
+}
+
+/* Tick registration exported for CreateEx DLLs: call from inside
+ * GmLevel_CreateEx after claiming; ticks then dispatch per frame. */
+__declspec(dllexport) void GmLevel_RegisterTicks(void *updateTick, void *renderTick)
+{
+    GmLevel_AddTicks((GmLevel_Tick_t)updateTick, (GmLevel_Tick_t)renderTick);
+}
+
+/* Per-frame tick dispatch for CreateEx-claimed instances.
+ * board may be NULL (menu frames): DLLs self-gate. */
+void GmLevel_RelayUpdateTick(void *board)
+{
+    int i;
+    void *ext = board ? GetBoardExt(board) : NULL;
+    for (i = 0; i < g_lvlTickCount; i++)
+        if (g_lvlTicks[i].upd) g_lvlTicks[i].upd(board, ext);
+}
+
+void GmLevel_RelayRenderTick(void *board)
+{
+    int i;
+    void *ext = board ? GetBoardExt(board) : NULL;
+    for (i = 0; i < g_lvlTickCount; i++)
+        if (g_lvlTicks[i].rend) g_lvlTicks[i].rend(board, ext);
+}
+
+/* S1 create-refs: ask every loaded level mod; first claim wins.
+ * Returns 1 when a DLL claimed the name (out-params already set). */
+int GmLevel_Create(void *board, void *ext, char *name, int *s1data, void *out1, void *out2)
+{
+    return GmLevel_CreateEx(board, ext, name, (const float *)s1data, out1, out2);
 }

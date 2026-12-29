@@ -31,8 +31,19 @@ extern "C" {
 __declspec(dllexport) void GmLevel_Init(void *api, const char *levelDir);
 __declspec(dllexport) int  GmLevel_Create(void *board, void *ext, const char *name,
                                           const float *s1, void *out1, void *out2);
+/* v1.3.x extended create: like GmLevel_Create, plus per-frame
+ * ticks. On claim, write your tick fns to *updateTick/*renderTick
+ * (either may stay NULL) and return 1. updateTick(board,ext) runs
+ * once per game-update frame; renderTick(board,ext) once per
+ * render frame. Self-gate on your own ext state. */
+typedef void (*GmLevelTick_t)(void *board, void *ext);
+__declspec(dllexport) int  GmLevel_CreateEx(void *board, void *ext, const char *name,
+                                           const float *s1, void *out1, void *out2,
+                                           GmLevelTick_t *updateTick,
+                                           GmLevelTick_t *renderTick);
 __declspec(dllexport) void GmLevel_Event(void *ball, const char *name, void *board);
 __declspec(dllexport) void GmLevel_BallUpdate(void *ball);
+__declspec(dllexport) void GmLevel_GameUpdate(void);
 __declspec(dllexport) void GmLevel_LevelStart(void);
 __declspec(dllexport) void GmLevel_SceneEnd(void);
 

@@ -8,6 +8,10 @@
  * Build: ./build.sh  ->  level_mod_template.dll, drop it in your
  * level folder. Logs go to <exeDir>\level_mod_template.log.
  * Rename the log + the VOLCANO names for your level.
+ *
+ * NOTE: a deeper spinning-ref example (real mesh + per-frame ticks)
+ * lives in spinsample/ next to this folder -- start there for
+ * animated custom objects.
  */
 #include "gmlevel.h"
 #include "nocrt.h"

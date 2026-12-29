@@ -86,7 +86,9 @@ void GmLevel_RelayTextRender(void);
 void GmLevel_RelayBallBump(void *a, void *b);
 void GmLevel_RelayLevelStart(void);
 void GmLevel_RelaySceneEnd(void);
-int GmLevel_Create(void *board, void *ext, char *name, int *s1data, void *out1, void *out2);
+void GmLevel_RelayUpdateTick(void *board);
+void GmLevel_RelayRenderTick(void *board);
+int GmLevel_CreateEx(void *board, void *ext, char *name, const float *s1, void *out1, void *out2);
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Game addresses (RVAs)
@@ -1475,6 +1477,21 @@ static void BumperFreeEHV2(void *ext) {
 #define OFF_GRAV_ZONE_COUNT   0xBC18  /* dword: parsed E:GRAVITY zone count (max 16) */
 #define OFF_GRAV_ZONES        0xBC1C  /* 16 x {min[3], max[3], type} 28B each; type 0=NORMAL,1=X,2=Z */
 /* Next free: 0xBA00, tail to 0xC000 = 0x600 bytes remaining */
+/* v1.3.x level-mod spin refs (GmLevel_CreateEx claims): per-board
+ * spin-wheel instance (mesh+render cloned from a builtin path).
+ * 0xBC60 region verified free (gravity zones end 0xBC18+28*16=0xBD1C...
+ * zone array is 16x28B from 0xBC1C -> ends 0xBD1C; collision names end
+ * 0xB8D4; flags end 0xB993; bridge pivot 0xB998+; NEON_P2 0xBECC;
+ * TURRET_ROT ends 0xBF2B). Layout (48B): valid(u32) mesh render
+ * pos[3] rot[3] angle speed axis[3] pad. */
+#define UNI_LVLSPIN_VALID  0xBD20
+#define UNI_LVLSPIN_MESH   0xBD24
+#define UNI_LVLSPIN_RENDER 0xBD28
+#define UNI_LVLSPIN_POS    0xBD2C /* 3 floats */
+#define UNI_LVLSPIN_ROT    0xBD38 /* 3 floats: S1 euler base (deg) */
+#define UNI_LVLSPIN_ANGLE  0xBD44 /* float: spin angle (deg), += speed/frame */
+#define UNI_LVLSPIN_SPEED  0xBD48 /* float: deg per update tick */
+#define UNI_LVLSPIN_AXIS   0xBD4C /* 3 floats: spin axis (unit) */
 
 /* Sky popcyl array (16 × 4 = 64 bytes) */
 #define UNI_SKY_POPCYL_BASE 0x8700
